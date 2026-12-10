@@ -13,10 +13,6 @@ import { describe, it } from "vitest";
 import { hasBundledBlueprint } from "../blueprint.js";
 import { resolveNetwork, waitForTx } from "../node.js";
 
-// E2E tests skip without a live devnet (INDEXER_URL) and a bundled blueprint.
-// Under CARDANO_INIT_REQUIRE_DEVNET, a live devnet without a blueprint fails
-// instead of skipping.
-
 for (const path of ["../.env", ".env.local", ".env"]) {
   if (existsSync(path)) loadDotenv({ path, override: false });
 }
@@ -48,7 +44,6 @@ export function devnetNetwork(provider: YaciProvider): Promise<NetworkInput> {
   );
 }
 
-/** A throwaway wallet with one faucet UTxO per entry of `topupsAda`, in ADA, not lovelace. */
 export async function freshWallet(
   provider: YaciProvider,
   topupsAda: string[],
@@ -84,7 +79,6 @@ async function waitForUtxos(
   throw new Error(`the faucet did not fund ${address} in time`);
 }
 
-/** Sign a built transaction with its payer and submit it. Returns the tx hash. */
 export async function signAndSubmit(built: BuiltTx): Promise<string> {
   await built.sign();
   await built.submit();

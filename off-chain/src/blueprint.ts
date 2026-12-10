@@ -1,24 +1,14 @@
 import { bundledBlueprint } from "./blueprint.generated.js";
 
-/**
- * Shape of the CIP-57 blueprint produced by the on-chain `aiken build`. Only
- * the fields this package reads are named.
- */
 export type Blueprint = {
   validators: { title: string; compiledCode: string; hash: string; [key: string]: unknown }[];
   [key: string]: unknown;
 };
 
-/** Whether a blueprint was bundled into this build. */
 export function hasBundledBlueprint(): boolean {
   return bundledBlueprint !== null;
 }
 
-/**
- * A validator of the bundled blueprint by its full title, e.g.
- * "script_store.script_store.else". Throws if no blueprint was bundled or the
- * title is not in it.
- */
 export function findValidator(title: string): { compiledCode: string; hash: string } {
   if (bundledBlueprint === null) {
     throw new Error(

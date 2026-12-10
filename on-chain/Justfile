@@ -1,9 +1,5 @@
 # On-chain component (Aiken + contracts-library, beta)
 # Part of imprest
-#
-# The smart wallet, Settings and vesting validators are not built here: they
-# ship precompiled in @contracts-library/meshjs. This component builds
-# imprest's own validators.
 
 build:
     @aiken build

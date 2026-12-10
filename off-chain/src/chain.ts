@@ -8,7 +8,7 @@ export type TxContext = {
   payer: TxWallet;
 };
 
-/** Apply waits for the propose window to end, so a short one keeps devnet tests fast. */
+// A Settings apply is only valid once the propose validity window has closed.
 export const DEVNET_PROPOSE_TTL_MS = 15_000;
 
 /**

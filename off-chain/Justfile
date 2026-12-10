@@ -2,30 +2,18 @@
 # for imprest
 # Part of imprest
 #
-# @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
-# range of @contracts-library/meshjs. Since 1.9.2, MeshWallet caches the
-# wallet's UTxOs for 10 s; a submit clears that cache as long as the wallet and
-# the builders share one provider object (see src/node.ts). Otherwise a
-# transaction built right after another one spends UTxOs that one already
-# spent ("Unknown transaction input"). Re-run the devnet integration test
-# before bumping either package.
+# @meshsdk/core is pinned exactly, within the Mesh 2 peer range of
+# @contracts-library/meshjs. Re-run the devnet integration tests before bumping either.
 
-# Install dependencies only when needed — node_modules is missing, or
-# package.json changed since the last install. Keeps repeat runs fast and quiet
-# (no npm output at all when deps are already up to date).
-#`--no-fund --no-audit --loglevel=error` trims npm's noise when it does run.
-# Delete node_modules (or `just clean`) to force a fresh install.
 _install:
     @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
 
-# Build the importable library into dist/ (JS + type declarations).
 build: _install
     @npm run --silent build
 
 test: _install
     @npm run --silent test
 
-# Status: the loaded blueprint and env readiness.
 dev: _install
     npm run start
 

@@ -12,11 +12,6 @@ import {
 import type { TxContext } from "./chain.js";
 import { scriptStoreAddress } from "./scripts.js";
 
-/**
- * Build the transaction that publishes each script as a reference script at
- * the script store, one output per script. `refs` are those outputs, in the
- * order of `scripts`. Returns the built, UNSIGNED transaction.
- */
 export async function publishReferenceScripts(
   ctx: TxContext,
   scripts: PlutusScript[],
@@ -38,7 +33,6 @@ export async function publishReferenceScripts(
   return { built, refs };
 }
 
-/** The UTxOs behind `refs`, in the same order. Throws if one is not on chain. */
 export async function fetchReferenceUtxos(
   ctx: TxContext,
   refs: TxInput[],
