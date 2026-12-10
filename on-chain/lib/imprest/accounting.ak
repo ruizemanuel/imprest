@@ -106,8 +106,7 @@ pub fn accrue(
   )
 }
 
-// Every asset is looked up, so one without a threshold fails even after
-// another is already due.
+// An asset without a threshold fails, even when another asset is already due.
 pub fn settlement_due(
   owed: Pairs<AssetClass, Int>,
   thresholds: Pairs<AssetClass, Int>,
