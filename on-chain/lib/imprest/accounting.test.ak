@@ -130,6 +130,9 @@ test fee_for_cap_vectors() {
     fee_for_cap(0, 20) == 0,
     fee_for_cap(4_999, 20) == 10,
     fee_for_cap(99_500_998, 20) == 199_002,
+    fee_for_cap(1_000_000, 0) == 0,
+    fee_for_cap(1_000_000, 100) == 10_000,
+    fee_for_cap(1, 100) == 1,
   }
 }
 
@@ -276,6 +279,19 @@ test value_amounts_includes_ada_and_orders_keys() {
   ]
 }
 
+test value_amounts_orders_names_within_policy() {
+  let value = assets.from_lovelace(5_000_000)
+    |> assets.add(low_policy, "b", 3)
+    |> assets.add(low_policy, "a", 1)
+    |> assets.add(low_policy, "ab", 2)
+  value_amounts(value) == [
+    Pair(ada, 5_000_000),
+    Pair(AssetClass { policy: low_policy, name: "a" }, 1),
+    Pair(AssetClass { policy: low_policy, name: "ab" }, 2),
+    Pair(AssetClass { policy: low_policy, name: "b" }, 3),
+  ]
+}
+
 test value_amounts_without_ada() {
   let value = assets.from_asset(usdm.policy, usdm.name, 7)
   value_amounts(value) == [Pair(usdm, 7)]
@@ -350,7 +366,7 @@ test settlement_due_rejects_asset_without_threshold_after_due_one() fail {
   settlement_due([Pair(ada, 10_000_000_000), Pair(usdm, 1)], [Pair(ada, 1)])
 }
 
-test settlement_due_rejects_asset_without_threshold_before_due_one() fail {
+test settlement_due_rejects_first_asset_without_threshold_when_second_is_due() fail {
   settlement_due(
     [Pair(ada, 10_000_000_000), Pair(usdm, 10_000_000_000)],
     [Pair(usdm, 1)],

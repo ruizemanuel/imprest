@@ -13,6 +13,48 @@ test config_valid_accepts_fixture() {
   config_valid(fixture.config())
 }
 
+test config_accepts_ada_cap_equal_to_max_tx_fee() {
+  let config = fixture.config()
+  config_valid(
+    PolicyConfig {
+      ..config,
+      budgets: [Pair(ada, config.max_tx_fee), Pair(fixture.usdm, 500_000_000)],
+    },
+  )
+}
+
+test config_accepts_zero_cap() {
+  config_valid(
+    PolicyConfig {
+      ..fixture.config(),
+      budgets: [Pair(ada, 100_000_000), Pair(fixture.usdm, 0)],
+    },
+  )
+}
+
+test config_accepts_equal_min_and_max_duration() {
+  let config = fixture.config()
+  config_valid(
+    PolicyConfig {
+      ..config,
+      payroll: types.PayrollRules {
+        ..config.payroll,
+        min_duration: config.payroll.max_duration,
+      },
+    },
+  )
+}
+
+test config_accepts_zero_start_margin() {
+  let config = fixture.config()
+  config_valid(
+    PolicyConfig {
+      ..config,
+      payroll: types.PayrollRules { ..config.payroll, start_margin: 0 },
+    },
+  )
+}
+
 test config_rejects_duplicate_budget_asset() fail {
   let config = fixture.config()
   config_valid(

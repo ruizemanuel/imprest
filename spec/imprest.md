@@ -650,9 +650,10 @@ refund, but it cannot end up in the wallet (L3).
   - some key in `PolicyConfig.funders`, read from the policy Settings reference
     input, is in `extra_signatories`;
   - `only_allowed_assets_moved(tx, wallet, wallet_token_name, allowed)`, where
-    `allowed` is the non-ADA assets of `PolicyConfig.budgets` grouped by policy:
-    every token whose quantity in the wallet changes is budgeted. ADA is not
-    checked (library rule).
+    `allowed` is the non-ADA assets of `PolicyConfig.budgets` grouped by policy,
+    one entry per policy with exactly its budgeted names (the library reads an
+    empty name list as every name of the policy): every token whose quantity in
+    the wallet changes is budgeted. ADA is not checked (library rule).
 
   The `publish` handler is `reference_publish` with role `Depositor` and
   `stateless_data_valid`: it registers only with `Data` `0`, and unregisters as

@@ -29,8 +29,7 @@ pub fn validate_publish(
 }
 
 // The library reads an empty name list as every name of the policy and looks
-// only at the first entry of a policy, so each policy gets one entry with
-// exactly its budgeted names.
+// only at the first entry of a policy.
 fn allowed_tokens(
   budgets: Pairs<AssetClass, Int>,
 ) -> Pairs<PolicyId, List<AssetName>> {

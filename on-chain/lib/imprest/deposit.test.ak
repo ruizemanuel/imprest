@@ -1,6 +1,6 @@
 use aiken/crypto.{VerificationKeyHash}
-use cardano/address.{Script}
-use cardano/assets.{Assets}
+use cardano/address.{Address, Script}
+use cardano/assets.{Assets, PolicyId}
 use cardano/certificate.{RegisterCredential}
 use cardano/transaction.{InlineDatum, Input, Output, Transaction, placeholder}
 use contracts_library/smart_wallet/types as wallet_types
@@ -9,7 +9,9 @@ use imprest/fixture.{
   config, deposit_hash, deposit_params, deposit_tx, funder_key, hot_key,
   settings_inputs, usdm, wallet_output,
 }
-use imprest/types.{AssetClass, DepositParams, PolicyConfig, PolicyState, ada}
+use imprest/types.{
+  AssetClass, DepositParams, PolicyConfig, PolicyState, ada, settings_token_name,
+}
 
 const stranger_key: VerificationKeyHash =
   #"99999999999999999999999999999999999999999999999999999999"
@@ -19,6 +21,9 @@ const gold_policy: ByteArray =
 
 const junk_policy: ByteArray =
   #"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+
+const forged_policy: PolicyId =
+  #"d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
 
 fn funded(tx: Transaction) -> Bool {
   validate_fund(tx, deposit_params(), deposit_hash)
@@ -37,6 +42,42 @@ fn under_config(tx: Transaction, policy_config: PolicyConfig) -> Transaction {
   Transaction {
     ..tx,
     reference_inputs: settings_inputs([hot_key], policy_config),
+  }
+}
+
+fn forged_settings(policy_config: PolicyConfig) -> Input {
+  expect [_, genuine] = settings_inputs([hot_key], policy_config)
+  Input {
+    ..genuine,
+    output: Output {
+      ..genuine.output,
+      address: Address {
+        payment_credential: Script(forged_policy),
+        stake_credential: None,
+      },
+      value: assets.from_lovelace(5_000_000)
+        |> assets.add(forged_policy, settings_token_name, 1),
+    },
+  }
+}
+
+fn funded_by_forged_settings() -> Transaction {
+  let tx = deposit_tx(assets.from_lovelace(2_000_000), [stranger_key])
+  expect [account, _] = tx.reference_inputs
+  let by_stranger = PolicyConfig { ..config(), funders: [stranger_key] }
+  Transaction {
+    ..tx,
+    reference_inputs: [account, forged_settings(by_stranger)],
+  }
+}
+
+fn empty_name_config() -> PolicyConfig {
+  PolicyConfig {
+    ..config(),
+    budgets: [
+      Pair(ada, 100_000_000),
+      Pair(AssetClass { policy: gold_policy, name: "" }, 10),
+    ],
   }
 }
 
@@ -110,6 +151,29 @@ test fund_accepts_two_budgeted_names_same_policy() {
   funded(under_config(deposit_tx(added, [funder_key]), two_names_config()))
 }
 
+test fund_accepts_empty_name_budget() {
+  let added = assets.from_lovelace(2_000_000)
+    |> assets.add(gold_policy, "", 1)
+  funded(under_config(deposit_tx(added, [funder_key]), empty_name_config()))
+}
+
+test fund_accepts_same_settings_under_configured_policy() {
+  let params = DepositParams {
+    ..deposit_params(),
+    policy_settings_policy: forged_policy,
+  }
+  funded_with(funded_by_forged_settings(), params)
+}
+
+test fund_rejects_settings_under_other_policy() fail {
+  funded(funded_by_forged_settings())
+}
+
+test fund_rejects_empty_funders() {
+  let tx = deposit_tx(assets.from_lovelace(2_000_000), [funder_key])
+  !funded(under_config(tx, PolicyConfig { ..config(), funders: [] }))
+}
+
 test fund_rejects_without_funder() {
   !funded(deposit_tx(assets.from_lovelace(2_000_000), []))
 }
@@ -136,6 +200,12 @@ test fund_rejects_unbudgeted_name_same_policy() {
 test fund_rejects_unbudgeted_name_same_policy_among_several() {
   let added = usdm_value(2_000_000, "OTHER", 100)
   !funded(under_config(deposit_tx(added, [funder_key]), two_names_config()))
+}
+
+test fund_rejects_other_name_under_empty_name_budget() {
+  let added = assets.from_lovelace(2_000_000)
+    |> assets.add(gold_policy, "OTHER", 1)
+  !funded(under_config(deposit_tx(added, [funder_key]), empty_name_config()))
 }
 
 test fund_rejects_rewritten_data() {

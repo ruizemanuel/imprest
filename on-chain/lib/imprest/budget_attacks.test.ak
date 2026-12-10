@@ -1,12 +1,15 @@
 use aiken/collection/list
 use aiken/crypto.{VerificationKeyHash}
 use aiken/interval.{Finite, Interval, IntervalBound}
-use cardano/address.{Address, Script, VerificationKey}
+use cardano/address.{Address, Inline, Script, VerificationKey}
 use cardano/assets.{Assets}
-use cardano/certificate.{RegisterCredential}
+use cardano/certificate.{
+  DelegateBlockProduction, RegisterAndDelegateCredential, RegisterCredential,
+}
 use cardano/governance.{NicePoll, ProposalProcedure}
 use cardano/transaction.{
-  InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, placeholder,
+  DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
+  placeholder,
 }
 use contracts_library/vesting/types as vesting_types
 use imprest/budget.{validate_pay, validate_publish, validate_sweep}
@@ -24,6 +27,12 @@ const other_account_id: ByteArray =
 
 const attacker_input_id: ByteArray =
   #"0505050505050505050505050505050505050505050505050505050505050505"
+
+const attacker_pool: ByteArray =
+  #"08080808080808080808080808080808080808080808080808080808"
+
+const datum_digest: ByteArray =
+  #"0606060606060606060606060606060606060606060606060606060606060606"
 
 const period: Int = 259_200_000
 
@@ -85,6 +94,13 @@ fn range(lower: Int, upper: Int, upper_inclusive: Bool) -> Interval {
 
 fn key_address(key: VerificationKeyHash) -> Address {
   Address { payment_credential: VerificationKey(key), stake_credential: None }
+}
+
+fn staked_by_attacker(address: Address) -> Address {
+  Address {
+    ..address,
+    stake_credential: Some(Inline(VerificationKey(attacker_key))),
+  }
 }
 
 fn key_input(id: ByteArray, value: Assets) -> Input {
@@ -296,6 +312,11 @@ test attack_mint() fail {
   pays(into_continuation(Transaction { ..one_vendor(), mint: minted }, minted))
 }
 
+test attack_burn() fail {
+  let burned = assets.from_asset(usdm.policy, usdm.name, -1_000)
+  pays(into_continuation(Transaction { ..one_vendor(), mint: burned }, burned))
+}
+
 test attack_proposal_procedure() fail {
   let proposal = ProposalProcedure {
     deposit: 50_000_000,
@@ -325,6 +346,21 @@ test attack_register_certificate() fail {
   let registration = RegisterCredential {
     credential: VerificationKey(attacker_key),
     deposit: Never,
+  }
+  let deposit = assets.from_lovelace(2_000_000)
+  pays(
+    into_continuation(
+      Transaction { ..one_vendor(), certificates: [registration] },
+      assets.negate(deposit),
+    ),
+  )
+}
+
+test attack_register_and_delegate_certificate() fail {
+  let registration = RegisterAndDelegateCredential {
+    credential: VerificationKey(attacker_key),
+    delegate: DelegateBlockProduction { stake_pool: attacker_pool },
+    deposit: 2_000_000,
   }
   let deposit = assets.from_lovelace(2_000_000)
   pays(
@@ -399,8 +435,6 @@ test attack_asset_without_threshold() fail {
   pays_under(tx, ada_only)
 }
 
-// With a fee, `settlement_due` already fails on the asset.
-// At zero fee only the explicit threshold check stops it.
 test attack_asset_without_threshold_at_zero_fee() fail {
   let free_ada_only = BudgetParams {
     ..params(),
@@ -481,6 +515,28 @@ test attack_pay_hot_key() fail {
   pays(under_config(tx, listed))
 }
 
+test attack_pay_unlisted_address() fail {
+  let output = Output {
+    ..vendor_output(10_000_000),
+    address: key_address(attacker_key),
+  }
+  pays(pay_tx([output], one_vendor_next(), 200_000))
+}
+
+test attack_payee_with_attacker_stake() fail {
+  let vendor = vendor_output(10_000_000)
+  let output = Output { ..vendor, address: staked_by_attacker(vendor.address) }
+  pays(pay_tx([output], one_vendor_next(), 200_000))
+}
+
+test attack_payment_datum_hash() fail {
+  let output = Output {
+    ..vendor_output(10_000_000),
+    datum: DatumHash(datum_digest),
+  }
+  pays(pay_tx([output], one_vendor_next(), 200_000))
+}
+
 test pay_vesting_starts_at_lower_bound() {
   pays(payroll_tx(schedule(172_801_000, 2_764_801_000, 2_851_201_000)))
 }
@@ -547,6 +603,23 @@ test attack_vesting_other_locker() fail {
   pays(payroll_tx(datum))
 }
 
+test attack_vesting_unlisted_beneficiary() fail {
+  let datum = vesting_types.VestingDatum {
+    ..schedule(173_000_000, 2_765_000_000, 2_851_400_000),
+    beneficiary: VerificationKey(attacker_key),
+  }
+  pays(payroll_tx(datum))
+}
+
+test attack_vesting_with_stake_credential() fail {
+  let vesting = vesting_of(schedule(173_000_000, 2_765_000_000, 2_851_400_000))
+  let staked = Output {
+    ..vesting,
+    address: staked_by_attacker(vesting.address),
+  }
+  pays(pay_tx([staked], payroll_next(), 200_000))
+}
+
 test attack_vesting_extra_ada() fail {
   let vesting = vesting_of(schedule(173_000_000, 2_765_000_000, 2_851_400_000))
   let inflated = Output { ..vesting, value: usdm_value(6_000_000, 100_000_000) }
@@ -601,6 +674,20 @@ test attack_settlement_short() fail {
     spent: [Pair(ada, 3_400_000), Pair(usdm, 50_100_000)],
     owed: [],
   }
+  pays(from_state(pay_tx(outputs, next, 200_000), previous))
+}
+
+test attack_settlement_foreign_token() fail {
+  let previous = PolicyState {
+    period,
+    spent: [],
+    owed: [Pair(ada, 9_980_000_000)],
+  }
+  let outputs = [
+    vendor_output(10_000_000),
+    settlement_output(usdm_value(1_018_000, 1)),
+  ]
+  let next = PolicyState { period, spent: [Pair(ada, 10_220_000)], owed: [] }
   pays(from_state(pay_tx(outputs, next, 200_000), previous))
 }
 
