@@ -10,8 +10,8 @@ use contracts_library/settings/types as settings_types
 use contracts_library/smart_wallet/types as wallet_types
 use contracts_library/vesting/types as vesting_types
 use imprest/types.{
-  AssetClass, BudgetParams, PayrollRules, PolicyConfig, PolicyState, ada,
-  settings_token_name,
+  AssetClass, BudgetParams, DepositParams, PayrollRules, PolicyConfig,
+  PolicyState, ada, settings_token_name,
 }
 
 pub const hot_key: VerificationKeyHash =
@@ -35,7 +35,7 @@ const contractor_stake_key: VerificationKeyHash =
 const employee_key: VerificationKeyHash =
   #"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 
-const funder_key: VerificationKeyHash =
+pub const funder_key: VerificationKeyHash =
   #"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
 
 const fee_key: VerificationKeyHash =
@@ -59,7 +59,7 @@ const policy_settings_policy: PolicyId =
 pub const budget_hash: ScriptHash =
   #"a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
 
-const deposit_hash: ScriptHash =
+pub const deposit_hash: ScriptHash =
   #"a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8"
 
 const reference_hash: ScriptHash =
@@ -246,5 +246,42 @@ pub fn pay_tx(outputs: List<Output>, next: PolicyState, fee: Int) -> Transaction
     withdrawals: [Pair(Script(budget_hash), 0)],
     validity_range: interval.between(172_801_000, 173_401_000),
     extra_signatories: [hot_key],
+  }
+}
+
+pub fn deposit_params() -> DepositParams {
+  DepositParams {
+    wallet: Script(wallet_hash),
+    wallet_token_name: "wallet",
+    policy_settings_policy,
+  }
+}
+
+pub fn deposit_tx(
+  added: Assets,
+  signers: List<VerificationKeyHash>,
+) -> Transaction {
+  let funder_input = Input {
+    output_reference: OutputReference {
+      transaction_id: #"0303030303030303030303030303030303030303030303030303030303030303",
+      output_index: 0,
+    },
+    output: Output {
+      address: Address {
+        payment_credential: VerificationKey(funder_key),
+        stake_credential: None,
+      },
+      value: added,
+      datum: NoDatum,
+      reference_script: None,
+    },
+  }
+  Transaction {
+    ..placeholder,
+    inputs: [wallet_input(state()), funder_input],
+    reference_inputs: settings_inputs([hot_key], config()),
+    outputs: [wallet_output(assets.merge(funds(), added), state())],
+    withdrawals: [Pair(Script(deposit_hash), 0)],
+    extra_signatories: signers,
   }
 }
