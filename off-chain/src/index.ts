@@ -3,3 +3,4 @@ export * from "./chain.js";
 export * from "./quorum.js";
 export * from "./scripts.js";
 export * from "./store.js";
+export * from "./txbuild.js";
