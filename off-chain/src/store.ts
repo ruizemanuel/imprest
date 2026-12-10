@@ -1,4 +1,5 @@
 import {
+  type BuildOptions,
   type BuiltTx,
   networkConfig,
   output,
@@ -12,19 +13,22 @@ import {
 import type { TxContext } from "./chain.js";
 import { scriptStoreAddress } from "./scripts.js";
 
+export type PublishOptions = Pick<BuildOptions, "after" | "canSelect"> & { address?: string };
+
 export async function publishReferenceScripts(
   ctx: TxContext,
   scripts: PlutusScript[],
+  { address, ...options }: PublishOptions = {},
 ): Promise<{ built: BuiltTx; refs: TxInput[] }> {
   const networkId = networkConfig(ctx.network).networkId === 1 ? 1 : 0;
-  const address = scriptStoreAddress(networkId);
+  const at = address ?? scriptStoreAddress(networkId);
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
 
   const built = await builder.build(
     scripts.map((script, i) =>
-      output({ address, value: {}, scriptRef: script, label: `reference-script-${i}` }),
+      output({ address: at, value: {}, scriptRef: script, label: `reference-script-${i}` }),
     ),
-    { payer: ctx.payer },
+    { payer: ctx.payer, ...options },
   );
   const refs = scripts.map((_, i) => {
     const { txHash, outputIndex } = outputOf(built, `reference-script-${i}`);
