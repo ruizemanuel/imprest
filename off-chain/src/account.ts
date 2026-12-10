@@ -422,10 +422,17 @@ export async function createAccountTxs(
   }
   if (registrations.length > 0) await build(registrations, seeds);
 
-  const quorumRewards = await rewardBalance(ctx, quorumAccount);
+  // A withdrawal takes the reward account's whole balance, so only the first
+  // quorum transaction withdraws it and the later ones find the account empty.
+  let quorumRewards = await rewardBalance(ctx, quorumAccount);
+  const quorumWitness = () => {
+    const parts = quorumWitnessParts(d.quorum, d.networkId, quorumRewards);
+    quorumRewards = 0n;
+    return parts;
+  };
   await build(
     [
-      quorumWitnessParts(d.quorum, d.networkId, quorumRewards),
+      quorumWitness(),
       settingsLaunchParts(
         "account-settings",
         d.accountSettings.scriptHash,
@@ -456,7 +463,7 @@ export async function createAccountTxs(
     });
   await build(
     [
-      quorumWitnessParts(d.quorum, d.networkId, quorumRewards),
+      quorumWitness(),
       register(scripts.budgetPolicy, refs.budgetPolicy),
       register(scripts.fundedDeposit, refs.fundedDeposit),
       mint.plutus({

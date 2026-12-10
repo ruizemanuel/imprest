@@ -1,12 +1,28 @@
-import { deserializeAddress } from "@meshsdk/core";
-import { expect, it } from "vitest";
+import {
+  core,
+  DEFAULT_PROTOCOL_PARAMETERS,
+  DEFAULT_V1_COST_MODEL_LIST,
+  DEFAULT_V2_COST_MODEL_LIST,
+  DEFAULT_V3_COST_MODEL_LIST,
+  deserializeAddress,
+  type IFetcher,
+  MeshWallet,
+  serializeRewardAddress,
+  type UTxO,
+} from "@meshsdk/core";
+import { describe, expect, it } from "vitest";
 
-import { configWarnings } from "./account.js";
+import { configWarnings, createAccountTxs, type CreateAccountInput, planAccount } from "./account.js";
+import type { TxContext } from "./chain.js";
 import type { PolicyConfig } from "./data.js";
-import { ADDRESSES, fixtureConfig } from "./testing/fixture.js";
+import type { ChainProvider } from "./node.js";
+import { allQuorumScript, type Quorum, quorumRewardAddress } from "./quorum.js";
+import { ADA, ADDRESSES, fixtureConfig } from "./testing/fixture.js";
 
 const HOT_KEY = deserializeAddress(ADDRESSES.vendor).pubKeyHash;
 const OTHER_KEY = "f0".repeat(28);
+const ONE_ADA = 1_000_000n;
+const DAY = 86_400_000;
 
 function withMargin(config: PolicyConfig, startMargin: number): PolicyConfig {
   return { ...config, payroll: { ...config.payroll, startMargin } };
@@ -40,4 +56,96 @@ it("configWarnings flags the hot key in payees, funders or employees, the fee ad
 
   const noEmployees = { ...config, payroll: { ...config.payroll, employees: [], startMargin: 0 } };
   expect(configWarnings(noEmployees, OTHER_KEY)).toEqual([]);
+});
+
+const QUORUM: Quorum = { members: ["a1", "a2", "a3"].map((b) => b.repeat(28)), threshold: 2 };
+
+function offlineLedger() {
+  const utxos: UTxO[] = [];
+  const rewards = new Map<string, bigint>();
+  const registered = new Set<string>();
+  const fetcher: Partial<IFetcher> = {
+    fetchProtocolParameters: async () => ({ ...DEFAULT_PROTOCOL_PARAMETERS }),
+    fetchCostModels: async () => [
+      DEFAULT_V1_COST_MODEL_LIST,
+      DEFAULT_V2_COST_MODEL_LIST,
+      DEFAULT_V3_COST_MODEL_LIST,
+    ],
+    fetchUTxOs: async (hash) => utxos.filter((u) => u.input.txHash === hash),
+    fetchAddressUTxOs: async (address, asset) =>
+      utxos.filter(
+        (u) =>
+          u.output.address === address &&
+          (asset === undefined || u.output.amount.some((a) => a.unit === asset)),
+      ),
+    fetchAccountInfo: async (address) => ({
+      active: registered.has(address),
+      balance: "0",
+      rewards: String(rewards.get(address) ?? 0n),
+      withdrawals: "0",
+    }),
+    get: async (url) => {
+      const account = /^accounts\/(.+)$/.exec(url)?.[1];
+      if (account === undefined) throw new Error(`unexpected GET ${url}`);
+      if (!registered.has(account)) throw JSON.stringify({ status: 404 });
+      return { active: true };
+    },
+  };
+  return { provider: fetcher as unknown as ChainProvider, utxos, rewards, registered };
+}
+
+async function offlineAccount(payerAda: bigint[], config: PolicyConfig = fixtureConfig()) {
+  const ledger = offlineLedger();
+  const payer = new MeshWallet({
+    networkId: 0,
+    fetcher: ledger.provider,
+    key: { type: "mnemonic", words: MeshWallet.brew() as string[] },
+  });
+  await payer.init();
+  const address = await payer.getChangeAddress();
+  payerAda.forEach((ada, outputIndex) =>
+    ledger.utxos.push({
+      input: { txHash: "5e".repeat(32), outputIndex },
+      output: { address, amount: [{ unit: "lovelace", quantity: String(ada * ONE_ADA) }] },
+    }),
+  );
+  const ctx: TxContext = { provider: ledger.provider, network: "preprod", payer };
+  const input: CreateAccountInput = {
+    quorum: QUORUM,
+    hotKey: OTHER_KEY,
+    config,
+    interval: DAY,
+    feeBps: 20,
+    feeAddress: ADDRESSES.fee,
+    settleThresholds: [{ asset: ADA, amount: 100n * ONE_ADA }],
+    settleMinLovelace: 1_500_000n,
+    initialFunds: [{ asset: ADA, amount: 50n * ONE_ADA }],
+  };
+  return { ledger, ctx, input };
+}
+
+function withdrawalsFrom(txHex: string, rewardAddress: string): bigint[] {
+  const withdrawals = core.deserializeTx(txHex).body().withdrawals();
+  return [...(withdrawals ?? new Map()).entries()]
+    .filter(([account]) => String(account) === rewardAddress)
+    .map(([, amount]) => BigInt(amount));
+}
+
+describe("account creation, built offline", () => {
+  it("withdraws the quorum's rewards in the first quorum transaction only", async () => {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const quorumAccount = quorumRewardAddress(QUORUM, 0);
+    ledger.registered.add(quorumAccount);
+    ledger.registered.add(serializeRewardAddress(allQuorumScript(QUORUM).hash, true, 0));
+    ledger.rewards.set(quorumAccount, 3n * ONE_ADA);
+
+    const d = await planAccount(ctx, input);
+    const txs = await createAccountTxs(ctx, d, input);
+    expect(txs.map((tx) => withdrawalsFrom(tx, quorumAccount))).toEqual([
+      [],
+      [],
+      [3n * ONE_ADA],
+      [0n],
+    ]);
+  }, 120_000);
 });
