@@ -159,9 +159,10 @@ same amounts.
 
 - `value_amounts(v)`: every asset of a ledger value, ADA included, as a
   canonical map.
-- `add_amount(m, a, d)`: `m` with `d` added to `m_a`. The result is canonical:
-  a new key is inserted in order, an entry that reaches 0 is dropped, and
-  `d = 0` leaves `m` unchanged.
+- `add_amount(m, a, d)`: for a canonical `m`, `m` with `d` added to `m_a`. The
+  result is canonical: a new key is inserted in order, an entry that reaches 0
+  is dropped, and `d = 0` leaves `m` unchanged. It fails if `m_a + d` would be
+  negative.
 
 ### 5.2 `PolicyConfig`
 

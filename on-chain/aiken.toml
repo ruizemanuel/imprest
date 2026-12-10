@@ -23,4 +23,9 @@ name = "input-output-hk/contracts-library-aiken"
 version = "v0.2.0"
 source = "github"
 
+[[dependencies]]
+name = "aiken-lang/fuzz"
+version = "v3.0.0"
+source = "github"
+
 [config]
