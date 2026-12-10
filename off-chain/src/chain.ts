@@ -1,4 +1,4 @@
-import type { IFetcher, NetworkInput, TxWallet } from "@meshsdk/core";
+import { type IFetcher, type NetworkInput, type TxWallet, YaciProvider } from "@meshsdk/core";
 
 import type { ChainProvider } from "./node.js";
 
@@ -19,4 +19,75 @@ export const DEVNET_PROPOSE_TTL_MS = 15_000;
 export async function chainTime(fetcher: IFetcher): Promise<number> {
   const block = await fetcher.get("blocks/latest");
   return Number(block.time) * 1000;
+}
+
+function isNotFound(error: unknown): boolean {
+  if (typeof error === "object" && error !== null) {
+    return (error as { status?: unknown }).status === 404;
+  }
+  if (typeof error !== "string") return false;
+  try {
+    return JSON.parse(error)?.status === 404;
+  } catch {
+    return false;
+  }
+}
+
+export async function rewardBalance(
+  ctx: Pick<TxContext, "provider">,
+  rewardAddress: string,
+): Promise<bigint> {
+  try {
+    const { rewards } = await ctx.provider.fetchAccountInfo(rewardAddress);
+    return BigInt(rewards ?? 0);
+  } catch (error) {
+    if (isNotFound(error)) return 0n;
+    throw error;
+  }
+}
+
+export async function isRegistered(
+  ctx: Pick<TxContext, "provider">,
+  rewardAddress: string,
+): Promise<boolean> {
+  const { provider } = ctx;
+  if (provider instanceof YaciProvider) return registeredOnYaci(provider, rewardAddress);
+  // Mesh maps `active || active_epoch !== null`, which also holds for a deregistered account.
+  try {
+    const account = await provider.get(`accounts/${rewardAddress}`);
+    return account?.active === true;
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
+  }
+}
+
+type CertificateRow = { address: string; slot: number; tx_index: number; cert_index: number };
+
+const positionOf = (row: CertificateRow) => [row.slot, row.tx_index, row.cert_index];
+
+function laterRow(a: CertificateRow | undefined, b: CertificateRow): CertificateRow {
+  if (a === undefined) return b;
+  const [pa, pb] = [positionOf(a), positionOf(b)];
+  const k = pa.findIndex((x, i) => x !== pb[i]);
+  return k !== -1 && pb[k]! > pa[k]! ? b : a;
+}
+
+// Yaci Store's account endpoint answers for any stake address and does not say
+// whether it is registered, so the certificates it indexed decide.
+async function registeredOnYaci(provider: YaciProvider, rewardAddress: string): Promise<boolean> {
+  const latest = async (path: string): Promise<CertificateRow | undefined> => {
+    let found: CertificateRow | undefined;
+    for (let page = 1; ; page++) {
+      const rows: CertificateRow[] = await provider.get(`${path}?page=${page}&count=100`);
+      if (!Array.isArray(rows) || rows.length === 0) return found;
+      for (const row of rows) if (row.address === rewardAddress) found = laterRow(found, row);
+    }
+  };
+  const [registration, deregistration] = await Promise.all([
+    latest("stake/registrations"),
+    latest("stake/deregistrations"),
+  ]);
+  if (registration === undefined) return false;
+  return deregistration === undefined || laterRow(deregistration, registration) === registration;
 }

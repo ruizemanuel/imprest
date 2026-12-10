@@ -41,11 +41,20 @@ function nativeScript(q: Quorum): NativeScript {
   };
 }
 
-export function quorumScript(q: Quorum): { cbor: string; hash: string } {
-  const script = nativeScript(q);
+function serialized(script: NativeScript): { cbor: string; hash: string } {
   const { scriptCbor } = serializeNativeScript(script);
   if (scriptCbor === undefined) throw new Error("Mesh did not serialize the quorum script");
   return { cbor: scriptCbor, hash: resolveNativeScriptHash(script) };
+}
+
+export function quorumScript(q: Quorum): { cbor: string; hash: string } {
+  return serialized(nativeScript(q));
+}
+
+// Another hash for the same signatures, so the team's multisig wallet, which
+// spends at the quorum's own address, never selects these outputs as inputs.
+export function allQuorumScript(q: Quorum): { cbor: string; hash: string } {
+  return serialized({ type: "all", scripts: [nativeScript(q)] });
 }
 
 export function quorumCredential(q: Quorum): Credential {

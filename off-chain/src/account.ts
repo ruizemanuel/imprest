@@ -1,0 +1,698 @@
+import {
+  type Credential,
+  mintRedeemer,
+  SETTINGS_TOKEN_NAME,
+  type SettingsParams,
+  settingsDatumToData,
+  settingsScript,
+  smartWalletScript,
+  vestingDatumToData,
+  vestingScript,
+  vestingScriptAddress,
+  walletConfigToData,
+  walletDatumToData,
+  walletMintRedeemer,
+  walletSpendRedeemer,
+} from "@contracts-library/meshjs";
+import {
+  type BuiltTx,
+  certificate,
+  core,
+  type Data,
+  deserializeAddress,
+  mConStr0,
+  minCoin,
+  mint,
+  networkConfig,
+  output,
+  type OutputPart,
+  type PartEntry,
+  type PlutusScript,
+  type Protocol,
+  serializeRewardAddress,
+  spend,
+  TxBuilder,
+  type TxInput,
+  type Utxo,
+  type UTxO,
+  validity,
+  withdrawal,
+} from "@meshsdk/core";
+
+import { type Payment, planSpend, type SpendPlan } from "./accounting.js";
+import { chainTime, isRegistered, rewardBalance, type TxContext } from "./chain.js";
+import {
+  type AssetAmount,
+  type AssetClass,
+  type BudgetParams,
+  canonicalAmounts,
+  type DepositParams,
+  EMPTY_STATE,
+  type PolicyConfig,
+  policyConfigFromJson,
+  policyConfigToData,
+  type PolicyState,
+  policyStateFromJson,
+  policyStateToData,
+  settingsDatumFromCbor,
+  walletDatumFromCbor,
+} from "./data.js";
+import {
+  allQuorumScript,
+  type Quorum,
+  quorumCredential,
+  quorumRegisterParts,
+  quorumRewardAddress,
+  quorumWitnessParts,
+} from "./quorum.js";
+import {
+  budgetPolicyScript,
+  fundedDepositScript,
+  policySettingsScript,
+  scriptHash,
+  scriptRewardAddress,
+} from "./scripts.js";
+import { fetchReferenceUtxos, publishReferenceScripts } from "./store.js";
+import { assertFresh, buildWalletOnlyTx, minFee, type WalletOnlyTx } from "./txbuild.js";
+
+const WALLET_TOKEN_NAME = "77616c6c6574";
+
+export type RefName =
+  | "wallet"
+  | "budgetPolicy"
+  | "fundedDeposit"
+  | "policySettings"
+  | "accountSettings";
+
+export type AccountDeployment = {
+  networkId: 0 | 1;
+  quorum: Quorum;
+  hotKey: string;
+  wallet: { seed: TxInput; tokenName: string; scriptHash: string; address: string };
+  accountSettings: { seed: TxInput; scriptHash: string };
+  policySettings: { seed: TxInput; scriptHash: string };
+  budgetParams: BudgetParams;
+  depositParams: DepositParams;
+  refAddress: string;
+  refs: Partial<Record<RefName, TxInput>>;
+};
+
+export type CreateAccountInput = {
+  quorum: Quorum;
+  hotKey: string;
+  config: PolicyConfig;
+  interval: number;
+  feeBps: number;
+  feeAddress: string;
+  settleThresholds: AssetAmount[];
+  settleMinLovelace: bigint;
+  initialFunds: AssetAmount[];
+};
+
+export class PreregisteredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PreregisteredError";
+  }
+}
+
+export class RewardsPendingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RewardsPendingError";
+  }
+}
+
+const ADA: AssetClass = { policyId: "", assetName: "" };
+const SEED_ATTEMPTS = 3;
+const FEE_MARGIN = 2_000n;
+const PUBLISH_OVERHEAD_BYTES = 2_000;
+const SLOT_MS = 1_000;
+const MAX_QUANTITY = 2n ** 64n - 1n;
+const BUDGET_PAY: Data = mConStr0([]);
+const PUBLISH: Data = mConStr0([]);
+const WALLET_OUTPUT = "wallet";
+
+const networkIdOf = (ctx: Pick<TxContext, "network">): 0 | 1 =>
+  networkConfig(ctx.network).networkId === 1 ? 1 : 0;
+
+const unitOf = ({ policyId, assetName }: AssetClass) =>
+  policyId === "" ? "lovelace" : policyId + assetName;
+
+const sameRef = (a: TxInput, b: { txHash: string; outputIndex: number }) =>
+  a.txHash === b.txHash && a.outputIndex === b.outputIndex;
+
+function valueOf(amounts: readonly AssetAmount[]): Record<string, bigint> {
+  return Object.fromEntries(
+    canonicalAmounts(amounts).map(({ asset, amount }) => [unitOf(asset), amount]),
+  );
+}
+
+function amountsOf(utxo: UTxO): AssetAmount[] {
+  return utxo.output.amount.map(({ unit, quantity }) => ({
+    asset:
+      unit === "lovelace" ? ADA : { policyId: unit.slice(0, 56), assetName: unit.slice(56) },
+    amount: BigInt(quantity),
+  }));
+}
+
+const enterpriseScriptAddress = (hash: string, networkId: 0 | 1): string =>
+  core.scriptHashToBech32(hash, undefined, networkId);
+
+const baseScriptAddress = (payment: string, stake: string, networkId: 0 | 1): string =>
+  core.scriptHashToBech32(payment, stake, networkId, true);
+
+function settingsParams(quorum: Credential, seedUtxo: TxInput): SettingsParams {
+  return {
+    seedUtxo,
+    proposeAuth: quorum,
+    applyAuth: quorum,
+    applyDelay: 0,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  };
+}
+
+function walletScript(
+  seedUtxo: TxInput,
+  accountSettingsPolicy: string,
+  quorum: Credential,
+): PlutusScript {
+  return smartWalletScript({
+    seedUtxo,
+    settingsPolicy: accountSettingsPolicy,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+    walletTokenName: WALLET_TOKEN_NAME,
+    admin: quorum,
+  });
+}
+
+function accountScripts(d: AccountDeployment): Record<RefName, PlutusScript> {
+  const quorum = quorumCredential(d.quorum);
+  return {
+    wallet: walletScript(d.wallet.seed, d.accountSettings.scriptHash, quorum),
+    budgetPolicy: budgetPolicyScript(d.budgetParams),
+    fundedDeposit: fundedDepositScript(d.depositParams),
+    policySettings: policySettingsScript(settingsParams(quorum, d.policySettings.seed)),
+    accountSettings: settingsScript(settingsParams(quorum, d.accountSettings.seed)),
+  };
+}
+
+function delegatedHashes(d: AccountDeployment): { budget: string; deposit: string } {
+  return {
+    budget: scriptHash(budgetPolicyScript(d.budgetParams)),
+    deposit: scriptHash(fundedDepositScript(d.depositParams)),
+  };
+}
+
+function walletDatum(hashes: { budget: string; deposit: string }, state: PolicyState): Data {
+  return walletDatumToData({
+    spenders: [{ scriptHash: hashes.budget, data: policyStateToData(state) }],
+    depositors: [{ scriptHash: hashes.deposit, data: 0 }],
+  });
+}
+
+function deploymentFor(
+  networkId: 0 | 1,
+  i: CreateAccountInput,
+  seeds: { wallet: TxInput; accountSettings: TxInput; policySettings: TxInput },
+): AccountDeployment {
+  const quorum = quorumCredential(i.quorum);
+  const accountSettings = scriptHash(settingsScript(settingsParams(quorum, seeds.accountSettings)));
+  const policySettings = scriptHash(
+    policySettingsScript(settingsParams(quorum, seeds.policySettings)),
+  );
+  const walletHash = scriptHash(walletScript(seeds.wallet, accountSettings, quorum));
+  const wallet: Credential = { kind: "script", hash: walletHash };
+  const custody = allQuorumScript(i.quorum).hash;
+  return {
+    networkId,
+    quorum: i.quorum,
+    hotKey: i.hotKey,
+    wallet: {
+      seed: seeds.wallet,
+      tokenName: WALLET_TOKEN_NAME,
+      scriptHash: walletHash,
+      address: baseScriptAddress(walletHash, custody, networkId),
+    },
+    accountSettings: { seed: seeds.accountSettings, scriptHash: accountSettings },
+    policySettings: { seed: seeds.policySettings, scriptHash: policySettings },
+    budgetParams: {
+      wallet,
+      walletTokenName: WALLET_TOKEN_NAME,
+      accountSettingsPolicy: accountSettings,
+      policySettingsPolicy: policySettings,
+      interval: i.interval,
+      vestingHash: scriptHash(vestingScript()),
+      quorum,
+      feeBps: i.feeBps,
+      feeAddress: i.feeAddress,
+      settleThresholds: i.settleThresholds,
+      settleMinLovelace: i.settleMinLovelace,
+    },
+    depositParams: {
+      wallet,
+      walletTokenName: WALLET_TOKEN_NAME,
+      policySettingsPolicy: policySettings,
+    },
+    refAddress: enterpriseScriptAddress(custody, networkId),
+    refs: {},
+  };
+}
+
+function settlementOutput(feeAddress: string, amounts: readonly AssetAmount[]): OutputPart {
+  return output({
+    address: feeAddress,
+    value: valueOf(amounts.filter(({ asset }) => asset.policyId !== "")),
+  });
+}
+
+const byLovelace = (a: Utxo, b: Utxo) => {
+  const diff = a.value.lovelace - b.value.lovelace;
+  if (diff !== 0n) return diff < 0n ? -1 : 1;
+  const ref = (u: Utxo) => `${u.txHash}#${String(u.outputIndex).padStart(5, "0")}`;
+  return ref(a) < ref(b) ? -1 : 1;
+};
+
+export async function planAccount(
+  ctx: TxContext,
+  i: CreateAccountInput,
+): Promise<AccountDeployment> {
+  const networkId = networkIdOf(ctx);
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const { params } = await builder.chain();
+  const thresholdTokens = i.settleThresholds
+    .filter(({ asset }) => asset.policyId !== "")
+    .map(({ asset }) => ({ asset, amount: MAX_QUANTITY }));
+  const least = minCoin(settlementOutput(i.feeAddress, thresholdTokens), params);
+  if (i.settleMinLovelace < least) {
+    throw new Error(
+      `settleMinLovelace (${i.settleMinLovelace}) is below ${least}, the min-UTxO of a ` +
+        "settlement carrying every token that has a threshold: a settlement of tokens alone " +
+        "could not be made",
+    );
+  }
+
+  const utxos = [...(await builder.readPayer(ctx.payer)).utxos].sort(byLovelace);
+  if (utxos.length < 3) {
+    throw new Error(
+      `The paying wallet has ${utxos.length} UTxOs and needs at least three: ` +
+        "a seed each for the wallet and the two Settings",
+    );
+  }
+  const taken: string[] = [];
+  for (let attempt = 0; attempt < SEED_ATTEMPTS; attempt++) {
+    const [wallet, accountSettings, policySettings] = [0, 1, 2].map((k) => {
+      const { txHash, outputIndex } = utxos[(attempt + k) % utxos.length]!;
+      return { txHash, outputIndex };
+    }) as [TxInput, TxInput, TxInput];
+    const d = deploymentFor(networkId, i, { wallet, accountSettings, policySettings });
+    const delegated = [budgetPolicyScript(d.budgetParams), fundedDepositScript(d.depositParams)];
+    const registered = await Promise.all(
+      delegated.map((script) => isRegistered(ctx, scriptRewardAddress(script, networkId))),
+    );
+    if (!registered.includes(true)) return d;
+    taken.push(...delegated.filter((_, k) => registered[k]).map(scriptHash));
+  }
+  throw new PreregisteredError(
+    `The credentials ${taken.join(", ")} were registered before their wallet was minted, ` +
+      `for each of ${SEED_ATTEMPTS} wallet seeds tried: plan the account with other UTxOs`,
+  );
+}
+
+function publishGroups(scripts: Record<RefName, PlutusScript>, maxBytes: number): RefName[][] {
+  const size = (name: RefName) => scripts[name].code.length / 2;
+  const groups: { names: RefName[]; bytes: number }[] = [];
+  for (const name of (Object.keys(scripts) as RefName[]).sort((a, b) => size(b) - size(a))) {
+    const group = groups.find((g) => g.bytes + size(name) <= maxBytes);
+    if (group === undefined) {
+      groups.push({ names: [name], bytes: size(name) });
+    } else {
+      group.names.push(name);
+      group.bytes += size(name);
+    }
+  }
+  return groups.map((g) => g.names);
+}
+
+// Propose and Apply copy the Settings value forward, so the launch carries the
+// min-UTxO of a datum that holds the value as both current and next.
+function settingsLaunchParts(
+  label: string,
+  policyId: string,
+  reference: Utxo,
+  seed: TxInput,
+  current: Data,
+  networkId: 0 | 1,
+  params: Protocol,
+): PartEntry[] {
+  const nft = policyId + SETTINGS_TOKEN_NAME;
+  const address = enterpriseScriptAddress(policyId, networkId);
+  const pending = settingsDatumToData({
+    current,
+    next: current,
+    nextApply: Number.MAX_SAFE_INTEGER,
+  });
+  const lovelace = minCoin(
+    output({ address, value: { [nft]: 1n }, datum: { type: "inline", data: pending } }),
+    params,
+  );
+  return [
+    mint.plutus({
+      script: { reference },
+      policyId,
+      redeemer: { data: (tx) => mintRedeemer(tx.output(label)) },
+      assets: { [SETTINGS_TOKEN_NAME]: 1n },
+    }),
+    spend.pubKey({ utxo: seed }),
+    output({
+      label,
+      address,
+      value: { lovelace, [nft]: 1n },
+      datum: {
+        type: "inline",
+        data: settingsDatumToData({ current, next: null, nextApply: null }),
+      },
+    }),
+  ];
+}
+
+export async function createAccountTxs(
+  ctx: TxContext,
+  d: AccountDeployment,
+  i: CreateAccountInput,
+): Promise<string[]> {
+  const scripts = accountScripts(d);
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const { params } = await builder.chain();
+  const chain: BuiltTx[] = [];
+  const seeds = [d.wallet.seed, d.accountSettings.seed, d.policySettings.seed];
+  const keeping = (reserved: TxInput[]) => (utxo: Utxo) =>
+    !reserved.some((ref) => sameRef(ref, utxo));
+
+  const published: Partial<Record<RefName, Utxo>> = {};
+  for (const names of publishGroups(scripts, params.maxTxSize - PUBLISH_OVERHEAD_BYTES)) {
+    const { built, refs } = await publishReferenceScripts(
+      ctx,
+      names.map((name) => scripts[name]),
+      { address: d.refAddress, after: [...chain], canSelect: keeping(seeds) },
+    );
+    chain.push(built);
+    names.forEach((name, k) => {
+      d.refs[name] = refs[k]!;
+      published[name] = built.outputs.find((o) => sameRef(refs[k]!, o))!;
+    });
+  }
+  const refs = published as Record<RefName, Utxo>;
+  const build = async (parts: PartEntry[], reserved: TxInput[]) => {
+    const options = { payer: ctx.payer, after: [...chain], canSelect: keeping(reserved) };
+    chain.push(await builder.build(parts, options));
+  };
+
+  const custody = allQuorumScript(d.quorum);
+  const quorumAccount = quorumRewardAddress(d.quorum, d.networkId);
+  const custodyAccount = serializeRewardAddress(custody.hash, true, d.networkId);
+  const registrations: PartEntry[] = [];
+  if (!(await isRegistered(ctx, quorumAccount))) {
+    registrations.push(...quorumRegisterParts(d.quorum, d.networkId));
+  }
+  if (!(await isRegistered(ctx, custodyAccount))) {
+    registrations.push(
+      certificate.stakeRegistration({ stake: custodyAccount, witness: { native: custody.cbor } }),
+    );
+  }
+  if (registrations.length > 0) await build(registrations, seeds);
+
+  const quorumRewards = await rewardBalance(ctx, quorumAccount);
+  await build(
+    [
+      quorumWitnessParts(d.quorum, d.networkId, quorumRewards),
+      settingsLaunchParts(
+        "account-settings",
+        d.accountSettings.scriptHash,
+        refs.accountSettings,
+        d.accountSettings.seed,
+        walletConfigToData({ members: [d.hotKey], threshold: 1 }),
+        d.networkId,
+        params,
+      ),
+      settingsLaunchParts(
+        "policy-settings",
+        d.policySettings.scriptHash,
+        refs.policySettings,
+        d.policySettings.seed,
+        policyConfigToData(i.config),
+        d.networkId,
+        params,
+      ),
+    ],
+    [d.wallet.seed],
+  );
+
+  const hashes = delegatedHashes(d);
+  const register = (script: PlutusScript, reference: Utxo) =>
+    certificate.stakeRegistration({
+      stake: scriptRewardAddress(script, d.networkId),
+      witness: { plutus: { reference }, redeemer: { data: PUBLISH } },
+    });
+  await build(
+    [
+      quorumWitnessParts(d.quorum, d.networkId, quorumRewards),
+      register(scripts.budgetPolicy, refs.budgetPolicy),
+      register(scripts.fundedDeposit, refs.fundedDeposit),
+      mint.plutus({
+        script: { reference: refs.wallet },
+        policyId: d.wallet.scriptHash,
+        redeemer: { data: (tx) => walletMintRedeemer(tx.output(WALLET_OUTPUT)) },
+        assets: { [d.wallet.tokenName]: 1n },
+      }),
+      spend.pubKey({ utxo: d.wallet.seed }),
+      output({
+        label: WALLET_OUTPUT,
+        address: d.wallet.address,
+        value: { ...valueOf(i.initialFunds), [d.wallet.scriptHash + d.wallet.tokenName]: 1n },
+        datum: { type: "inline", data: walletDatum(hashes, EMPTY_STATE) },
+      }),
+    ],
+    [],
+  );
+  return chain.map((built) => built.tx);
+}
+
+export async function fetchAccountState(
+  ctx: TxContext,
+  d: AccountDeployment,
+): Promise<{ walletUtxo: UTxO; state: PolicyState }> {
+  const nft = d.wallet.scriptHash + d.wallet.tokenName;
+  const walletUtxo = (await ctx.provider.fetchAddressUTxOs(d.wallet.address, nft)).find((u) =>
+    u.output.amount.some((a) => a.unit === nft && a.quantity === "1"),
+  );
+  if (walletUtxo === undefined) {
+    throw new Error(`No UTxO at ${d.wallet.address} holds the wallet NFT ${nft}`);
+  }
+  const { plutusData } = walletUtxo.output;
+  if (plutusData === undefined) throw new Error("The wallet UTxO holds no inline datum");
+  const { budget } = delegatedHashes(d);
+  const entry = walletDatumFromCbor(plutusData).spenders.find((s) => s.scriptHash === budget);
+  if (entry === undefined) throw new Error(`The wallet datum holds no state for ${budget}`);
+  return { walletUtxo, state: policyStateFromJson(entry.data) };
+}
+
+async function settingsUtxo(ctx: TxContext, d: AccountDeployment, policyId: string): Promise<UTxO> {
+  const nft = policyId + SETTINGS_TOKEN_NAME;
+  const address = enterpriseScriptAddress(policyId, d.networkId);
+  const [utxo] = await ctx.provider.fetchAddressUTxOs(address, nft);
+  if (utxo === undefined) throw new Error(`No Settings UTxO at ${address} holds ${nft}`);
+  return utxo;
+}
+
+async function referenceUtxos(ctx: TxContext, d: AccountDeployment, names: RefName[]) {
+  return fetchReferenceUtxos(
+    ctx,
+    names.map((name) => {
+      const ref = d.refs[name];
+      if (ref === undefined) {
+        throw new Error(
+          `The account has no ${name} reference script: createAccountTxs publishes it`,
+        );
+      }
+      return ref;
+    }),
+  );
+}
+
+function checkedOutput(what: string, part: OutputPart, lovelace: bigint, params: Protocol) {
+  const least = minCoin(part, params);
+  if (lovelace < least) {
+    throw new Error(`${what} would hold ${lovelace} lovelace, below its min-UTxO of ${least}`);
+  }
+  return part;
+}
+
+export async function buildPay(
+  ctx: TxContext,
+  d: AccountDeployment,
+  payments: Payment[],
+  o: { collateral: UTxO; now?: number },
+): Promise<WalletOnlyTx & { plan: SpendPlan }> {
+  const budget = budgetPolicyScript(d.budgetParams);
+  const pending = await rewardBalance(ctx, scriptRewardAddress(budget, d.networkId));
+  if (pending > 0n) {
+    throw new RewardsPendingError(
+      `The budget_policy reward account holds ${pending} lovelace, which a Pay would have to ` +
+        "withdraw outside the budget: sweep it first",
+    );
+  }
+
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const { params } = await builder.chain();
+  const { walletUtxo, state } = await fetchAccountState(ctx, d);
+  const [accountSettings, policySettings, [walletRef, budgetRef]] = await Promise.all([
+    settingsUtxo(ctx, d, d.accountSettings.scriptHash),
+    settingsUtxo(ctx, d, d.policySettings.scriptHash),
+    referenceUtxos(ctx, d, ["wallet", "budgetPolicy"]),
+  ]);
+  const config = policyConfigFromJson(
+    settingsDatumFromCbor(policySettings.output.plutusData!).current,
+    d.networkId,
+  );
+  // Mesh rounds a lower bound up to the next slot start, which could open the
+  // next period; a bound already on a slot start stays in the planned one.
+  const now = builder.timeAt(builder.slotAt(o.now ?? (await chainTime(ctx.provider))));
+  const walletValue = amountsOf(walletUtxo);
+  const hashes = delegatedHashes(d);
+  const feeAddress = d.budgetParams.feeAddress;
+
+  const plan = (networkFee: bigint, settleLovelace: bigint) =>
+    planSpend({
+      state,
+      config,
+      params: d.budgetParams,
+      payments,
+      walletValue,
+      networkFee,
+      now,
+      settleLovelace,
+    });
+  const due = plan(0n, 1n).settlement;
+  const settleLovelace = due === null ? 0n : minCoin(settlementOutput(feeAddress, due), params);
+
+  const paymentOutput = (payment: Payment, k: number) => {
+    const value = valueOf(payment.assets);
+    const part =
+      payment.kind === "vendor"
+        ? output({ address: payment.address, value })
+        : output({
+            address: vestingScriptAddress(d.networkId),
+            value,
+            datum: { type: "inline", data: vestingDatumToData(payment.datum) },
+          });
+    return checkedOutput(`Payment ${k}`, part, value.lovelace ?? 0n, params);
+  };
+
+  const parts = (p: SpendPlan, fee: bigint): PartEntry[] => {
+    const outflow = [...p.paid, ...(p.settlement ?? []), { asset: ADA, amount: fee }];
+    const left = canonicalAmounts([
+      ...walletValue,
+      ...outflow.map(({ asset, amount }) => ({ asset, amount: -amount })),
+    ]);
+    const continuation = valueOf(left);
+    return [
+      withdrawal.plutus({
+        script: { reference: budgetRef! },
+        redeemer: { data: BUDGET_PAY },
+        amount: 0n,
+      }),
+      validity({ from: p.validFrom, until: p.validUntil }),
+      spend.plutus({
+        utxo: walletUtxo,
+        script: { reference: walletRef! },
+        redeemer: { data: walletSpendRedeemer() },
+      }),
+      payments.map(paymentOutput),
+      p.settlement !== null && output({ address: feeAddress, value: valueOf(p.settlement) }),
+      checkedOutput(
+        "The wallet continuation",
+        output({
+          address: walletUtxo.output.address,
+          value: continuation,
+          datum: { type: "inline", data: walletDatum(hashes, p.nextState) },
+        }),
+        continuation.lovelace ?? 0n,
+        params,
+      ),
+    ];
+  };
+
+  const build = (p: SpendPlan, fee: bigint) =>
+    buildWalletOnlyTx(ctx, parts(p, fee), {
+      fee,
+      collateral: o.collateral,
+      requiredSigners: [d.hotKey],
+      referenceInputs: [accountSettings, policySettings, walletRef!, budgetRef!],
+    });
+
+  const draft = await build(plan(config.maxTxFee, settleLovelace), config.maxTxFee);
+  let fee = minFee(params, draft.size, draft.exUnits, draft.refScriptBytes) + FEE_MARGIN;
+  for (let pass = 0; pass < 2; pass++, fee += FEE_MARGIN) {
+    if (fee > config.maxTxFee) {
+      throw new Error(
+        `The payment needs a network fee of ${fee} lovelace, above the policy's maxTxFee of ` +
+          `${config.maxTxFee}`,
+      );
+    }
+    const p = plan(fee, settleLovelace);
+    const tx = await build(p, fee);
+    if (minFee(params, tx.size, tx.exUnits, tx.refScriptBytes) <= fee) {
+      await assertFresh(ctx, [walletUtxo.input]);
+      return { ...tx, plan: p };
+    }
+  }
+  throw new Error(`The payment's minimum fee kept rising past ${fee - FEE_MARGIN} lovelace`);
+}
+
+function paymentKeyOf(address: string): string {
+  try {
+    return deserializeAddress(address).pubKeyHash;
+  } catch {
+    return "";
+  }
+}
+
+export function configWarnings(
+  config: PolicyConfig,
+  hotKey: string,
+  feeAddress?: string,
+): string[] {
+  const warnings: string[] = [];
+  if (config.payees.some((payee) => paymentKeyOf(payee) === hotKey)) {
+    warnings.push(
+      "The hot key is in payees, and the validator never pays a member of the account's " +
+        "WalletConfig.",
+    );
+  }
+  if (config.funders.includes(hotKey)) {
+    warnings.push(
+      "The hot key is in funders, so a leaked hot key could also deposit and keep the wallet " +
+        "UTxO busy.",
+    );
+  }
+  if (config.payroll.employees.some((e) => e.kind === "key" && e.hash === hotKey)) {
+    warnings.push(
+      "The hot key is in payroll employees, and the validator never pays payroll to a member " +
+        "of the account's WalletConfig.",
+    );
+  }
+  if (feeAddress !== undefined && config.payees.includes(feeAddress)) {
+    warnings.push("The fee address is in payees, so a payment to it counts as a fee settlement.");
+  }
+  const { employees, startMargin } = config.payroll;
+  if (employees.length > 0 && startMargin < 60_000) {
+    const margin = `The payroll start margin of ${startMargin} ms`;
+    warnings.push(
+      startMargin < SLOT_MS
+        ? `${margin} is under one slot (${SLOT_MS} ms), so every payroll payment fails.`
+        : `${margin} is under a minute, so a payroll payment has little time to land.`,
+    );
+  }
+  return warnings;
+}

@@ -33,6 +33,11 @@ if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
   });
 }
 
+// The devnet's 600-slot epochs and 300-slot safe zone let the node translate
+// slots to time as few as 301 slots ahead (PastHorizon past that), so a Pay's
+// 10-minute validity range starts this far back to end inside the horizon.
+export const DEVNET_PAY_BACKDATE_MS = 400_000;
+
 export function devnetProvider(): YaciProvider {
   return new YaciProvider(indexerUrl, adminUrl);
 }
