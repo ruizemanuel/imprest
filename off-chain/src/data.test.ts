@@ -1,5 +1,6 @@
 import {
   settingsDatumToData,
+  walletConfigToData,
   walletDatumToData,
 } from "@contracts-library/meshjs";
 import { type Data, deserializeDatum, serializeData } from "@meshsdk/core";
@@ -17,6 +18,7 @@ import {
   policyStateFromJson,
   policyStateToData,
   settingsDatumFromCbor,
+  walletConfigFromJson,
   walletDatumFromCbor,
 } from "./data.js";
 import {
@@ -324,6 +326,19 @@ describe("walletDatumFromCbor", () => {
 
   it("rejects a datum that is not a wallet datum", () => {
     expect(() => walletDatumFromCbor(AIKEN_CBOR.state)).toThrow(/wallet datum/);
+  });
+});
+
+describe("walletConfigFromJson", () => {
+  it("reads the WalletConfig the library writes", () => {
+    const config = { members: ["b1".repeat(28), "b2".repeat(28)], threshold: 2 };
+    expect(walletConfigFromJson(json(cbor(walletConfigToData(config))))).toEqual(config);
+  });
+
+  it("rejects data that is not a WalletConfig", () => {
+    expect(() => walletConfigFromJson(json(cbor(policyStateToData(EMPTY_STATE))))).toThrow(
+      /WalletConfig/,
+    );
   });
 });
 

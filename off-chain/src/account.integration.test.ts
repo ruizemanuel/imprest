@@ -1,8 +1,16 @@
+import { SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs";
 import {
   CachedFetcher,
+  certificate,
   core,
+  deserializeAddress,
   type MeshWallet,
+  type NativeScript,
   type Protocol,
+  resolveNativeScriptHash,
+  serializeNativeScript,
+  serializeRewardAddress,
+  TxBuilder,
   type TxInput,
   type UTxO,
   type YaciProvider,
@@ -18,14 +26,21 @@ import {
   planAccount,
 } from "./account.js";
 import { feeForCap, type Payment } from "./accounting.js";
-import { chainTime, type TxContext } from "./chain.js";
-import type { AssetAmount, PolicyConfig, PolicyState } from "./data.js";
-import { type Quorum, signInTurn } from "./quorum.js";
+import { isRegistered, type TxContext } from "./chain.js";
+import {
+  type AssetAmount,
+  type PolicyConfig,
+  policyConfigFromJson,
+  type PolicyState,
+  settingsDatumFromCbor,
+  walletConfigFromJson,
+} from "./data.js";
+import { allQuorumScript, type Quorum, signInTurn } from "./quorum.js";
 import { fetchReferenceUtxos } from "./store.js";
 import {
   canRunDevnet,
-  DEVNET_PAY_BACKDATE_MS,
   devnetNetwork,
+  devnetPayTime,
   devnetProvider,
   freshWallet,
   waitTx,
@@ -49,6 +64,9 @@ const vendorPayment = (address: string, lovelace: bigint): Payment => ({
 const lovelaceOf = (utxo: UTxO) =>
   BigInt(utxo.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0");
 
+const valueOf = (utxo: UTxO) =>
+  Object.fromEntries(utxo.output.amount.map(({ unit, quantity }) => [unit, quantity]));
+
 const spentAda = (state: PolicyState) =>
   state.spent.find((s) => s.asset.policyId === "")?.amount ?? 0n;
 
@@ -66,6 +84,7 @@ function spentInputs(txHex: string): TxInput[] {
   let ctx: TxContext;
   let params: Protocol;
   let payer: MeshWallet;
+  let payerKey: string;
   let members: MeshWallet[];
   let quorum: Quorum;
   let hot: { wallet: MeshWallet; address: string; keyHash: string };
@@ -123,17 +142,27 @@ function spentInputs(txHex: string): TxInput[] {
     return d;
   }
 
-  async function pay(d: AccountDeployment, payments: Payment[]) {
+  async function payOptions() {
     const [collateral] = await provider.fetchAddressUTxOs(hot.address);
-    const now = (await chainTime(provider)) - DEVNET_PAY_BACKDATE_MS;
-    const tx = await buildPay(ctx, d, payments, { collateral: collateral!, now });
+    return { collateral: collateral!, now: await devnetPayTime(provider, DAY) };
+  }
+
+  async function pay(d: AccountDeployment, payments: Payment[]) {
+    const tx = await buildPay(ctx, d, payments, await payOptions());
     const txHash = await submit(await signInTurn(tx.unsignedTx, [hot.wallet]));
     return { tx, txHash };
   }
 
+  async function settingsAt(policyId: string) {
+    const address = core.scriptHashToBech32(policyId, undefined, 0);
+    const [utxo] = await provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME);
+    return settingsDatumFromCbor(utxo!.output.plutusData!);
+  }
+
   beforeAll(async () => {
     provider = devnetProvider();
-    payer = (await freshWallet(provider, ["10", "10", "10", "10", "10", "10", "5000"])).wallet;
+    const funded = await freshWallet(provider, ["10", "10", "10", "10", "10", "10", "5000"]);
+    [payer, payerKey] = [funded.wallet, funded.keyHash];
     const signers = [];
     for (let i = 0; i < 3; i++) signers.push(await freshWallet(provider, []));
     members = signers.map((s) => s.wallet);
@@ -147,13 +176,51 @@ function spentInputs(txHex: string): TxInput[] {
   }, 300_000);
 
   it("creates an account and pays two vendors with the hot key alone", async () => {
-    const d = await createAccount(account(policy(1_000n * ONE_ADA, vendors), ada(100n * ONE_ADA)));
+    const config = policy(1_000n * ONE_ADA, vendors);
+    const d = await createAccount(account(config, ada(100n * ONE_ADA)));
     const refs = await fetchReferenceUtxos(ctx, Object.values(d.refs));
     expect(refs).toHaveLength(5);
     expect(refs.every((u) => u.output.address === d.refAddress)).toBe(true);
 
+    const custody = allQuorumScript(quorum).hash;
+    expect(deserializeAddress(d.refAddress)).toMatchObject({
+      scriptHash: custody,
+      stakeCredentialHash: "",
+      stakeScriptCredentialHash: "",
+    });
+    expect(deserializeAddress(d.wallet.address)).toMatchObject({
+      scriptHash: d.wallet.scriptHash,
+      stakeScriptCredentialHash: custody,
+    });
+
+    const [accountSettings, policySettings] = [
+      await settingsAt(d.accountSettings.scriptHash),
+      await settingsAt(d.policySettings.scriptHash),
+    ];
+    expect(walletConfigFromJson(accountSettings.current)).toEqual({
+      members: [hot.keyHash],
+      threshold: 1,
+    });
+    expect(policyConfigFromJson(policySettings.current, 0)).toEqual(config);
+    for (const { next, nextApply } of [accountSettings, policySettings]) {
+      expect([next, nextApply]).toEqual([null, null]);
+    }
+
     const hotBefore = await provider.fetchAddressUTxOs(hot.address);
     const { walletUtxo } = await fetchAccountState(ctx, d);
+    expect(valueOf(walletUtxo)).toEqual({
+      lovelace: String(100n * ONE_ADA),
+      [d.wallet.scriptHash + d.wallet.tokenName]: "1",
+    });
+
+    const order = [vendorPayment(vendors[0]!, 7n * ONE_ADA)];
+    await expect(
+      buildPay(ctx, { ...d, hotKey: quorum.members[0]! }, order, await payOptions()),
+    ).rejects.toThrow(/cannot sign for the account alone/);
+    await expect(
+      buildPay(ctx, d, [vendorPayment(feeAddress, 7n * ONE_ADA)], await payOptions()),
+    ).rejects.toThrow(/not one of the policy's payees/);
+
     const { tx, txHash } = await pay(d, [
       vendorPayment(vendors[0]!, 7n * ONE_ADA),
       vendorPayment(vendors[1]!, 3n * ONE_ADA),
@@ -172,7 +239,7 @@ function spentInputs(txHex: string): TxInput[] {
 
     expect(spentInputs(tx.unsignedTx)).toEqual([walletUtxo.input]);
     expect(await provider.fetchAddressUTxOs(hot.address)).toEqual(hotBefore);
-  }, 300_000);
+  }, 900_000);
 
   it("keeps the fee above the minimum when the state's integers grow", async () => {
     const config = policy(5_000n * ONE_ADA, [vendors[0]!]);
@@ -191,5 +258,22 @@ function spentInputs(txHex: string): TxInput[] {
     for (const { tx } of [first, second]) {
       expect(tx.fee).toBeGreaterThanOrEqual(minFee(params, tx.size, tx.exUnits, tx.refScriptBytes));
     }
+  }, 900_000);
+
+  it("tells a stake credential registered again from one deregistered", async () => {
+    const script: NativeScript = { type: "sig", keyHash: payerKey };
+    const witness = { native: serializeNativeScript(script).scriptCbor! };
+    const stake = serializeRewardAddress(resolveNativeScriptHash(script), true, 0);
+    const builder = new TxBuilder({ network: ctx.network, provider });
+    const certify = async (part: ReturnType<typeof certificate.stakeRegistration>) => {
+      const built = await builder.build([part], { payer });
+      await submit(await signInTurn(built.tx, [payer]));
+      return isRegistered(ctx, stake);
+    };
+
+    expect(await isRegistered(ctx, stake)).toBe(false);
+    expect(await certify(certificate.stakeRegistration({ stake, witness }))).toBe(true);
+    expect(await certify(certificate.stakeDeregistration({ stake, witness }))).toBe(false);
+    expect(await certify(certificate.stakeRegistration({ stake, witness }))).toBe(true);
   }, 300_000);
 });

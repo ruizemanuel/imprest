@@ -9,14 +9,16 @@ import {
   MeshWallet,
   serializeRewardAddress,
   type UTxO,
+  type YaciProvider,
 } from "@meshsdk/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { configWarnings, createAccountTxs, type CreateAccountInput, planAccount } from "./account.js";
 import type { TxContext } from "./chain.js";
 import type { PolicyConfig } from "./data.js";
 import type { ChainProvider } from "./node.js";
 import { allQuorumScript, type Quorum, quorumRewardAddress } from "./quorum.js";
+import { DEVNET_PAY_BACKDATE_MS, devnetPayTime } from "./testing/devnet.js";
 import { ADA, ADDRESSES, fixtureConfig } from "./testing/fixture.js";
 
 const HOT_KEY = deserializeAddress(ADDRESSES.vendor).pubKeyHash;
@@ -148,4 +150,34 @@ describe("account creation, built offline", () => {
       [0n],
     ]);
   }, 120_000);
+
+  it("planAccount asks for a UTxO to pay with besides the three seeds", async () => {
+    const { ctx, input } = await offlineAccount([5n, 6n, 10_000n]);
+    await expect(planAccount(ctx, input)).rejects.toThrow(
+      /has 3 UTxOs and needs at least four: .* seed .* and one more to pay/,
+    );
+  });
+
+  it("leaves the deployment without refs when a later transaction cannot be built", async () => {
+    const refusedByPolicySettings = { ...fixtureConfig(), maxTxFee: 0n };
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n], refusedByPolicySettings);
+    const d = await planAccount(ctx, input);
+    await expect(createAccountTxs(ctx, d, input)).rejects.toThrow(/Mint\[\d\] failed/);
+    expect(d.refs).toEqual({});
+  }, 120_000);
+});
+
+it("devnetPayTime waits instead of starting a payment in the previous period", async () => {
+  vi.useFakeTimers();
+  try {
+    const periodStart = 1_800_000_000_000 - (1_800_000_000_000 % DAY);
+    const tips = [periodStart + 100_000, periodStart + DEVNET_PAY_BACKDATE_MS];
+    const provider = { get: async () => ({ time: tips.shift()! / 1000 }) };
+    const now = devnetPayTime(provider as unknown as YaciProvider, DAY);
+    await vi.runAllTimersAsync();
+    expect(await now).toBe(periodStart);
+    expect(tips).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

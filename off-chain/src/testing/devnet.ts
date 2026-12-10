@@ -10,7 +10,9 @@ import {
 } from "@meshsdk/core";
 import { describe, it } from "vitest";
 
+import { periodEnd } from "../accounting.js";
 import { hasBundledBlueprint } from "../blueprint.js";
+import { chainTime } from "../chain.js";
 import { resolveNetwork, waitForTx } from "../node.js";
 
 for (const path of ["../.env", ".env.local", ".env"]) {
@@ -37,6 +39,17 @@ if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
 // slots to time as few as 301 slots ahead (PastHorizon past that), so a Pay's
 // 10-minute validity range starts this far back to end inside the horizon.
 export const DEVNET_PAY_BACKDATE_MS = 400_000;
+
+// A backdated start before the current period's would plan the previous
+// period, whose end has passed, so it waits until the period is old enough.
+export async function devnetPayTime(provider: YaciProvider, interval: number): Promise<number> {
+  for (;;) {
+    const tip = await chainTime(provider);
+    const ready = periodEnd(tip, interval) - interval + DEVNET_PAY_BACKDATE_MS;
+    if (tip >= ready) return tip - DEVNET_PAY_BACKDATE_MS;
+    await new Promise((r) => setTimeout(r, ready - tip));
+  }
+}
 
 export function devnetProvider(): YaciProvider {
   return new YaciProvider(indexerUrl, adminUrl);

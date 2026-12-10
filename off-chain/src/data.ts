@@ -327,6 +327,14 @@ export function policyConfigFromJson(j: PlutusJson, networkId: 0 | 1): PolicyCon
   };
 }
 
+export function walletConfigFromJson(j: PlutusJson): { members: string[]; threshold: number } {
+  const [members, threshold] = constrOf("WalletConfig", j, 0, 2) as [PlutusJson, PlutusJson];
+  return {
+    members: listOf("members", members).map((member) => bytesOf("member", member)),
+    threshold: numberOf("threshold", threshold),
+  };
+}
+
 export function policyStateFromJson(j: PlutusJson): PolicyState {
   const [period, spent, owed] = constrOf("PolicyState", j, 0, 3) as [
     PlutusJson,

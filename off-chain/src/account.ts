@@ -55,6 +55,7 @@ import {
   policyStateFromJson,
   policyStateToData,
   settingsDatumFromCbor,
+  walletConfigFromJson,
   walletDatumFromCbor,
 } from "./data.js";
 import {
@@ -293,16 +294,19 @@ export async function planAccount(
   }
 
   const utxos = [...(await builder.readPayer(ctx.payer)).utxos].sort(byLovelace);
-  if (utxos.length < 3) {
+  if (utxos.length < 4) {
     throw new Error(
-      `The paying wallet has ${utxos.length} UTxOs and needs at least three: ` +
-        "a seed each for the wallet and the two Settings",
+      `The paying wallet has ${utxos.length} UTxOs and needs at least four: a seed each for ` +
+        "the wallet and the two Settings, kept unspent until their own transaction, and one " +
+        "more to pay for publishing the reference scripts",
     );
   }
+  const candidates = utxos.slice(0, -1);
+  const attempts = Math.min(SEED_ATTEMPTS, candidates.length - 2);
   const taken: string[] = [];
-  for (let attempt = 0; attempt < SEED_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const [wallet, accountSettings, policySettings] = [0, 1, 2].map((k) => {
-      const { txHash, outputIndex } = utxos[(attempt + k) % utxos.length]!;
+      const { txHash, outputIndex } = candidates[attempt + k]!;
       return { txHash, outputIndex };
     }) as [TxInput, TxInput, TxInput];
     const d = deploymentFor(networkId, i, { wallet, accountSettings, policySettings });
@@ -315,7 +319,7 @@ export async function planAccount(
   }
   throw new PreregisteredError(
     `The credentials ${taken.join(", ")} were registered before their wallet was minted, ` +
-      `for each of ${SEED_ATTEMPTS} wallet seeds tried: plan the account with other UTxOs`,
+      `for each of ${attempts} choices of seeds tried: plan the account with other UTxOs`,
   );
 }
 
@@ -398,7 +402,6 @@ export async function createAccountTxs(
     );
     chain.push(built);
     names.forEach((name, k) => {
-      d.refs[name] = refs[k]!;
       published[name] = built.outputs.find((o) => sameRef(refs[k]!, o))!;
     });
   }
@@ -482,6 +485,9 @@ export async function createAccountTxs(
     ],
     [],
   );
+  for (const [name, utxo] of Object.entries(refs) as [RefName, Utxo][]) {
+    d.refs[name] = { txHash: utxo.txHash, outputIndex: utxo.outputIndex };
+  }
   return chain.map((built) => built.tx);
 }
 
@@ -527,6 +533,21 @@ async function referenceUtxos(ctx: TxContext, d: AccountDeployment, names: RefNa
   );
 }
 
+function signableBy(
+  hotKey: string,
+  walletConfig: { members: string[]; threshold: number },
+): { members: string[]; threshold: number } {
+  const { members, threshold } = walletConfig;
+  if (!members.includes(hotKey) || threshold > 1) {
+    throw new Error(
+      `The hot key ${hotKey} cannot sign for the account alone: its WalletConfig has members ` +
+        `[${members.join(", ")}] and threshold ${threshold}, so the account is frozen or the ` +
+        "key was rotated",
+    );
+  }
+  return walletConfig;
+}
+
 function checkedOutput(what: string, part: OutputPart, lovelace: bigint, params: Protocol) {
   const least = minCoin(part, params);
   if (lovelace < least) {
@@ -562,6 +583,22 @@ export async function buildPay(
     settingsDatumFromCbor(policySettings.output.plutusData!).current,
     d.networkId,
   );
+  const { members } = signableBy(
+    d.hotKey,
+    walletConfigFromJson(settingsDatumFromCbor(accountSettings.output.plutusData!).current),
+  );
+  payments.forEach((payment, k) => {
+    if (payment.kind !== "vendor") return;
+    if (!config.payees.includes(payment.address)) {
+      throw new Error(`Payment ${k} goes to ${payment.address}, not one of the policy's payees`);
+    }
+    if (members.includes(paymentKeyOf(payment.address))) {
+      throw new Error(
+        `Payment ${k} goes to ${payment.address}, whose key signs for the account, and the ` +
+          "validator never pays a member of its WalletConfig",
+      );
+    }
+  });
   // Mesh rounds a lower bound up to the next slot start, which could open the
   // next period; a bound already on a slot start stays in the planned one.
   const now = builder.timeAt(builder.slotAt(o.now ?? (await chainTime(ctx.provider))));
