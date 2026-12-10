@@ -71,6 +71,24 @@ describe.runIf(hasBundledBlueprint())("parameterized scripts", () => {
     );
   });
 
+  it("budget policy hash with the fixture params is the one Mesh gives", () => {
+    expect(scriptHash(budgetPolicyScript(fixtureParams()))).toBe(
+      "a8e5cf217db271b38ff4fee5b2a4de2c1e30160535dbefcfdfea5981",
+    );
+  });
+
+  it("funded deposit hash with the fixture params is pinned", () => {
+    expect(scriptHash(fundedDepositScript(fixtureDepositParams()))).toBe(
+      "b820eab67c9a8efe08a2023e715b48dd57d8818784806921fa02764b",
+    );
+  });
+
+  it("policy settings hash with the test params is pinned", () => {
+    expect(scriptHash(policySettingsScript(settingsParams))).toBe(
+      "540df1ddf2268d8d0aa64d36a8653d4f4ad8266bd51cfb63328419b0",
+    );
+  });
+
   it("instantiates the three scripts as Plutus V3", () => {
     for (const script of [
       budgetPolicyScript(fixtureParams()),
