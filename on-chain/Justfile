@@ -1,12 +1,9 @@
 # On-chain component (Aiken + contracts-library, beta)
 # Part of imprest
 #
-# The Settings validator the gift card reads is not built here: it ships
-# precompiled in @contracts-library/meshjs. Deploy and update it from the
-# off-chain component (from the project root):
-#   just -f off-chain/Justfile settings-init
-#   just -f off-chain/Justfile pause
-#   just -f off-chain/Justfile unpause
+# The smart wallet, Settings and vesting validators are not built here: they
+# ship precompiled in @contracts-library/meshjs. This component builds
+# imprest's own validators.
 
 build:
     @aiken build

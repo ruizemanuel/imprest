@@ -1,7 +1,7 @@
 {
   "name": "imprest-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain GiftCard + contracts-library Settings bindings for imprest — importable as a library",
+  "description": "Off-chain transaction builders for imprest, built on contracts-library — importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

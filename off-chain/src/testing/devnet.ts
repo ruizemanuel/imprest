@@ -1,0 +1,96 @@
+import { existsSync } from "node:fs";
+
+import { config as loadDotenv } from "dotenv";
+import {
+  type BuiltTx,
+  deserializeAddress,
+  MeshWallet,
+  type NetworkInput,
+  YaciProvider,
+} from "@meshsdk/core";
+import { describe, it } from "vitest";
+
+import { hasBundledBlueprint } from "../blueprint.js";
+import { resolveNetwork, waitForTx } from "../node.js";
+
+// E2E tests skip without a live devnet (INDEXER_URL) and a bundled blueprint.
+// Under CARDANO_INIT_REQUIRE_DEVNET, a live devnet without a blueprint fails
+// instead of skipping.
+
+for (const path of ["../.env", ".env.local", ".env"]) {
+  if (existsSync(path)) loadDotenv({ path, override: false });
+}
+
+const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
+const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim();
+const requireDevnet = (process.env.CARDANO_INIT_REQUIRE_DEVNET ?? "").trim() !== "";
+
+export const canRunDevnet = indexerUrl !== "" && hasBundledBlueprint();
+
+if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
+  describe("devnet", () => {
+    it("must run under CARDANO_INIT_REQUIRE_DEVNET (devnet is live)", () => {
+      throw new Error(
+        "Devnet is live but no bundled blueprint — build the on-chain component first.",
+      );
+    });
+  });
+}
+
+export function devnetProvider(): YaciProvider {
+  return new YaciProvider(indexerUrl, adminUrl);
+}
+
+export function devnetNetwork(provider: YaciProvider): Promise<NetworkInput> {
+  return resolveNetwork(
+    { network: "preview", provider: { kind: "yaci", url: indexerUrl, adminUrl } },
+    provider,
+  );
+}
+
+/** A throwaway wallet with one faucet UTxO per entry of `topupsAda`, in ADA, not lovelace. */
+export async function freshWallet(
+  provider: YaciProvider,
+  topupsAda: string[],
+): Promise<{ wallet: MeshWallet; address: string; keyHash: string }> {
+  const brewed = MeshWallet.brew();
+  const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+  const wallet = new MeshWallet({
+    networkId: 0,
+    fetcher: provider,
+    submitter: provider,
+    key: { type: "mnemonic", words },
+  });
+  await wallet.init();
+  const address = await wallet.getChangeAddress();
+
+  for (const ada of topupsAda) await provider.addressTopup(address, ada);
+  await waitForUtxos(provider, address, topupsAda.length);
+
+  const { pubKeyHash } = deserializeAddress(address);
+  return { wallet, address, keyHash: pubKeyHash };
+}
+
+async function waitForUtxos(
+  provider: YaciProvider,
+  address: string,
+  count: number,
+  tries = 60,
+): Promise<void> {
+  for (let i = 0; i < tries; i++) {
+    if ((await provider.fetchAddressUTxOs(address)).length >= count) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error(`the faucet did not fund ${address} in time`);
+}
+
+/** Sign a built transaction with its payer and submit it. Returns the tx hash. */
+export async function signAndSubmit(built: BuiltTx): Promise<string> {
+  await built.sign();
+  await built.submit();
+  return built.txHash;
+}
+
+export function waitTx(provider: YaciProvider, txHash: string): Promise<void> {
+  return waitForTx(provider, txHash);
+}
