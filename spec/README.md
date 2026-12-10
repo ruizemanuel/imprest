@@ -21,4 +21,6 @@ against: if the code and the spec disagree, one of them is wrong.
 
 ## Documents
 
-None yet.
+- [`imprest.md`](./imprest.md): the Imprest protocol. Actors, assets, scripts,
+  data, transactions, invariants, the protocol fee, the threat model and the
+  limitations.
