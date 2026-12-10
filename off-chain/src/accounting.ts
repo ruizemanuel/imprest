@@ -65,6 +65,26 @@ function find(amounts: readonly AssetAmount[], asset: AssetClass): bigint | unde
 
 const amountOf = (amounts: readonly AssetAmount[], asset: AssetClass) => find(amounts, asset) ?? 0n;
 
+const bundleValue = (datum: VestingDatum): AssetAmount[] =>
+  datum.vesting.map(({ policyId, assetName, total }) => ({
+    asset: { policyId, assetName },
+    amount: total,
+  }));
+
+function sameAmounts(left: readonly AssetAmount[], right: readonly AssetAmount[]): boolean {
+  const a = canonicalAmounts(left);
+  const b = canonicalAmounts(right);
+  return (
+    a.length === b.length &&
+    a.every((entry, i) => {
+      const other = b[i];
+      return (
+        other !== undefined && sameAsset(entry.asset, other.asset) && entry.amount === other.amount
+      );
+    })
+  );
+}
+
 export function periodEnd(time: number, interval: number): number {
   if (!Number.isSafeInteger(time) || !Number.isSafeInteger(interval) || interval <= 0) {
     throw new RangeError(
@@ -91,6 +111,13 @@ export function planSpend(input: SpendInput): SpendPlan {
     throw new RangeError(`settleLovelace must not be negative, got ${settleLovelace}`);
   }
 
+  // The validator requires a payroll output to hold exactly the totals of its bundle.
+  for (const payment of payments) {
+    if (payment.kind === "payroll" && !sameAmounts(payment.assets, bundleValue(payment.datum))) {
+      throw new Error("The assets of a payroll payment must equal the value of its vesting bundle");
+    }
+  }
+
   const validFrom = now;
   const period = periodEnd(validFrom, params.interval);
   if (period < state.period) {
@@ -103,6 +130,11 @@ export function planSpend(input: SpendInput): SpendPlan {
   let validUntil = Math.min(validFrom + VALIDITY_WINDOW_MS, period - 1);
   if (payments.some((payment) => payment.kind === "payroll")) {
     validUntil = Math.min(validUntil, validFrom + config.payroll.startMargin);
+  }
+  if (validUntil <= validFrom) {
+    throw new RangeError(
+      `No validity window fits after ${validFrom}: the range would end at ${validUntil}`,
+    );
   }
 
   const paid = canonicalAmounts(payments.flatMap((payment) => payment.assets));
@@ -139,6 +171,9 @@ export function planSpend(input: SpendInput): SpendPlan {
     );
     const wholeAda = amountOf(whole, ADA);
     const lovelace = settleLovelace > wholeAda ? settleLovelace : wholeAda;
+    if (lovelace <= 0n) {
+      throw new RangeError("A settlement output must carry lovelace, but settleLovelace is 0");
+    }
     if (lovelace > wholeAda + params.settleMinLovelace) {
       throw new RangeError(
         `A settlement of ${lovelace} lovelace exceeds the ${wholeAda} owed in ADA by more than ` +

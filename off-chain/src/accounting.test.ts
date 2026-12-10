@@ -410,16 +410,61 @@ describe("planSpend", () => {
   it("agrees with the validator on both sides of the period boundary", () => {
     const { interval } = fixtureParams();
     const stale = stateAt(PERIOD, [], []);
-    for (const now of [PERIOD - 600_001, PERIOD - 600_000, PERIOD - 1]) {
+    for (const now of [PERIOD - 600_001, PERIOD - 600_000, PERIOD - 2]) {
       const plan = spend({ now, state: stale });
       expect(plan.period).toBe(PERIOD);
       expect(plan.validUntil).toBe(PERIOD - 1);
+      expect(plan.validUntil).toBeGreaterThan(plan.validFrom);
       expect(plan.validUntil).toBeLessThan(periodEnd(plan.validFrom, interval));
     }
     const next = spend({ now: PERIOD, state: stale });
     expect(next.period).toBe(PERIOD + DAY);
     expect(next.validUntil).toBe(PERIOD + 600_000);
     expect(next.nextState.spent).toEqual([ada(10_220_000n)]);
+  });
+
+  it("rejects a time with no room left for a validity window", () => {
+    const stale = stateAt(PERIOD, [], []);
+    expect(() => spend({ now: PERIOD - 1, state: stale })).toThrow(RangeError);
+    expect(() => spend({ now: PERIOD - 2, state: stale })).not.toThrow();
+    expect(() => spend({ now: PERIOD, state: stale })).not.toThrow();
+  });
+
+  it("rejects a payroll spend whose start margin leaves no window", () => {
+    expect(() => spend({ config: withMargin(0), payments: [payroll] })).toThrow(RangeError);
+    expect(() => spend({ config: withMargin(1), payments: [payroll] })).not.toThrow();
+    expect(() => spend({ config: withMargin(0) })).not.toThrow();
+  });
+
+  it("rejects a settlement output without lovelace", () => {
+    const due = stateAt(PERIOD, [], [usdm(10_000_000_000n)]);
+    expect(() => spend({ state: due, payments: [], settleLovelace: 0n })).toThrow(RangeError);
+    expect(() => spend({ state: due, payments: [], settleLovelace: 1n })).not.toThrow();
+  });
+
+  it("accepts a payroll payment whose assets are the bundle value in any order", () => {
+    const reordered: Payment = { ...payroll, assets: [usdm(100_000_000n), ada(5_000_000n)] };
+    const split: Payment = {
+      ...payroll,
+      assets: [ada(2_000_000n), ada(3_000_000n), usdm(100_000_000n)],
+    };
+    const expected = spend({ payments: [payroll] });
+    expect(spend({ payments: [reordered] })).toEqual(expected);
+    expect(spend({ payments: [split] })).toEqual(expected);
+  });
+
+  it("rejects a payroll payment whose assets differ from its vesting bundle", () => {
+    const differing = (assets: AssetAmount[]): Payment => ({ ...payroll, assets });
+    for (const assets of [
+      [ada(5_000_000n), usdm(99_999_999n)],
+      [ada(5_000_001n), usdm(100_000_000n)],
+      [ada(5_000_000n)],
+      [ada(5_000_000n), usdm(100_000_000n), usdm(1n)],
+    ]) {
+      expect(() => spend({ payments: [differing(assets)] })).toThrow(
+        /payroll payment must equal the value of its vesting bundle/,
+      );
+    }
   });
 
   it("resets the spent amounts on the first spend of the next period", () => {
