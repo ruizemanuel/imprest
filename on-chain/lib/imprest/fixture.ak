@@ -1,10 +1,18 @@
 use aiken/collection/list
 use aiken/crypto.{ScriptHash, VerificationKeyHash}
+use aiken/interval
 use cardano/address.{Address, Inline, Script, VerificationKey}
 use cardano/assets.{Assets, PolicyId}
-use cardano/transaction.{InlineDatum, NoDatum, Output}
+use cardano/transaction.{
+  InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, placeholder,
+}
+use contracts_library/settings/types as settings_types
+use contracts_library/smart_wallet/types as wallet_types
 use contracts_library/vesting/types as vesting_types
-use imprest/types.{AssetClass, BudgetParams, PayrollRules, PolicyConfig, ada}
+use imprest/types.{
+  AssetClass, BudgetParams, PayrollRules, PolicyConfig, PolicyState, ada,
+  settings_token_name,
+}
 
 pub const hot_key: VerificationKeyHash =
   #"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
@@ -47,6 +55,15 @@ const account_settings_policy: PolicyId =
 
 const policy_settings_policy: PolicyId =
   #"a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
+
+pub const budget_hash: ScriptHash =
+  #"a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+
+const deposit_hash: ScriptHash =
+  #"a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8"
+
+const reference_hash: ScriptHash =
+  #"a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9"
 
 pub fn config() -> PolicyConfig {
   PolicyConfig {
@@ -139,5 +156,95 @@ pub fn settlement_output(value: Assets) -> Output {
     value,
     datum: NoDatum,
     reference_script: None,
+  }
+}
+
+pub fn state() -> PolicyState {
+  PolicyState { period: 259_200_000, spent: [], owed: [] }
+}
+
+fn funds() -> Assets {
+  assets.from_lovelace(1_000_000_000)
+    |> assets.add(usdm.policy, usdm.name, 1_000_000_000)
+}
+
+pub fn wallet_output(value: Assets, policy_state: PolicyState) -> Output {
+  let budget_data: Data = policy_state
+  let deposit_data: Data = 0
+  Output {
+    address: Address {
+      payment_credential: Script(wallet_hash),
+      stake_credential: Some(Inline(Script(reference_hash))),
+    },
+    value: assets.add(value, wallet_hash, params().wallet_token_name, 1),
+    datum: InlineDatum(
+      wallet_types.WalletDatum {
+        spenders: [Pair(budget_hash, budget_data)],
+        depositors: [Pair(deposit_hash, deposit_data)],
+      },
+    ),
+    reference_script: None,
+  }
+}
+
+pub fn wallet_input(policy_state: PolicyState) -> Input {
+  Input {
+    output_reference: OutputReference {
+      transaction_id: #"0101010101010101010101010101010101010101010101010101010101010101",
+      output_index: 0,
+    },
+    output: wallet_output(funds(), policy_state),
+  }
+}
+
+fn settings_input(policy: PolicyId, current: Data, index: Int) -> Input {
+  Input {
+    output_reference: OutputReference {
+      transaction_id: #"0202020202020202020202020202020202020202020202020202020202020202",
+      output_index: index,
+    },
+    output: Output {
+      address: Address {
+        payment_credential: Script(policy),
+        stake_credential: None,
+      },
+      value: assets.from_lovelace(5_000_000)
+        |> assets.add(policy, settings_token_name, 1),
+      datum: InlineDatum(
+        settings_types.SettingsDatum { current, next: None, next_apply: None },
+      ),
+      reference_script: None,
+    },
+  }
+}
+
+pub fn settings_inputs(
+  members: List<VerificationKeyHash>,
+  policy_config: PolicyConfig,
+) -> List<Input> {
+  let wallet_config: Data = wallet_types.WalletConfig { members, threshold: 1 }
+  let policy_data: Data = policy_config
+  [
+    settings_input(account_settings_policy, wallet_config, 0),
+    settings_input(policy_settings_policy, policy_data, 1),
+  ]
+}
+
+pub fn pay_tx(outputs: List<Output>, next: PolicyState, fee: Int) -> Transaction {
+  let paid_out = list.foldl(
+    outputs,
+    assets.from_lovelace(fee),
+    fn(output, total) { assets.merge(total, output.value) },
+  )
+  let change = assets.merge(funds(), assets.negate(paid_out))
+  Transaction {
+    ..placeholder,
+    inputs: [wallet_input(state())],
+    reference_inputs: settings_inputs([hot_key], config()),
+    outputs: [wallet_output(change, next), ..outputs],
+    fee,
+    withdrawals: [Pair(Script(budget_hash), 0)],
+    validity_range: interval.between(172_801_000, 173_401_000),
+    extra_signatories: [hot_key],
   }
 }
