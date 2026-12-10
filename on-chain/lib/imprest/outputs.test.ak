@@ -2,7 +2,7 @@ use aiken/collection/list
 use aiken/crypto.{VerificationKeyHash}
 use cardano/address.{Address, Inline, Script, VerificationKey}
 use cardano/assets.{Assets}
-use cardano/transaction.{DatumHash, InlineDatum, Output}
+use cardano/transaction.{DatumHash, InlineDatum, NoDatum, Output}
 use contracts_library/vesting/types as vesting_types
 use imprest/fixture.{
   config, hot_key, params, payroll_output, settlement_output, usdm,
@@ -261,6 +261,12 @@ test payroll_accepts_recovery_at_grace() {
   payroll_ok(schedule(start, 7 * day, rules().recovery_grace))
 }
 
+test payroll_accepts_literal_value() {
+  let value = assets.from_lovelace(5_000_000)
+    |> assets.add(usdm.policy, usdm.name, 2_000_000)
+  payroll_ok(Output { ..valid_payroll(), value })
+}
+
 test payroll_rejects_start_before_lower() {
   !payroll_ok(schedule(lower - 1, 7 * day, day))
 }
@@ -393,9 +399,40 @@ test payroll_rejects_unsorted_bundle() {
   !payroll_ok(output)
 }
 
+test payroll_rejects_duplicate_asset() {
+  let entry = vesting_types.VestedAsset {
+    policy: usdm.policy,
+    name: usdm.name,
+    total: 1_000_000,
+  }
+  let output = payroll_output(
+    start,
+    start + 7 * day,
+    start + 8 * day,
+    [entry, entry],
+  )
+  and {
+    assets.quantity_of(output.value, usdm.policy, usdm.name) == 2_000_000,
+    !payroll_ok(output),
+  }
+}
+
+test payroll_rejects_other_script() {
+  let output = valid_payroll()
+  let elsewhere = Address {
+    ..output.address,
+    payment_credential: params().quorum,
+  }
+  !payroll_ok(Output { ..output, address: elsewhere })
+}
+
 test payroll_rejects_stake_credential() {
   let output = valid_payroll()
   !payroll_ok(Output { ..output, address: with_stake(output.address) })
+}
+
+test payroll_rejects_no_datum() {
+  !payroll_ok(Output { ..valid_payroll(), datum: NoDatum })
 }
 
 test payroll_rejects_datum_hash() {

@@ -72,6 +72,7 @@ pub fn payroll_valid(
       expect datum: vesting_types.VestingDatum = data
       let duration = datum.end_time - datum.start_time
       and {
+        output.address.payment_credential == Script(params.vesting_hash),
         output.address.stake_credential == None,
         output.reference_script == None,
         list.has(rules.employees, datum.beneficiary),
