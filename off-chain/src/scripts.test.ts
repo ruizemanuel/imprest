@@ -1,8 +1,17 @@
-import { resolveScriptHash } from "@meshsdk/core";
+import { deserializeAddress, resolveScriptHash } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { findValidator, hasBundledBlueprint } from "./blueprint.js";
-import { scriptStoreAddress, scriptStoreScript } from "./scripts.js";
+import {
+  budgetPolicyScript,
+  fundedDepositScript,
+  policySettingsScript,
+  scriptHash,
+  scriptRewardAddress,
+  scriptStoreAddress,
+  scriptStoreScript,
+} from "./scripts.js";
+import { fixtureDepositParams, fixtureParams } from "./testing/fixture.js";
 
 describe("script_store", () => {
   it.runIf(hasBundledBlueprint())("script_store hash matches the blueprint", () => {
@@ -18,5 +27,68 @@ describe("script_store", () => {
 
   it.runIf(hasBundledBlueprint())("rejects a title the blueprint does not have", () => {
     expect(() => findValidator("script_store")).toThrow(/not found/);
+  });
+});
+
+const settingsParams = {
+  seedUtxo: { txHash: "01".repeat(32), outputIndex: 0 },
+  proposeAuth: { kind: "script", hash: "a4".repeat(28) },
+  applyAuth: { kind: "script", hash: "a4".repeat(28) },
+  applyDelay: 86_400_000,
+  settingsTokenName: "73657474696e6773",
+} as const;
+
+describe.runIf(hasBundledBlueprint())("parameterized scripts", () => {
+  it("policy_settings spend and mint share one hash", () => {
+    expect(findValidator("policy_settings.policy_settings.spend").hash).toBe(
+      findValidator("policy_settings.policy_settings.mint").hash,
+    );
+  });
+
+  it("parameterized budget policy hash changes with fee_bps", () => {
+    const base = fixtureParams();
+    const same = scriptHash(budgetPolicyScript({ ...base }));
+    expect(scriptHash(budgetPolicyScript(base))).toBe(same);
+    expect(scriptHash(budgetPolicyScript({ ...base, feeBps: base.feeBps + 1 }))).not.toBe(same);
+  });
+
+  it("the parameters, not the blueprint, decide the budget policy hash", () => {
+    const hash = scriptHash(budgetPolicyScript(fixtureParams()));
+    expect(hash).not.toBe(findValidator("budget_policy.budget_policy.withdraw").hash);
+    expect(hash).toMatch(/^[0-9a-f]{56}$/);
+  });
+
+  it("funded deposit hash changes with the wallet it is pinned to", () => {
+    const base = fixtureDepositParams();
+    const other = { ...base, wallet: { kind: "script", hash: "b2".repeat(28) } } as const;
+    expect(scriptHash(fundedDepositScript(other))).not.toBe(scriptHash(fundedDepositScript(base)));
+  });
+
+  it("policy settings hash changes with the seed UTxO", () => {
+    const other = { ...settingsParams, seedUtxo: { txHash: "02".repeat(32), outputIndex: 0 } };
+    expect(scriptHash(policySettingsScript(other))).not.toBe(
+      scriptHash(policySettingsScript(settingsParams)),
+    );
+  });
+
+  it("instantiates the three scripts as Plutus V3", () => {
+    for (const script of [
+      budgetPolicyScript(fixtureParams()),
+      fundedDepositScript(fixtureDepositParams()),
+      policySettingsScript(settingsParams),
+    ]) {
+      expect(script.version).toBe("V3");
+      expect(resolveScriptHash(script.code, script.version)).toBe(scriptHash(script));
+    }
+  });
+
+  it("a script's reward address is a script stake address on each network", () => {
+    const script = budgetPolicyScript(fixtureParams());
+    const test = scriptRewardAddress(script, 0);
+    const main = scriptRewardAddress(script, 1);
+    expect(test.startsWith("stake_test17")).toBe(true);
+    expect(main.startsWith("stake17")).toBe(true);
+    expect(deserializeAddress(test).scriptHash).toBe(scriptHash(script));
+    expect(deserializeAddress(main).scriptHash).toBe(scriptHash(script));
   });
 });
