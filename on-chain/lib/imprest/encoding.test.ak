@@ -1,0 +1,67 @@
+use aiken/cbor
+use contracts_library/settings/types as settings_types
+use contracts_library/smart_wallet/types as wallet_types
+use imprest/fixture
+use imprest/types.{PolicyState, ada}
+
+fn busy_state() -> PolicyState {
+  PolicyState {
+    period: 345_600_000,
+    spent: [Pair(ada, 5_000_000), Pair(fixture.usdm, 20_000_000)],
+    owed: [Pair(ada, 10_000_000), Pair(fixture.usdm, 40_000_000)],
+  }
+}
+
+test serialises_config_as_the_off_chain_package_pins_it() {
+  cbor.serialise(fixture.config()) == #"d8799fa2d8799f4040ff1a05f5e100d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a1dcd65009fd8799fd8799f581cb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1ffd87a80ffd8799fd8799f581cb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2ffd8799fd8799fd8799f581cb3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3ffffffffffd8799f9fd8799f581cd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ffff1a05265c001a9fa524001a0036ee801a9a7ec800ff1a000f42409f581ce1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1ffff"
+}
+
+test serialises_state_as_the_off_chain_package_pins_it() {
+  cbor.serialise(fixture.state()) == #"d8799f1a0f731400a0a0ff"
+}
+
+test serialises_busy_state_as_the_off_chain_package_pins_it() {
+  cbor.serialise(busy_state()) == #"d8799f1a14997000a2d8799f4040ff1a004c4b40d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a01312d00a2d8799f4040ff1a00989680d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a02625a00ff"
+}
+
+test serialises_initial_state_as_the_off_chain_package_pins_it() {
+  cbor.serialise(PolicyState { period: 0, spent: [], owed: [] }) == #"d8799f00a0a0ff"
+}
+
+test serialises_budget_params_as_the_off_chain_package_pins_it() {
+  cbor.serialise(fixture.params()) == #"d8799fd87a9f581ca2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2ff4677616c6c6574581ca5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5581ca6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a61a05265c00581ca3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3d87a9f581ca4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4ff14d8799fd8799f581cf1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1ffd87a80ffa2d8799f4040ff1a000f4240d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a000f42401a0016e360ff"
+}
+
+test serialises_deposit_params_as_the_off_chain_package_pins_it() {
+  cbor.serialise(fixture.deposit_params()) == #"d8799fd87a9f581ca2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2ff4677616c6c6574581ca6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6ff"
+}
+
+test serialises_wallet_datum_as_the_off_chain_package_pins_it() {
+  let budget_data: Data = busy_state()
+  let deposit_data: Data = 0
+  let datum = wallet_types.WalletDatum {
+    spenders: [Pair(fixture.budget_hash, budget_data)],
+    depositors: [Pair(fixture.deposit_hash, deposit_data)],
+  }
+  cbor.serialise(datum) == #"d8799fa1581ca7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7d8799f1a14997000a2d8799f4040ff1a004c4b40d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a01312d00a2d8799f4040ff1a00989680d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a02625a00ffa1581ca8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a800ff"
+}
+
+test serialises_settings_datum_with_a_proposal_as_the_off_chain_package_pins_it() {
+  let current: Data = fixture.config()
+  let datum = settings_types.SettingsDatum {
+    current,
+    next: Some(current),
+    next_apply: Some(1_800_000_000_000),
+  }
+  cbor.serialise(datum) == #"d8799fd8799fa2d8799f4040ff1a05f5e100d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a1dcd65009fd8799fd8799f581cb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1ffd87a80ffd8799fd8799f581cb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2ffd8799fd8799fd8799f581cb3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3ffffffffffd8799f9fd8799f581cd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ffff1a05265c001a9fa524001a0036ee801a9a7ec800ff1a000f42409f581ce1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1ffffd8799fd8799fa2d8799f4040ff1a05f5e100d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a1dcd65009fd8799fd8799f581cb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1ffd87a80ffd8799fd8799f581cb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2ffd8799fd8799fd8799f581cb3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3ffffffffffd8799f9fd8799f581cd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ffff1a05265c001a9fa524001a0036ee801a9a7ec800ff1a000f42409f581ce1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1ffffffd8799f1b000001a3185c5000ffff"
+}
+
+test serialises_settings_datum_without_a_proposal_as_the_off_chain_package_pins_it() {
+  let current: Data = fixture.config()
+  let datum = settings_types.SettingsDatum {
+    current,
+    next: None,
+    next_apply: None,
+  }
+  cbor.serialise(datum) == #"d8799fd8799fa2d8799f4040ff1a05f5e100d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a1dcd65009fd8799fd8799f581cb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1ffd87a80ffd8799fd8799f581cb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2ffd8799fd8799fd8799f581cb3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3ffffffffffd8799f9fd8799f581cd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ffff1a05265c001a9fa524001a0036ee801a9a7ec800ff1a000f42409f581ce1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1ffffd87a80d87a80ff"
+}
