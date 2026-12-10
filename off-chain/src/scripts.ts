@@ -28,8 +28,8 @@ export function scriptStoreAddress(networkId: 0 | 1): string {
   return serializePlutusScript(scriptStoreScript(), undefined, networkId).address;
 }
 
-// Mesh writes a map parameter with an indefinite length, so a hash can differ from the
-// one `aiken blueprint apply` gives for the same parameters.
+// Mesh writes a map parameter with an indefinite length. Only budget_policy has one
+// (settle_thresholds), so only its hash differs from `aiken blueprint apply`'s.
 function parameterized(title: string, params: Data[]): PlutusScript {
   return {
     version: "V3",

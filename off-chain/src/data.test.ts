@@ -106,6 +106,20 @@ describe("policy state", () => {
     expect(EMPTY_STATE).toEqual({ period: 0, spent: [], owed: [] });
   });
 
+  it("EMPTY_STATE cannot be changed, so no caller can corrupt it for the others", () => {
+    const open = EMPTY_STATE as unknown as { period: number; spent: AssetAmount[]; owed: AssetAmount[] };
+    expect(() => open.spent.push(amount(ADA, 1n))).toThrow(TypeError);
+    expect(() => open.owed.push(amount(ADA, 1n))).toThrow(TypeError);
+    expect(() => {
+      open.period = 1;
+    }).toThrow(TypeError);
+    expect(() => {
+      open.spent = [];
+    }).toThrow(TypeError);
+    expect(EMPTY_STATE).toEqual({ period: 0, spent: [], owed: [] });
+    expect(cbor(policyStateToData(EMPTY_STATE))).toBe(AIKEN_CBOR.emptyState);
+  });
+
   it("rejects JSON that is not a PolicyState", () => {
     expect(() => policyStateFromJson(json(AIKEN_CBOR.config))).toThrow(/PolicyState/);
     expect(() => policyStateFromJson({ int: 1n })).toThrow(/PolicyState/);
@@ -166,6 +180,46 @@ describe("addresses", () => {
     };
     expect(payment(ADDRESSES.vendor)).toBe(0);
     expect(payment(ADDRESSES.script)).toBe(1);
+  });
+
+  it("rejects a pointer address when encoding a payee or the fee address", () => {
+    expect(() => policyConfigToData({ ...fixtureConfig(), payees: [ADDRESSES.pointer] })).toThrow(
+      /pointer/,
+    );
+    expect(() => budgetParamsToData({ ...fixtureParams(), feeAddress: ADDRESSES.pointer })).toThrow(
+      /pointer/,
+    );
+  });
+
+  it("rejects a reward address, which no validator can pay as a payee", () => {
+    expect(() => policyConfigToData({ ...fixtureConfig(), payees: [ADDRESSES.reward] })).toThrow(
+      /base or enterprise/,
+    );
+    expect(() => budgetParamsToData({ ...fixtureParams(), feeAddress: ADDRESSES.reward })).toThrow(
+      /base or enterprise/,
+    );
+  });
+
+  it("rejects a pointer stake credential when decoding", () => {
+    const root = json(AIKEN_CBOR.config);
+    if (!("fields" in root)) throw new Error("unexpected shape");
+    const pointer: PlutusJson = {
+      constructor: 0,
+      fields: [
+        { constructor: 0, fields: [{ bytes: "b1".repeat(28) }] },
+        {
+          constructor: 0,
+          fields: [
+            { constructor: 1, fields: [{ int: 2498243n }, { int: 27n }, { int: 3n }] },
+          ],
+        },
+      ],
+    };
+    const withPointer: PlutusJson = {
+      constructor: 0,
+      fields: [root.fields[0]!, { list: [pointer] }, ...root.fields.slice(2)],
+    };
+    expect(() => policyConfigFromJson(withPointer, 0)).toThrow(/pointer/);
   });
 
   it("does not put the network in the data", () => {
@@ -239,7 +293,7 @@ describe("canonicalAmounts", () => {
   });
 
   it("gives the order Aiken's add_amount keeps for the fixture maps", () => {
-    const shuffled = busyState().owed.reverse();
+    const shuffled = [...busyState().owed].reverse();
     expect(canonicalAmounts(shuffled)).toEqual(busyState().owed);
   });
 });

@@ -13,6 +13,8 @@ export const ADDRESSES = {
     "addr_test1xrpv9skzctpv9skzctpv9skzctpv9skzctpv9skzctpv9skrc0pu8s7rc0pu8s7rc0pu8s7rc0pu8s7rc0pu8s7rc0psw6durn",
   keyWithScriptStake:
     "addr_test1yrzvf3xycnzvf3xycnzvf3xycnzvf3xycnzvf3xycnzvf3x9chzut3w9chzut3w9chzut3w9chzut3w9chzut3w9chzsxrtrad",
+  pointer: "addr_test1gzcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvvpnz75xxcrk6yal2",
+  reward: "stake_test1uzem8vankwem8vankwem8vankwem8vankwem8vankwem8vc3w9w4g",
 } as const;
 
 export const MAINNET_ADDRESSES = {

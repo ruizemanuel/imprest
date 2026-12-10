@@ -11,7 +11,6 @@ export type PlutusJson =
   | { list: PlutusJson[] }
   | { map: { k: PlutusJson; v: PlutusJson }[] };
 
-// Quantities of value are bigint; times in ms, periods and basis points are number.
 export type PayrollRules = {
   employees: Credential[];
   minDuration: number;
@@ -29,9 +28,9 @@ export type PolicyConfig = {
 };
 
 export type PolicyState = {
-  period: number;
-  spent: AssetAmount[];
-  owed: AssetAmount[];
+  readonly period: number;
+  readonly spent: readonly AssetAmount[];
+  readonly owed: readonly AssetAmount[];
 };
 
 export type BudgetParams = {
@@ -54,7 +53,11 @@ export type DepositParams = {
   policySettingsPolicy: string;
 };
 
-export const EMPTY_STATE: PolicyState = { period: 0, spent: [], owed: [] };
+export const EMPTY_STATE: PolicyState = Object.freeze({
+  period: 0,
+  spent: Object.freeze([]),
+  owed: Object.freeze([]),
+});
 
 const WHOLE_BYTES_HEX = /^(?:[0-9a-f]{2})*$/;
 const HASH_HEX = /^[0-9a-f]{56}$/;
@@ -106,7 +109,7 @@ function compareAssets(left: AssetClass, right: AssetClass): number {
 
 // Lowercase hex strings compare as the bytes they encode, a prefix first, which is the
 // order of the validator's amount maps.
-export function canonicalAmounts(xs: AssetAmount[]): AssetAmount[] {
+export function canonicalAmounts(xs: readonly AssetAmount[]): AssetAmount[] {
   const totals = new Map<string, AssetAmount>();
   for (const { asset, amount } of xs) {
     const checked = assetClassOf("amount", asset);
@@ -124,7 +127,7 @@ export function canonicalAmounts(xs: AssetAmount[]): AssetAmount[] {
   return result.sort((a, b) => compareAssets(a.asset, b.asset));
 }
 
-function amountMapToData(label: string, amounts: AssetAmount[]): Data {
+function amountMapToData(label: string, amounts: readonly AssetAmount[]): Data {
   const seen = new Set<string>();
   const entries = amounts.map(({ asset, amount }): [Data, Data] => {
     const checked = assetClassOf(label, asset);
@@ -136,6 +139,25 @@ function amountMapToData(label: string, amounts: AssetAmount[]): Data {
   return new Map(entries);
 }
 
+// The library encodes a pointer stake part as no stake part, and a reward address as a
+// key address, so both would pay somewhere other than the address given.
+function addressOf(label: string, bech32: string): Data {
+  const address = core.Address.fromBech32(bech32);
+  if (address.getProps().pointer !== undefined) {
+    throw new Error(`${label} ${bech32} has a pointer stake part, which is not supported`);
+  }
+  const type = address.getType();
+  const isBaseOrEnterprise =
+    type === core.AddressType.EnterpriseKey ||
+    type === core.AddressType.EnterpriseScript ||
+    (type >= core.AddressType.BasePaymentKeyStakeKey &&
+      type <= core.AddressType.BasePaymentScriptStakeScript);
+  if (!isBaseOrEnterprise) {
+    throw new Error(`${label} ${bech32} must be a base or enterprise address`);
+  }
+  return addressToData(bech32);
+}
+
 function credentialOf(label: string, credential: Credential): Data {
   hash(`${label} hash`, credential.hash);
   return credentialToData(credential);
@@ -144,7 +166,7 @@ function credentialOf(label: string, credential: Credential): Data {
 export function policyConfigToData(c: PolicyConfig): Data {
   return mConStr0([
     amountMapToData("budgets", c.budgets),
-    c.payees.map(addressToData),
+    c.payees.map((payee) => addressOf("payee", payee)),
     mConStr0([
       c.payroll.employees.map((employee) => credentialOf("employee", employee)),
       whole("minDuration", c.payroll.minDuration),
@@ -175,7 +197,7 @@ export function budgetParamsToData(p: BudgetParams): Data {
     hash("vestingHash", p.vestingHash),
     credentialOf("quorum", p.quorum),
     whole("feeBps", p.feeBps),
-    addressToData(p.feeAddress),
+    addressOf("feeAddress", p.feeAddress),
     amountMapToData("settleThresholds", p.settleThresholds),
     whole("settleMinLovelace", p.settleMinLovelace),
   ]);
@@ -261,6 +283,9 @@ function addressFromJson(j: PlutusJson, networkId: 0 | 1): string {
   const [paymentJson, stakeJson] = constrOf("Address", j, 0, 2) as [PlutusJson, PlutusJson];
   const payment = credentialFromJson(paymentJson);
   const inline = optionOf("stake credential", stakeJson);
+  if (inline !== null && isConstr(inline, 1, 3)) {
+    throw new Error("A pointer stake part is not supported");
+  }
   const stake =
     inline === null ? null : credentialFromJson(constrOf("inline stake credential", inline, 0, 1)[0]!);
   const hashOf = (c: Credential) => core.Hash28ByteBase16(c.hash);
