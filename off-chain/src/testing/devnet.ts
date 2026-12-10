@@ -59,11 +59,25 @@ export async function freshWallet(
   await wallet.init();
   const address = await wallet.getChangeAddress();
 
-  for (const ada of topupsAda) await provider.addressTopup(address, ada);
+  for (const ada of topupsAda) await topup(provider, address, ada);
   await waitForUtxos(provider, address, topupsAda.length);
 
   const { pubKeyHash } = deserializeAddress(address);
   return { wallet, address, keyHash: pubKeyHash };
+}
+
+// Two suites topping up at once make Yaci's faucet spend the same input twice:
+// the second answers 500 "Topup failed" and a later try goes through.
+async function topup(provider: YaciProvider, address: string, ada: string, tries = 5) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await provider.addressTopup(address, ada);
+      return;
+    } catch (error) {
+      if (attempt >= tries) throw error;
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
 }
 
 async function waitForUtxos(
