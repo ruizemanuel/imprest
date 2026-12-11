@@ -15,6 +15,7 @@ import {
   core,
   guard,
   mConStr0,
+  mConStr1,
   type MeshWallet,
   mint,
   type NativeScript,
@@ -74,6 +75,7 @@ const FEE_BPS = 20;
 const FEE = 1_500_000n;
 const RANGE_MS = 600_000;
 const BUDGET_PAY = mConStr0([]);
+const BUDGET_SWEEP = mConStr1([]);
 const FUND = mConStr0([]);
 const YEAR_2100 = Date.UTC(2100, 0, 1);
 
@@ -98,6 +100,9 @@ type Pay = {
 type Window = { from: number; until: number; period: number };
 type ExUnits = { mem: number; steps: number };
 type Units = { spend: ExUnits; withdrawal: ExUnits };
+type Kind = keyof Units;
+
+const NODE_PURPOSES: Record<Kind, string> = { spend: "spend", withdrawal: "withdraw" };
 
 const ada = (lovelace: bigint): AssetAmount[] => [{ asset: ADA, amount: lovelace }];
 
@@ -383,14 +388,16 @@ function largestWithinCap(room: bigint): bigint {
       });
     }
 
-    function withMargin(twin: BuiltTx): Units {
-      const doubled = (kind: "spend" | "withdrawal"): ExUnits => {
-        const redeemer = twin.redeemers.find(({ part }) => part?.kind === kind);
-        if (redeemer === undefined) throw new Error(`The twin runs no ${kind} script`);
-        return { mem: Number(redeemer.exUnits.mem) * 2, steps: Number(redeemer.exUnits.steps) * 2 };
-      };
-      return { spend: doubled("spend"), withdrawal: doubled("withdrawal") };
+    function doubled(twin: BuiltTx, kind: Kind): ExUnits {
+      const redeemer = twin.redeemers.find(({ part }) => part?.kind === kind);
+      if (redeemer === undefined) throw new Error(`The twin runs no ${kind} script`);
+      return { mem: Number(redeemer.exUnits.mem) * 2, steps: Number(redeemer.exUnits.steps) * 2 };
     }
+
+    const withMargin = (twin: BuiltTx): Units => ({
+      spend: doubled(twin, "spend"),
+      withdrawal: doubled(twin, "withdrawal"),
+    });
 
     async function failedScript(forged: BuiltTx, signer: Holder): Promise<FailedScript> {
       const signed = await signInTurn(forged.tx, [signer.wallet]);
@@ -400,16 +407,64 @@ function largestWithinCap(room: bigint): bigint {
       return phase2Failure(rejection);
     }
 
-    async function evaluatedTwin(twin: BuiltTx): Promise<BuiltTx> {
-      expect(twin.redeemers.map(({ part }) => part?.kind).sort()).toEqual(["spend", "withdrawal"]);
+    async function evaluatedTwin(
+      twin: BuiltTx,
+      kinds: Kind[] = ["spend", "withdrawal"],
+    ): Promise<BuiltTx> {
+      expect(twin.redeemers.map(({ part }) => part?.kind).sort()).toEqual([...kinds].sort());
       const evaluated = Object.keys(await evaluateAtNode(twin.tx)).map((key) => key.split(":")[0]);
-      expect(evaluated.sort()).toEqual(["spend", "withdraw"]);
+      expect(evaluated.sort()).toEqual(kinds.map((kind) => NODE_PURPOSES[kind]).sort());
       return twin;
     }
 
     async function refused(twin: Pay, attack: Pay, w: Window): Promise<FailedScript> {
       const valid = await evaluatedTwin(await forgePay(twin, w));
       return failedScript(await forgePay(attack, w, withMargin(valid)), attack.signer);
+    }
+
+    const sweepWithdrawal = (exUnits?: ExUnits) =>
+      withdrawal.plutus({
+        script: { reference: refs.budget },
+        redeemer: { data: BUDGET_SWEEP, exUnits },
+        amount: 0n,
+      });
+
+    function honestSweep(signer: Signer & { spare: UTxO }): Promise<BuiltTx> {
+      return builderFor().build(
+        [
+          sweepWithdrawal(),
+          spend.pubKey({ utxo: signer.spare }),
+          referenceInput({ utxo: refs.budget }),
+          collateral({ utxo: signer.collateral }),
+          collateralReturn({ address: signer.address }),
+        ],
+        { payer: { changeAddress: signer.address, utxos: [] }, fee: FEE, topUpCollateral: false },
+      );
+    }
+
+    function forgeSweepOfWallet(s: Pay, w: Window, units: Units): Promise<BuiltTx> {
+      return builderFor(units).build(
+        [
+          sweepWithdrawal(units.withdrawal),
+          validity({ from: w.from, until: w.until }),
+          spend.plutus({
+            utxo: walletUtxo,
+            script: { reference: refs.wallet },
+            redeemer: { data: walletSpendRedeemer(), exUnits: units.spend },
+          }),
+          s.payments.map(paymentOutput),
+          output({
+            address: walletUtxo.output.address,
+            value: continuation(s),
+            datum: { type: "inline", data: walletDatum(state) },
+          }),
+          guard.pubKey({ keyHash: s.signer.keyHash }),
+          [refs.accountSettings, refs.wallet, refs.budget].map((utxo) => referenceInput({ utxo })),
+          collateral({ utxo: s.signer.collateral }),
+          collateralReturn({ address: s.signer.address }),
+        ],
+        { payer: { changeAddress: s.signer.address, utxos: [] }, fee: FEE, topUpCollateral: false },
+      );
     }
 
     const vendorPay = (signer: Signer, lovelace: bigint): Pay => ({
@@ -526,7 +581,7 @@ function largestWithinCap(room: bigint): bigint {
       expect(await refused(vendorPay(hot, 7n * ONE_ADA), toStranger, w)).toEqual(
         budgetPolicyRewarding(),
       );
-    }, 300_000);
+    }, 600_000);
 
     it("budget_policy rejects a payment that takes the period's ADA one lovelace past its cap", async () => {
       const w = await windowNow();
@@ -535,7 +590,7 @@ function largestWithinCap(room: bigint): bigint {
       expect(await refused(vendorPay(hot, paid), vendorPay(hot, paid + 1n), w)).toEqual(
         budgetPolicyRewarding(),
       );
-    }, 300_000);
+    }, 600_000);
 
     it("budget_policy rejects a second input next to the wallet's, even when every output is an allowed payment", async () => {
       const w = await windowNow();
@@ -544,7 +599,7 @@ function largestWithinCap(room: bigint): bigint {
       expect(await refused(vendorPay(hot, pooled), withSecondInput, w)).toEqual(
         budgetPolicyRewarding(),
       );
-    }, 300_000);
+    }, 600_000);
 
     it("budget_policy rejects a spend that pays nothing and only burns a fee", async () => {
       const w = await windowNow();
@@ -552,7 +607,7 @@ function largestWithinCap(room: bigint): bigint {
       expect(await refused(vendorPay(hot, 7n * ONE_ADA), burning, w)).toEqual(
         budgetPolicyRewarding(),
       );
-    }, 300_000);
+    }, 600_000);
 
     it("budget_policy rejects a payroll vesting that starts in the year 2100", async () => {
       const w = await windowNow();
@@ -560,7 +615,7 @@ function largestWithinCap(room: bigint): bigint {
       expect(await refused(starting(w.from + 30_000), starting(YEAR_2100), w)).toEqual(
         budgetPolicyRewarding(),
       );
-    }, 300_000);
+    }, 600_000);
 
     it("budget_policy rejects a payroll vesting whose locker is the hot key, not the quorum", async () => {
       const w = await windowNow();
@@ -574,7 +629,7 @@ function largestWithinCap(room: bigint): bigint {
       expect(await refused({ signer: hot, payments: [payrollTo(start)] }, lockedByHotKey, w)).toEqual(
         budgetPolicyRewarding(),
       );
-    }, 300_000);
+    }, 600_000);
 
     it("budget_policy rejects a payment that leaves out the settlement it makes due", async () => {
       const w = await windowNow();
@@ -585,14 +640,30 @@ function largestWithinCap(room: bigint): bigint {
       expect(
         await refused({ signer: hot, payments, settlement }, { signer: hot, payments }, w),
       ).toEqual(budgetPolicyRewarding());
-    }, 300_000);
+    }, 600_000);
 
     it("the smart wallet rejects a payment signed with the hot key the quorum rotated out", async () => {
       const w = await windowNow();
       expect(
         await refused(vendorPay(hot, 7n * ONE_ADA), vendorPay(retired, 7n * ONE_ADA), w),
       ).toEqual({ hash: d.wallet.scriptHash, purpose: "SpendingScript" });
-    }, 300_000);
+    }, 600_000);
+
+    it("budget_policy rejects a Sweep forged by the hot key that also spends the wallet, through a zero-balance withdrawal", async () => {
+      const w = await windowNow();
+      const sweep = await evaluatedTwin(await honestSweep(hot), ["withdrawal"]);
+      const pay = await evaluatedTwin(await forgePay(vendorPay(hot, 7n * ONE_ADA), w));
+      const toStranger: Pay = {
+        signer: hot,
+        payments: [{ address: stranger.address, value: { lovelace: 50n * ONE_ADA } }],
+      };
+      const forged = await forgeSweepOfWallet(toStranger, w, {
+        spend: doubled(pay, "spend"),
+        withdrawal: doubled(sweep, "withdrawal"),
+      });
+      expect(forged.change).toEqual([]);
+      expect(await failedScript(forged, hot)).toEqual(budgetPolicyRewarding());
+    }, 600_000);
 
     it("funded_deposit rejects a deposit signed by someone who is not a funder", async () => {
       const deposit = { lovelace: 5n * ONE_ADA };

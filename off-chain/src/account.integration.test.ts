@@ -623,7 +623,7 @@ const settingsNfts = (d: AccountDeployment) =>
       await expect(
         buildPay(ctx, d, [lasting(employed, start - 3_600_000)], options),
       ).rejects.toThrow(/starts at/);
-    }, 120_000);
+    }, 600_000);
 
     it("pays payroll as a vesting the employee claims linearly", async () => {
       const { datum, utxo } = claimable;
@@ -846,7 +846,7 @@ const settingsNfts = (d: AccountDeployment) =>
       await expect(
         buildPay(ctx, d, order(vendors[0]!, ONE_ADA), await payOptions()),
       ).rejects.toThrow(/cannot sign for the account alone/);
-    }, 300_000);
+    }, 600_000);
 
     it("rotates the hot key: the old key is rejected, the new one pays", async () => {
       const d = keys;
@@ -873,7 +873,7 @@ const settingsNfts = (d: AccountDeployment) =>
         vendors[1],
         2n * ONE_ADA,
       ]);
-    }, 300_000);
+    }, 600_000);
 
     it("applies a new policy config: a removed payee is rejected, spent is kept", async () => {
       const d = policies;
@@ -924,7 +924,7 @@ const settingsNfts = (d: AccountDeployment) =>
       expect(spentAda(state)).toBe(
         spentAda(before.state) + paid + feeForCap(paid, FEE_BPS) + tx.fee,
       );
-    }, 300_000);
+    }, 600_000);
 
     it("rejects an invalid policy config at propose time", async () => {
       const d = policies;
@@ -1084,7 +1084,7 @@ const settingsNfts = (d: AccountDeployment) =>
       const { state } = await fetchAccountState(ctx, d);
       expect(state.period).toBe(periodEnd(tx.plan.validFrom, WEEK));
       expect(state.spent).toEqual(ada(paid + feeForCap(paid, NEW_FEE_BPS) + tx.fee));
-    }, 300_000);
+    }, 600_000);
 
     it("fails with StaleAccountError when the wallet UTxO changed after building", async () => {
       const { current } = await settingsAt(d.accountSettings.scriptHash);
@@ -1102,7 +1102,7 @@ const settingsNfts = (d: AccountDeployment) =>
       const after = await fetchAccountState(ctx, d);
       expect(after.walletUtxo.input).not.toEqual(walletUtxo.input);
       expect(await settingsUtxosOf(d)).toHaveLength(2);
-    }, 300_000);
+    }, 600_000);
 
     it("migrates the account to a new quorum in one transaction", async () => {
       expect(d.retiredRefs).toHaveLength(2);

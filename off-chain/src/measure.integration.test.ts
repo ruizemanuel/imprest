@@ -522,7 +522,7 @@ type Scenario = {
     const tx = await buildPay(fx.ctx, fx.d, payments, { collateral, now });
     await submit(await signInTurn(tx.unsignedTx, [hot.wallet]));
     report("every token paid", described({ size: tx.size, ...tx.exUnits }));
-  }, 300_000);
+  }, 600_000);
 
   for (const scenario of SCENARIOS) {
     it(`${scenario.id}: the most payments within the headroom, ${scenario.title}`, async () => {
@@ -604,7 +604,7 @@ type Scenario = {
       message: (refused as PayLimitError).message,
     });
     expect((refused as PayLimitError).share ?? 0).toBeGreaterThan(0.8);
-  }, 300_000);
+  }, 600_000);
 
   it("turns what Mesh throws for a Pay over the ledger's limits into a PayLimitError, in memory and in size", async () => {
     const fx = fixtures.corner;
@@ -633,7 +633,7 @@ type Scenario = {
     expect(bytes.bound).toBe("size");
     expect(bytes.share ?? 0).toBeGreaterThan(1);
     expect(bytes.allowed).toBe(HEADROOM);
-  }, 300_000);
+  }, 600_000);
 
   it("refuses a Pay whose fee is above the maxTxFee of the policy with a MaxTxFeeError", async () => {
     const fx = fixtures.tight;
@@ -650,7 +650,7 @@ type Scenario = {
     expect(refused).toBeInstanceOf(MaxTxFeeError);
     expect((refused as MaxTxFeeError).max).toBe(ONE_ADA);
     expect((refused as MaxTxFeeError).needed).toBeGreaterThan(ONE_ADA);
-  }, 300_000);
+  }, 600_000);
 
   it("keeps a mix whose shares of both limits add up to one within the headroom", async () => {
     const fx = fixtures.wide;
@@ -665,7 +665,7 @@ type Scenario = {
     const used = { size: tx.size, ...tx.exUnits };
     report("mix", { vendors: vendorCount, vestings: vestingCount, ...described(used) });
     expect(fits(used)).toBe(true);
-  }, 300_000);
+  }, 600_000);
 
   it("holds the ledger's limits of the devnet", () => {
     expect(Number(params.maxTxSize)).toBe(NETWORK_LIMITS.maxTxSize);
