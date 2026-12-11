@@ -14,7 +14,8 @@ that pays recurring expenses can choose between a multisig, which needs M
 signatures for every payment, and a hot wallet, whose single key can empty it.
 Imprest separates the two powers:
 
-- a **hot key** pays recurring expenses, vendors and payroll, with one signature;
+- a **hot key** pays recurring expenses, vendors and payroll, with one
+  signature;
 - the team's **quorum**, an M-of-N multisig kept cold, sets the rules, freezes
   or rotates the hot key, and can close the account and take everything.
 
@@ -48,7 +49,7 @@ on the account's own payees, employees and fees (§9.2). The protocol fee,
 - The **full balance** of a script's reward account is what the ledger requires
   a withdrawal to take. It is 0 unless someone sent rewards there (§9.7).
 - `L1`–`L9` are guarantees of the library (§7.1); `I1`–`I14` are Imprest's
-  invariants (§7.2–§7.6).
+  invariants (§7.2–§7.6). §7.7 names the tests that cover each of them.
 
 ## 2. Actors
 
@@ -351,7 +352,7 @@ vestings and at most one fee settlement.
 | **Withdrawals** | `budget_policy`, redeemer `Pay`. |
 | **Certificates, proposals, donation** | No certificate that takes a deposit, no proposal procedure, no treasury donation (I8). |
 | **Signers** | `threshold` of `WalletConfig.members`: the hot key (L2). |
-| **Validity range** | Both bounds finite and inside one period (I3). The builders end the range at the end of the current period when it would cross it. |
+| **Validity range** | Both bounds finite and inside one period (I3). The builders end the range just before the end of the current period when it would cross it, and within `start_margin` of its start when the `Pay` carries payroll (I4b). |
 | **Fee** | At most `max_tx_fee` (I6), and charged to the ADA budget (I5). The new state records the exact fee, so the builders fix the fee before they write the datum. |
 
 The builders refuse to pay while `budget_policy`'s reward account holds
@@ -365,9 +366,9 @@ case measured, because the cost of a `Pay` moves by about a point between runs.
 The cases are payments of at most one token on a policy that budgets ADA and one
 token. The builders refuse more than that, and they check the built transaction
 against the same 80%, which decides for payments of more tokens, or an account
-with more assets, than were measured. The values and the figures behind them are in
-[`measurements.md`](./measurements.md) (§11). On-chain, only the ledger's own
-limits apply.
+with more assets, than were measured. The values and the figures behind them
+are in [`measurements.md`](./measurements.md) (§11). On-chain, only the
+ledger's own limits apply.
 
 ### 6.4 Payroll: claim, recovery and stopping
 
@@ -428,9 +429,11 @@ and both instances from reference inputs. Before it publishes, the builder
 refuses the change unless the account is frozen (the account Settings'
 `current` is `{ members: [FROZEN_KEY], threshold: 1 }`), since the new instance
 starts with an empty `spent`; while the old instance's reward account holds
-rewards (§9.7); when the new parameters give the same instance; and for fee
-terms it would refuse at account creation (§8.3). The fee owed under the old
-instance is not paid.
+rewards (§9.7); while the new instance's credential is registered and its
+reward account holds rewards, since the ledger refuses to unregister it, until
+a `Sweep` through the new instance empties it (§6.8); when the new parameters
+give the same instance; and for fee terms it would refuse at account creation
+(§8.3). The fee owed under the old instance is not paid.
 
 The new instance starts with an empty `spent`, so unfreezing the account in the
 period of the swap gives the hot key a fresh cap on top of what it already
@@ -447,6 +450,12 @@ spent. The quorum unfreezes it after that period ends.
 The balance swept is never the account's money (§9.7). The builder spends only
 its payer's UTxOs and sends the balance to an address it is given, in one
 output, topped up to the output's min-UTxO when the balance is smaller.
+
+`Sweep` checks only the wallet credential, so it empties the reward account of
+any `budget_policy` instance of the account, including one not swapped in yet
+(§6.7). The builder sweeps the instance that its deployment names, from that
+instance's reference script; for an instance not swapped in yet, the caller
+first publishes its reference script at the reference address.
 
 ### 6.9 Close (the quorum)
 
@@ -727,6 +736,136 @@ refund, but it cannot end up in the wallet (L3).
   to reject every transaction that spends the wallet. `Pay`, conversely, fails
   without the wallet input (I1).
 
+### 7.7 Tests
+
+Each invariant is listed with the tests that cover it. `accounting`, `budget`,
+`budget_attacks`, `config`, `deposit`, `encoding` and `outputs` are the Aiken
+tests in [`on-chain/lib/imprest/`](../on-chain/lib/imprest/)
+(`<name>.test.ak`), which run the validators' logic on transactions that the
+test builds; a test named `attack_*`, `*_rejects_*` or `*_fails_*` passes only
+if the code refuses its input. `attacks`, `account` and `assumptions` are the
+end-to-end tests in [`off-chain/src/`](../off-chain/src/)
+(`<name>.integration.test.ts`), which submit transactions to a Yaci devnet. In
+`attacks` the hot key is treated as public: each test forges a transaction with
+it, checks that an honest twin of the forgery passes the node's evaluation, and
+requires the node to reject the forgery in the script that the test names.
+`just test` runs all of them.
+
+For L1–L9, the tests run the library contracts the way Imprest uses them: a
+native quorum as admin, authorizer and locker, and scripts run by reference.
+
+- **L1** — `assumptions`: "mints, updates and closes a smart wallet whose admin
+  is the quorum". `account`: "closes the account and returns every asset to the
+  quorum", "migrates the account to a new quorum in one transaction".
+- **L2** — `attacks`: "the smart wallet rejects a payment signed with the hot
+  key the quorum rotated out", and each test there that `budget_policy`
+  rejects, which shows the wallet running it on a `Spend`. `account`: "rotates
+  the hot key: the old key is rejected, the new one pays".
+- **L3** — `account`: "creates an account and pays two vendors with the hot key
+  alone"; `assumptions`: "spends the wallet as the only input, with the fee
+  taken from it and collateral from another wallet".
+- **L4** — `assumptions`: "mints, updates and closes a smart wallet whose admin
+  is the quorum", "rejects a quorum action signed by one member". `account`:
+  "changes the interval by swapping policy instances while frozen".
+- **L5** — `account`: "accepts a deposit signed by a funder", which checks that
+  the datum stays byte-identical and that the value only grows.
+- **L6** — `budget`: `publish_accepts_valid_params_and_initial_state`;
+  `budget_attacks`: `publish_rejects_nonzero_initial_period`,
+  `publish_rejects_zero_entry_in_initial_state`; `deposit`:
+  `publish_accepts_canonical_data`, `publish_rejects_rewritten_data`.
+  `account`: "changes the interval by swapping policy instances while frozen"
+  (the old instance leaves), "recovers when someone pre-registers the new
+  policy credential" (unregistered and registered again in one transaction),
+  "closes the account and returns every asset to the quorum".
+- **L7** — `assumptions`: "proposes and applies a Settings change authorized by
+  the quorum". `account`: "freezes the account through account settings while
+  the hot key keeps the wallet UTxO busy", which checks that `next_apply` is
+  the `Propose`'s upper bound; "rejects an invalid policy config at propose
+  time".
+- **L8** — `account`: "pays payroll as a vesting the employee claims linearly",
+  "lets the quorum recover an unclaimed vesting after recovery_time";
+  `assumptions`: "cancels a vesting whose locker is the quorum after recovery".
+- **L9** — `assumptions`: "rejects a quorum action signed by one member", and
+  every quorum transaction in `account`.
+- **I1** — `budget_attacks`: `attack_extra_input`,
+  `attack_two_wallets_one_payment`, `attack_pay_without_wallet_input`.
+  `attacks`: "budget_policy rejects a second input next to the wallet's, even
+  when every output is an allowed payment".
+- **I2** — `budget_attacks`: `attack_mint`, `attack_burn`.
+- **I3** — `budget_attacks`: `pay_upper_exclusive_at_period_end`,
+  `attack_upper_inclusive_at_period_end`, `attack_range_crosses_period`,
+  `attack_range_crosses_period_exclusive`, `attack_open_bounds`,
+  `attack_open_lower_bound`, `attack_retroactive_period`; `budget`:
+  `pay_accumulates_in_same_period`, `pay_resets_in_new_period`; `accounting`:
+  `period_end_vectors`, `prop_period_end_is_next_multiple`.
+- **I4** — The classification: `outputs`, the `classify_*` tests.
+  - (a) `outputs`: the `payment_*` tests; `budget_attacks`:
+    `attack_pay_hot_key`, `attack_pay_unlisted_address`,
+    `attack_payee_with_attacker_stake`, `attack_payment_datum_hash`. `attacks`:
+    "budget_policy rejects a payment to an address outside the payees".
+  - (b) `outputs`: the `payroll_*` tests; `budget`: `pay_payroll_vesting`;
+    `budget_attacks`: the `pay_vesting_*` and `attack_vesting_*` tests.
+    `attacks`: "budget_policy rejects a payroll vesting that starts in the year
+    2100", "budget_policy rejects a payroll vesting whose locker is the hot
+    key, not the quorum".
+  - (c) `outputs`: the `settlement_*` tests; `budget`: `pay_settles_when_due`,
+    `pay_keeps_remainder_after_settlement`; `budget_attacks`:
+    `pay_settlement_ada_at_whole`, `attack_settlement_ada_short`,
+    `attack_settlement_short`, `attack_settlement_foreign_token`,
+    `attack_settlement_extra_above_min`, `attack_settlement_when_not_due`,
+    `attack_two_settlements`, `attack_due_without_settlement`. `attacks`:
+    "budget_policy rejects a payment that leaves out the settlement it makes
+    due".
+- **I5** — `budget`: `pay_exact_cap`, `pay_token_counts_min_ada`,
+  `pay_accumulates_in_same_period`, `pay_resets_in_new_period`,
+  `pay_settlement_extra_counts_against_cap`; `budget_attacks`:
+  `attack_cap_plus_one`, `attack_asset_without_cap`,
+  `attack_asset_without_threshold`,
+  `attack_asset_without_threshold_at_zero_fee`, `pay_network_fee_reaches_cap`,
+  `attack_network_fee_over_cap`, `attack_settlement_extra_over_cap`;
+  `accounting`: `fee_for_cap_vectors`, `prop_fee_for_cap_bounds`. `attacks`:
+  "budget_policy rejects a payment that takes the period's ADA one lovelace
+  past its cap". `account`: "creates an account and pays two vendors with the
+  hot key alone", "keeps the fee above the minimum when the state's integers
+  grow", "applies a new policy config: a removed payee is rejected, spent is
+  kept".
+- **I6** — `budget_attacks`: `pay_fee_at_max_tx_fee`,
+  `attack_fee_above_max_tx_fee`.
+- **I7** — `budget_attacks`: `attack_empty_spend`. `attacks`: "budget_policy
+  rejects a spend that pays nothing and only burns a fee".
+- **I8** — `budget_attacks`: `attack_proposal_procedure`,
+  `attack_treasury_donation`, `attack_register_certificate`,
+  `attack_register_and_delegate_certificate`.
+- **I9** — `budget_attacks`: `pay_continuation_at_reserve`,
+  `attack_reserve_violated`, `pay_token_continuation_at_reserve`,
+  `attack_reserve_violated_token`.
+- **I10** — `budget_attacks`: `attack_state_spent_understated`,
+  `attack_state_owed_understated`, `attack_state_period_wrong`,
+  `attack_state_not_canonical`; `accounting`: `canonical_vectors` and the
+  `add_amount_*` and `prop_add_amount_*` tests; `encoding`:
+  `serialises_state_as_the_off_chain_package_pins_it`,
+  `serialises_busy_state_as_the_off_chain_package_pins_it` and
+  `serialises_initial_state_as_the_off_chain_package_pins_it`, which pin the
+  state's encoding to the one the off-chain builders write.
+- **I11** — Registration: the `publish_*` tests of `budget` and
+  `budget_attacks`. Unregistration: `account`, "changes the interval by
+  swapping policy instances while frozen", "recovers when someone pre-registers
+  the new policy credential", "closes the account and returns every asset to
+  the quorum".
+- **I12** — `config`: every test. `account`: "rejects an invalid policy config
+  at propose time".
+- **I13** — `deposit`: the `fund_*` and `publish_*` tests. `account`: "accepts a
+  deposit signed by a funder", "rejects a zero-value deposit from a third
+  party", "rejects depositing an unbudgeted token". `attacks`: "funded_deposit
+  rejects a deposit signed by someone who is not a funder".
+- **I14** — `budget`: `sweep_without_wallet_input`; `budget_attacks`:
+  `attack_sweep_with_wallet_input`.
+
+The fee arithmetic of §8 is tested in `accounting`: the `accrue_*`,
+`fee_for_cap_*`, `settlement_due_*` and `split_owed_*` tests and the properties
+`prop_accrue_adds_paid_times_fee`, `prop_fee_for_cap_bounds` and
+`prop_split_owed_roundtrip`.
+
 ## 8. Protocol fee
 
 The fee terms are `fee_bps`, `fee_address`, `settle_thresholds` and
@@ -902,7 +1041,10 @@ refuses to unregister an account with a balance.
 
 While a balance is pending, the builders stop with `RewardsPendingError`: for
 `budget_policy`'s account before a `Pay`, an instance change, a `Close` or a
-migration; for `funded_deposit`'s before a `Close` or a migration.
+migration; for `funded_deposit`'s before a `Close` or a migration; and, before
+an instance change, for the new instance's account when someone registered that
+credential beforehand (§9.8), which a `Sweep` through the new instance empties
+(§6.8).
 
 **Maximum loss:** none. Each reward distribution, at most once per epoch, costs
 one extra transaction.
@@ -934,7 +1076,9 @@ unregistered first, which needs the script's own approval (L6).
   registration of the new credential in the same `UpdatePermissions`. The
   `publish` handler approves the unregistration because the same transaction
   registers it again (L6), and the attacker's deposit is refunded to that
-  transaction.
+  transaction. If rewards also reached that credential (§9.7), the ledger
+  refuses the unregistration, and the swap waits for a `Sweep` through the new
+  instance (§6.8).
 - **After the wallet is gone.** Once no wallet holds `funded_deposit`, its
   `publish` handler approves no unregistration that leaves it unregistered, so
   a stranger's legacy registration of it stays for good, and its registration
@@ -944,16 +1088,19 @@ unregistered first, which needs the script's own approval (L6).
   recovers from a `Mint` that failed this way, at creation or in a migration:
   on that assertion, it closes whatever Settings the failed attempt launched and
   takes back the account's reference scripts, and the account is planned again.
-  The trade-off: a caller who asserts it while an
-  indexer hides a live wallet closes the Settings that every `Pay` reads. The
-  funds stay safe, since the wallet's `Close` reads no Settings, but closing it
-  then needs its reference scripts published again.
+  The trade-off: a caller who asserts it while an indexer hides a live wallet
+  closes the Settings that every `Pay` reads. The funds stay safe, since the
+  wallet's `Close` reads no Settings, but closing it then needs its reference
+  scripts published again.
 - **The quorum and `all [quorum]`.** A pre-registration only saves the quorum
   a registration in step 2 of §6.1.
 
-**Maximum loss:** no account funds. At account creation, a delay and the
-network fees of publishing the reference scripts and launching the Settings
-again; the ADA the failed attempt locked in them returns to the quorum.
+**Maximum loss:** no account funds. A `Mint` that fails this way, at account
+creation or in a migration, costs a delay and network fees: those of the two
+transactions that close the failed attempt's Settings and take back its
+reference scripts, and those of publishing the reference scripts and launching
+the Settings again. The ADA the failed attempt locked in its Settings and
+reference scripts returns to the quorum.
 
 ### 9.9 Contention for the wallet UTxO
 

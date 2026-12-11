@@ -221,6 +221,8 @@ policy of 20 payees whose `max_tx_fee` is 1 ADA, have a minimum fee of
 Five transactions create an account: two that publish the reference scripts,
 one that registers the quorum's stake credentials (only when they are not
 registered yet), the launch of the two Settings, and the mint of the wallet.
+The first account on a network also publishes `linear_vesting` at
+`script_store`, in one more transaction that is not measured here.
 Bytes are those of the signed transactions; memory and steps are the node's
 evaluation. A dash is a transaction without scripts to run. "Full" is the
 policy of 50 payees, 30 employees, 10 funders and 8 budgeted assets, with 8
@@ -342,6 +344,7 @@ value, until the quorum closes the account.
 
 ## Not measured
 
-`Deposit`, `Close`, `Sweep` and the migration are not measured here. None of
-them has a count to bound, and `Deposit` reads the policy the same way a `Pay`
-does, with no payments to scan.
+`Deposit`, the instance change, `Close`, `Sweep`, the migration and the payroll
+`Claim` and `Cancel` are not measured here. None of them has a count to bound,
+and `Deposit` reads the policy the same way a `Pay` does, with no payments to
+scan.

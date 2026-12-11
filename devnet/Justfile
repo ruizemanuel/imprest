@@ -11,8 +11,9 @@
 #               test against it, then tears it down — all in one command, no
 #               `just dev` needed first. If yaci-devkit isn't installed it skips
 #               and passes, so CI without it stays green.
-#   just dev    start a PERSISTENT devnet (for iterating with off-chain
-#               create/redeem) and write its connection details into ../.env
+#   just dev    start a PERSISTENT devnet (for running one off-chain
+#               end-to-end suite, or the off-chain status, against it) and
+#               write its connection details into ../.env
 #               (INDEXER_URL / INDEXER_PORT / YACI_ADMIN_URL). Off-chain
 #               components read those and connect automatically.
 
