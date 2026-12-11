@@ -323,19 +323,21 @@ encoding (101 bytes). With three signers `Propose` is about 12_865 bytes
 ### Capital locked in the policy Settings
 
 The Settings output is funded at launch with the min-UTxO of a datum that holds
-the policy as both current and next, because `Propose` and `Apply` copy that
-value forward. For the full policy this is 52_146_690 lovelace (52.1 ADA); for
+the policy as both current and next, because `Propose` and `Apply` carry that
+value forward and cannot lower it. For the full policy this is 52_146_690 lovelace (52.1 ADA); for
 50 payees and 30 employees with no funders and two budgeted assets, 45_319_650
 (45.3 ADA). It is not spent: the quorum recovers it when it closes the account.
 
 ### Growing a policy
 
 A `Propose` whose new policy is larger than the current one needs more ADA in
-that output than it has: `proposeParts` copies the value of the Settings input,
-and the build stops with `OUTPUT_BELOW_MIN_COIN` (45_319_650 held, 45_664_450
-needed, for one payee more at 50 payees and 30 employees). The Settings
-validator accepts an output that carries more than the input, so a builder for
-policy changes has to add the lovelace itself.
+that output than it has. `proposeParts` copies the value of the Settings input,
+so with its output the build stops with `OUTPUT_BELOW_MIN_COIN` (45_319_650
+held, 45_664_450 needed, for one payee more at 50 payees and 30 employees). The
+Settings validator accepts an output that carries more than the input, so the
+builder of a policy change adds the lovelace the new datum needs. That ADA
+stays in the Settings output, since neither `Propose` nor `Apply` can lower its
+value, until the quorum closes the account.
 
 ## Not measured
 

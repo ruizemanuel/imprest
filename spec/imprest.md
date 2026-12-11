@@ -393,6 +393,11 @@ on, every `Spend` needs a signature from the new members (L2), whom the member
 checks of I4 also read. `apply_delay` is 0 because a delay would protect
 against no one: the quorum that applies can `Close` at once.
 
+The builders refuse a proposal equal to `current`, which the Settings reject.
+When the proposed value needs more ADA than the Settings UTxO holds, they add
+it to the continuation, which may carry more lovelace than its input, never
+less.
+
 ### 6.6 Change the policy configuration (the quorum)
 
 The same `Propose` and `Apply` on the policy Settings UTxO, with a new
@@ -926,8 +931,9 @@ builders check that the wallet UTxO is unspent before they submit.
 - **Leaving drops the owed fee** (§6.7, §6.9).
 - **The fee can be avoided** by deploying an instance with `fee_bps = 0`; it
   binds an account only through the instance its quorum chose.
-- **Freezing waits for the `Propose` window** (§6.5), minutes during which a
-  leaked hot key can still spend what is left of the budget.
+- **Freezing waits for the `Propose` window** (§6.5), 30 seconds with the
+  builders, on top of the time the quorum takes to sign, during which a leaked
+  hot key can still spend what is left of the budget.
 - **Instance parameters are fixed.** Changing `interval` or the fee terms, or
   making a new token payable, takes a new instance (§6.7).
 - **Fixed periods** count from POSIX time 0, not by calendar month.
@@ -938,7 +944,7 @@ builders check that the wallet UTxO is unspent before they submit.
 - **Bounded policy.** The account builder (`planAccount`) refuses a policy of
   more than 50 payees, 30 employees, 10 funders or 8 budgeted assets, and an
   instance of more than 8 settle thresholds; the builder that proposes a policy
-  change has to apply the same bounds, and does not yet.
+  change applies the same bounds.
   `config_valid` compares every entry with all the others, so
   creating or changing a policy costs more than linearly in its lists; `Propose`
   carries two copies of the policy; and every `Pay` reads all of it. With the
