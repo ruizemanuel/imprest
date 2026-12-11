@@ -1,6 +1,22 @@
+import { core } from "@meshsdk/core";
+
 import type { AssetClass, BudgetParams, DepositParams, PolicyConfig, PolicyState } from "../data.js";
 
 export const ADA: AssetClass = { policyId: "", assetName: "" };
+
+const ROLE_PREFIX = { payee: "b0", stake: "b1", employee: "b2" } as const;
+
+export function keyHash(role: keyof typeof ROLE_PREFIX, k: number): string {
+  return ROLE_PREFIX[role] + k.toString(16).padStart(54, "0");
+}
+
+export function keyAddress(k: number, networkId: 0 | 1 = 0): string {
+  return core
+    .buildBaseAddress(networkId, keyHash("payee", k) as never, keyHash("stake", k) as never)
+    .toAddress()
+    .toBech32();
+}
+
 export const USDM: AssetClass = { policyId: "c0".repeat(28), assetName: "5553444d" };
 
 export const ADDRESSES = {

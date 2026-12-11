@@ -13,13 +13,21 @@ import {
 } from "@meshsdk/core";
 import { describe, expect, it, vi } from "vitest";
 
-import { configWarnings, createAccountTxs, type CreateAccountInput, planAccount } from "./account.js";
+import {
+  buildPay,
+  configWarnings,
+  createAccountTxs,
+  type CreateAccountInput,
+  planAccount,
+} from "./account.js";
+import type { Payment } from "./accounting.js";
 import type { TxContext } from "./chain.js";
 import type { PolicyConfig } from "./data.js";
+import { type ConfigLimits, MAX_EMPLOYEES, MAX_PAYEES, MAX_VENDOR_PAYMENTS } from "./limits.js";
 import type { ChainProvider } from "./node.js";
 import { allQuorumScript, type Quorum, quorumRewardAddress } from "./quorum.js";
 import { DEVNET_PAY_BACKDATE_MS, devnetPayTime } from "./testing/devnet.js";
-import { ADA, ADDRESSES, fixtureConfig } from "./testing/fixture.js";
+import { ADA, ADDRESSES, fixtureConfig, keyAddress, keyHash } from "./testing/fixture.js";
 
 const HOT_KEY = deserializeAddress(ADDRESSES.vendor).pubKeyHash;
 const OTHER_KEY = "f0".repeat(28);
@@ -164,6 +172,70 @@ describe("account creation, built offline", () => {
     const d = await planAccount(ctx, input);
     await expect(createAccountTxs(ctx, d, input)).rejects.toThrow(/Mint\[\d\] failed/);
     expect(d.refs).toEqual({});
+  }, 120_000);
+});
+
+describe("the limits a Pay was measured with", () => {
+  const collateral: UTxO = {
+    input: { txHash: "c0".repeat(32), outputIndex: 0 },
+    output: { address: ADDRESSES.vendor, amount: [{ unit: "lovelace", quantity: "10000000" }] },
+  };
+  const payment: Payment = {
+    kind: "vendor",
+    address: ADDRESSES.vendor,
+    assets: [{ asset: ADA, amount: 2n * ONE_ADA }],
+  };
+  const payments = (count: number) => Array.from({ length: count }, () => payment);
+
+  it("buildPay refuses more vendor payments than one transaction carries before it reads the chain", async () => {
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+
+    await expect(buildPay(ctx, d, payments(MAX_VENDOR_PAYMENTS + 1), { collateral })).rejects.toThrow(
+      new RegExp(`${MAX_VENDOR_PAYMENTS + 1} vendor payments.*at most ${MAX_VENDOR_PAYMENTS}`),
+    );
+    await expect(buildPay(ctx, d, payments(MAX_VENDOR_PAYMENTS), { collateral })).rejects.toThrow(
+      /holds the wallet NFT/,
+    );
+    await expect(
+      buildPay(ctx, d, payments(MAX_VENDOR_PAYMENTS + 1), {
+        collateral,
+        limits: { vendorPayments: Infinity, payrollVestings: Infinity },
+      }),
+    ).rejects.toThrow(/holds the wallet NFT/);
+  }, 120_000);
+
+  it("planAccount refuses a policy with more payees or employees than a Pay was measured with", async () => {
+    const config = fixtureConfig();
+    const withPayees = (count: number): PolicyConfig => ({
+      ...config,
+      payees: Array.from({ length: count }, (_, k) => keyAddress(k)),
+    });
+    const withEmployees = (count: number): PolicyConfig => ({
+      ...config,
+      payroll: {
+        ...config.payroll,
+        employees: Array.from({ length: count }, (_, k) => ({
+          kind: "key" as const,
+          hash: keyHash("employee", k),
+        })),
+      },
+    });
+    const plan = async (policy: PolicyConfig, limits?: ConfigLimits) => {
+      const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n], policy);
+      return planAccount(ctx, input, { limits });
+    };
+
+    const unlimited = { payees: Infinity, employees: Infinity };
+    await expect(plan(withPayees(MAX_PAYEES + 1), unlimited)).resolves.toBeDefined();
+    await expect(plan(withPayees(MAX_PAYEES))).resolves.toBeDefined();
+    await expect(plan(withEmployees(MAX_EMPLOYEES))).resolves.toBeDefined();
+    await expect(plan(withPayees(MAX_PAYEES + 1))).rejects.toThrow(
+      new RegExp(`${MAX_PAYEES + 1} payees.*at most ${MAX_PAYEES}`),
+    );
+    await expect(plan(withEmployees(MAX_EMPLOYEES + 1))).rejects.toThrow(
+      new RegExp(`${MAX_EMPLOYEES + 1} employees.*at most ${MAX_EMPLOYEES}`),
+    );
   }, 120_000);
 });
 

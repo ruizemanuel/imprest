@@ -59,6 +59,12 @@ import {
   walletDatumFromCbor,
 } from "./data.js";
 import {
+  assertConfigWithinLimits,
+  assertPayWithinLimits,
+  type ConfigLimits,
+  type PayLimits,
+} from "./limits.js";
+import {
   allQuorumScript,
   type Quorum,
   quorumCredential,
@@ -277,7 +283,9 @@ const byLovelace = (a: Utxo, b: Utxo) => {
 export async function planAccount(
   ctx: TxContext,
   i: CreateAccountInput,
+  o: { limits?: ConfigLimits } = {},
 ): Promise<AccountDeployment> {
+  assertConfigWithinLimits(i.config, o.limits);
   const networkId = networkIdOf(ctx);
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const { params } = await builder.chain();
@@ -560,8 +568,9 @@ export async function buildPay(
   ctx: TxContext,
   d: AccountDeployment,
   payments: Payment[],
-  o: { collateral: UTxO; now?: number },
+  o: { collateral: UTxO; now?: number; limits?: PayLimits },
 ): Promise<WalletOnlyTx & { plan: SpendPlan }> {
+  assertPayWithinLimits(payments, o.limits);
   const budget = budgetPolicyScript(d.budgetParams);
   const pending = await rewardBalance(ctx, scriptRewardAddress(budget, d.networkId));
   if (pending > 0n) {
