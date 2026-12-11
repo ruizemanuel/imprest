@@ -55,6 +55,24 @@ export function devnetProvider(): YaciProvider {
   return new YaciProvider(indexerUrl, adminUrl);
 }
 
+export type NodeEvaluation = Record<string, { memory: number; steps: number }>;
+
+// Mesh's YaciProvider.evaluateTx rejects Ogmios' `withdraw:` redeemer key.
+export async function evaluateAtNode(txHex: string): Promise<NodeEvaluation> {
+  const response = await fetch(`${indexerUrl.replace(/\/?$/, "/")}utils/txs/evaluate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/cbor" },
+    body: txHex,
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`The node answered ${response.status}: ${text}`);
+  const evaluation = (
+    JSON.parse(text) as { result?: { EvaluationResult?: NodeEvaluation } }
+  ).result?.EvaluationResult;
+  if (evaluation === undefined) throw new Error(`The node did not evaluate: ${text}`);
+  return evaluation;
+}
+
 export function devnetNetwork(provider: YaciProvider): Promise<NetworkInput> {
   return resolveNetwork(
     { network: "preview", provider: { kind: "yaci", url: indexerUrl, adminUrl } },

@@ -66,6 +66,7 @@ import {
   devnetNetwork,
   devnetPayTime,
   devnetProvider,
+  evaluateAtNode,
   freshWallet,
   signAndSubmit,
   waitTx,
@@ -144,22 +145,9 @@ async function search(probe: (n: number) => Promise<Probe>) {
   return { n: low, atN: (await at(low)) as Usage & { n: number }, next: await at(low + 1) };
 }
 
-// Yaci evaluates through Ogmios, so this is the node's own figure. Mesh's evaluateTx
-// cannot parse the `withdraw` entries of the answer.
+// Yaci evaluates through Ogmios, so this is the node's own figure.
 async function nodeUnits(txHex: string): Promise<{ mem: bigint; steps: bigint }> {
-  const base = (process.env.INDEXER_URL ?? "").trim().replace(/\/?$/, "/");
-  const response = await fetch(`${base}utils/txs/evaluate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/cbor" },
-    body: txHex,
-  });
-  const body = (await response.json()) as {
-    result?: { EvaluationResult?: Record<string, { memory: number; steps: number }> };
-  };
-  const evaluation = body.result?.EvaluationResult;
-  if (evaluation === undefined) {
-    throw new Error(`The node did not evaluate: ${JSON.stringify(body)}`);
-  }
+  const evaluation = await evaluateAtNode(txHex);
   return Object.values(evaluation).reduce(
     (total, { memory, steps }) => ({
       mem: total.mem + BigInt(memory),

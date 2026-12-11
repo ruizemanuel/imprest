@@ -61,6 +61,7 @@ import {
   devnetNetwork,
   devnetPayTime,
   devnetProvider,
+  evaluateAtNode,
   freshWallet,
   signAndSubmit,
   waitTx,
@@ -138,26 +139,6 @@ function phase2Failure(rejection: string): FailedScript {
     throw new Error(`The node's rejection names no failed script: ${text.slice(0, 500)}`);
   }
   return { hash, purpose };
-}
-
-// Mesh's YaciProvider.evaluateTx refuses Ogmios' `withdraw:` redeemer key, so the node is asked directly.
-async function nodeEvaluatedPurposes(txHex: string): Promise<string[]> {
-  const base = (process.env.INDEXER_URL ?? "").trim().replace(/\/?$/, "/");
-  const response = await fetch(`${base}utils/txs/evaluate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/cbor" },
-    body: txHex,
-  });
-  const body = (await response.json()) as {
-    result?: { EvaluationResult?: Record<string, unknown> };
-  };
-  const evaluation = body.result?.EvaluationResult;
-  if (evaluation === undefined) {
-    throw new Error(`The node did not evaluate the twin: ${JSON.stringify(body).slice(0, 500)}`);
-  }
-  return Object.keys(evaluation)
-    .map((key) => key.split(":")[0]!)
-    .sort();
 }
 
 function largestWithinCap(room: bigint): bigint {
@@ -338,13 +319,15 @@ function largestWithinCap(room: bigint): bigint {
       ];
     }
 
-    async function forgePay(s: Pay, w: Window, units?: Units): Promise<BuiltTx> {
-      const builder = new TxBuilder({
+    const builderFor = (units?: Units) =>
+      new TxBuilder({
         network: ctx.network,
         provider,
         evaluator: units === undefined ? undefined : null,
       });
-      const built = await builder.build(
+
+    async function forgePay(s: Pay, w: Window, units?: Units): Promise<BuiltTx> {
+      const built = await builderFor(units).build(
         [
           payParts(s, w, units),
           guard.pubKey({ keyHash: s.signer.keyHash }),
@@ -395,12 +378,9 @@ function largestWithinCap(room: bigint): bigint {
       signer: Holder,
       units?: Units,
     ): Promise<BuiltTx> {
-      const builder = new TxBuilder({
-        network: ctx.network,
-        provider,
-        evaluator: units === undefined ? undefined : null,
+      return builderFor(units).build(depositParts(deposit, signer, units), {
+        payer: signer.wallet,
       });
-      return builder.build(depositParts(deposit, signer, units), { payer: signer.wallet });
     }
 
     function withMargin(twin: BuiltTx): Units {
@@ -422,7 +402,8 @@ function largestWithinCap(room: bigint): bigint {
 
     async function evaluatedTwin(twin: BuiltTx): Promise<BuiltTx> {
       expect(twin.redeemers.map(({ part }) => part?.kind).sort()).toEqual(["spend", "withdrawal"]);
-      expect(await nodeEvaluatedPurposes(twin.tx)).toEqual(["spend", "withdraw"]);
+      const evaluated = Object.keys(await evaluateAtNode(twin.tx)).map((key) => key.split(":")[0]);
+      expect(evaluated.sort()).toEqual(["spend", "withdraw"]);
       return twin;
     }
 
@@ -556,17 +537,11 @@ function largestWithinCap(room: bigint): bigint {
       );
     }, 300_000);
 
-    it("budget_policy rejects a second input of the hot key's own, added to take change", async () => {
+    it("budget_policy rejects a second input next to the wallet's, even when every output is an allowed payment", async () => {
       const w = await windowNow();
-      const takingChange: Pay = {
-        signer: hot,
-        ownInput: hot.spare,
-        payments: [
-          { address: vendors[0]!, value: { lovelace: 7n * ONE_ADA } },
-          { address: hot.address, value: heldBy(hot.spare) },
-        ],
-      };
-      expect(await refused(vendorPay(hot, 7n * ONE_ADA), takingChange, w)).toEqual(
+      const pooled = 7n * ONE_ADA + heldBy(hot.spare).lovelace!;
+      const withSecondInput: Pay = { ...vendorPay(hot, pooled), ownInput: hot.spare };
+      expect(await refused(vendorPay(hot, pooled), withSecondInput, w)).toEqual(
         budgetPolicyRewarding(),
       );
     }, 300_000);
