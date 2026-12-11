@@ -1,11 +1,20 @@
 import {
+  assertValidBundle,
+  cancelParts,
+  cancelRedeemer,
+  claimParts,
+  claimRedeemer,
   type Credential,
   mintRedeemer,
+  requiredRemainder,
   SETTINGS_TOKEN_NAME,
   type SettingsParams,
   settingsDatumToData,
   settingsScript,
   smartWalletScript,
+  sortVestingBundle,
+  vestedQuantity,
+  type VestingDatum,
   vestingDatumToData,
   vestingScript,
   vestingScriptAddress,
@@ -33,6 +42,7 @@ import {
   spend,
   TxBuilder,
   type TxInput,
+  type TxWallet,
   type Utxo,
   type UTxO,
   validity,
@@ -48,6 +58,7 @@ import {
   canonicalAmounts,
   type DepositParams,
   EMPTY_STATE,
+  type PayrollRules,
   type PolicyConfig,
   policyConfigFromJson,
   policyConfigToData,
@@ -55,6 +66,7 @@ import {
   policyStateFromJson,
   policyStateToData,
   settingsDatumFromCbor,
+  vestingDatumFromCbor,
   walletConfigFromJson,
   walletDatumFromCbor,
 } from "./data.js";
@@ -73,6 +85,7 @@ import {
 } from "./limits.js";
 import {
   allQuorumScript,
+  QUORUM_AUTHORIZER,
   type Quorum,
   quorumCredential,
   quorumRegisterParts,
@@ -85,6 +98,7 @@ import {
   policySettingsScript,
   scriptHash,
   scriptRewardAddress,
+  scriptStoreAddress,
 } from "./scripts.js";
 import { fetchReferenceUtxos, publishReferenceScripts } from "./store.js";
 import { assertFresh, buildWalletOnlyTx, minFee, type WalletOnlyTx } from "./txbuild.js";
@@ -96,7 +110,12 @@ export type RefName =
   | "budgetPolicy"
   | "fundedDeposit"
   | "policySettings"
-  | "accountSettings";
+  | "accountSettings"
+  | "vesting";
+
+type OwnRefName = Exclude<RefName, "vesting">;
+
+export type PayrollPayment = Extract<Payment, { kind: "payroll" }>;
 
 export type AccountDeployment = {
   networkId: 0 | 1;
@@ -200,7 +219,7 @@ function walletScript(
   });
 }
 
-function accountScripts(d: AccountDeployment): Record<RefName, PlutusScript> {
+function accountScripts(d: AccountDeployment): Record<OwnRefName, PlutusScript> {
   const quorum = quorumCredential(d.quorum);
   return {
     wallet: walletScript(d.wallet.seed, d.accountSettings.scriptHash, quorum),
@@ -340,10 +359,13 @@ export async function planAccount(
   );
 }
 
-function publishGroups(scripts: Record<RefName, PlutusScript>, maxBytes: number): RefName[][] {
-  const size = (name: RefName) => scripts[name].code.length / 2;
-  const groups: { names: RefName[]; bytes: number }[] = [];
-  for (const name of (Object.keys(scripts) as RefName[]).sort((a, b) => size(b) - size(a))) {
+function publishGroups(
+  scripts: Record<OwnRefName, PlutusScript>,
+  maxBytes: number,
+): OwnRefName[][] {
+  const size = (name: OwnRefName) => scripts[name].code.length / 2;
+  const groups: { names: OwnRefName[]; bytes: number }[] = [];
+  for (const name of (Object.keys(scripts) as OwnRefName[]).sort((a, b) => size(b) - size(a))) {
     const group = groups.find((g) => g.bytes + size(name) <= maxBytes);
     if (group === undefined) {
       groups.push({ names: [name], bytes: size(name) });
@@ -410,7 +432,17 @@ export async function createAccountTxs(
   const keeping = (reserved: TxInput[]) => (utxo: Utxo) =>
     !reserved.some((ref) => sameRef(ref, utxo));
 
-  const published: Partial<Record<RefName, Utxo>> = {};
+  let vesting: TxInput | undefined = (await storedVestingReference(ctx, d.networkId))?.input;
+  if (vesting === undefined) {
+    const { built, refs } = await publishReferenceScripts(ctx, [vestingScript()], {
+      after: [...chain],
+      canSelect: keeping(seeds),
+    });
+    chain.push(built);
+    vesting = refs[0]!;
+  }
+
+  const published: Partial<Record<OwnRefName, Utxo>> = {};
   for (const names of publishGroups(scripts, params.maxTxSize - PUBLISH_OVERHEAD_BYTES)) {
     const { built, refs } = await publishReferenceScripts(
       ctx,
@@ -422,7 +454,7 @@ export async function createAccountTxs(
       published[name] = built.outputs.find((o) => sameRef(refs[k]!, o))!;
     });
   }
-  const refs = published as Record<RefName, Utxo>;
+  const refs = published as Record<OwnRefName, Utxo>;
   const build = async (parts: PartEntry[], reserved: TxInput[]) => {
     const options = { payer: ctx.payer, after: [...chain], canSelect: keeping(reserved) };
     chain.push(await builder.build(parts, options));
@@ -502,9 +534,10 @@ export async function createAccountTxs(
     ],
     [],
   );
-  for (const [name, utxo] of Object.entries(refs) as [RefName, Utxo][]) {
+  for (const [name, utxo] of Object.entries(refs) as [OwnRefName, Utxo][]) {
     d.refs[name] = { txHash: utxo.txHash, outputIndex: utxo.outputIndex };
   }
+  d.refs.vesting = { txHash: vesting.txHash, outputIndex: vesting.outputIndex };
   return chain.map((built) => built.tx);
 }
 
@@ -548,6 +581,15 @@ async function referenceUtxos(ctx: TxContext, d: AccountDeployment, names: RefNa
       return ref;
     }),
   );
+}
+
+async function storedVestingReference(
+  ctx: Pick<TxContext, "provider">,
+  networkId: 0 | 1,
+): Promise<UTxO | undefined> {
+  const hash = scriptHash(vestingScript());
+  const stored = await ctx.provider.fetchAddressUTxOs(scriptStoreAddress(networkId));
+  return stored.find((utxo) => utxo.output.scriptHash === hash);
 }
 
 function signableBy(
@@ -636,7 +678,18 @@ export async function buildPay(
       now,
       settleLovelace,
     });
-  const due = plan(0n, 1n).settlement;
+  const first = plan(0n, 1n);
+  const range = { from: first.validFrom, until: builder.timeAt(builder.slotAt(first.validUntil)) };
+  payments.forEach((payment, k) => {
+    if (payment.kind !== "payroll") return;
+    assertPayrollPayable(payment, k, {
+      rules: config.payroll,
+      members,
+      quorum: d.budgetParams.quorum,
+      ...range,
+    });
+  });
+  const due = first.settlement;
   const settleLovelace = due === null ? 0n : minCoin(settlementOutput(feeAddress, due), params);
 
   const paymentOutput = (payment: Payment, k: number) => {
@@ -713,6 +766,221 @@ export async function buildPay(
     }
   }
   throw new Error(`The payment's minimum fee kept rising past ${fee - FEE_MARGIN} lovelace`);
+}
+
+const sameCredential = (a: Credential, b: Credential) => a.kind === b.kind && a.hash === b.hash;
+
+export function assertPayrollPayable(
+  payment: PayrollPayment,
+  k: number,
+  at: {
+    rules: PayrollRules;
+    members: string[];
+    quorum: Credential;
+    from: number;
+    until: number;
+  },
+): void {
+  const { rules } = at;
+  const { beneficiary, locker, startTime, endTime, recoveryTime, vesting } = payment.datum;
+  if (!rules.employees.some((employee) => sameCredential(employee, beneficiary))) {
+    throw new Error(
+      `Payment ${k} pays ${beneficiary.hash}, not one of the policy's payroll employees`,
+    );
+  }
+  if (beneficiary.kind === "key" && at.members.includes(beneficiary.hash)) {
+    throw new Error(
+      `Payment ${k} pays ${beneficiary.hash}, whose key signs for the account, and the ` +
+        "validator never pays payroll to a member of its WalletConfig",
+    );
+  }
+  if (!sameCredential(locker, at.quorum)) {
+    throw new Error(
+      `Payment ${k} has the locker ${locker.hash}, which is not the quorum ${at.quorum.hash}, ` +
+        "so the quorum could not recover it",
+    );
+  }
+  const lastStart = at.until + rules.startMargin;
+  if (startTime < at.from || startTime > lastStart) {
+    throw new Error(
+      `Payment ${k} starts at ${startTime}, outside ${at.from} to ${lastStart}, the range its ` +
+        "Pay's validity allows",
+    );
+  }
+  const duration = endTime - startTime;
+  if (duration < rules.minDuration || duration > rules.maxDuration) {
+    throw new Error(
+      `Payment ${k} lasts ${duration} ms, outside the policy's ${rules.minDuration} to ` +
+        `${rules.maxDuration}`,
+    );
+  }
+  if (recoveryTime <= endTime || recoveryTime > endTime + rules.recoveryGrace) {
+    throw new Error(
+      `Payment ${k} recovers at ${recoveryTime}, which must fall after its end ${endTime} and ` +
+        `within ${rules.recoveryGrace} ms of it`,
+    );
+  }
+  assertValidBundle(vesting);
+}
+
+export function payrollPayment(
+  d: Pick<AccountDeployment, "budgetParams">,
+  employee: Credential,
+  assets: AssetAmount[],
+  start: number,
+  durationMs: number,
+  recoveryGraceMs: number,
+): PayrollPayment {
+  if (![start, durationMs, recoveryGraceMs].every(Number.isSafeInteger)) {
+    throw new Error("The start, the duration and the recovery grace must be whole milliseconds");
+  }
+  if (!assets.some(({ asset, amount }) => asset.policyId === "" && amount > 0n)) {
+    throw new Error(
+      "A payroll bundle must list a positive amount of ADA: the vesting output holds exactly " +
+        "the bundle, and an output cannot exist without ADA",
+    );
+  }
+  const nonPositive = assets.find(({ amount }) => amount <= 0n);
+  if (nonPositive !== undefined) {
+    throw new Error(`Every amount of a payroll bundle must be positive, got ${nonPositive.amount}`);
+  }
+  if (durationMs <= 0) {
+    throw new Error(`The duration must be positive, got ${durationMs} ms`);
+  }
+  if (recoveryGraceMs <= 0) {
+    throw new Error(`The recovery grace must be positive, got ${recoveryGraceMs} ms`);
+  }
+  const vesting = sortVestingBundle(
+    assets.map(({ asset, amount }) => ({ ...asset, total: amount })),
+  );
+  assertValidBundle(vesting);
+  const endTime = start + durationMs;
+  return {
+    kind: "payroll",
+    datum: {
+      beneficiary: employee,
+      locker: d.budgetParams.quorum,
+      vesting,
+      startTime: start,
+      endTime,
+      recoveryTime: endTime + recoveryGraceMs,
+    },
+    assets: vesting.map(({ policyId, assetName, total }) => ({
+      asset: { policyId, assetName },
+      amount: total,
+    })),
+  };
+}
+
+function vestingDatumOf(utxo: UTxO): VestingDatum {
+  const { plutusData } = utxo.output;
+  if (plutusData === undefined) throw new Error("The vesting UTxO holds no inline datum");
+  return vestingDatumFromCbor(plutusData);
+}
+
+function throughReference(
+  parts: PartEntry[],
+  vestingUtxo: UTxO,
+  reference: UTxO,
+  redeemer: Data,
+): PartEntry[] {
+  return parts.map((part) =>
+    typeof part === "object" && part !== null && "kind" in part && part.kind === "spend"
+      ? spend.plutus({ utxo: vestingUtxo, script: { reference }, redeemer: { data: redeemer } })
+      : part,
+  );
+}
+
+const slotStart = (builder: TxBuilder, time: number) => builder.timeAt(builder.slotAt(time));
+
+export async function buildClaim(
+  ctx: TxContext,
+  vestingUtxo: UTxO,
+  employee: TxWallet,
+  now?: number,
+): Promise<BuiltTx> {
+  const datum = vestingDatumOf(vestingUtxo);
+  if (datum.beneficiary.kind !== "key") {
+    throw new Error("The vesting's beneficiary is a script, and a wallet can only claim for a key");
+  }
+  const networkId = networkIdOf(ctx);
+  if (vestingUtxo.output.address !== vestingScriptAddress(networkId)) {
+    throw new Error(`${vestingUtxo.output.address} is not the linear_vesting address`);
+  }
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const validFrom = slotStart(builder, now ?? (await chainTime(ctx.provider)));
+  const vested = ({ total }: { total: bigint }) =>
+    vestedQuantity(total, datum.startTime, datum.endTime, validFrom);
+  if (datum.vesting.every((asset) => vested(asset) === 0n)) {
+    throw new Error(`Nothing has vested at ${validFrom}: the vesting starts at ${datum.startTime}`);
+  }
+  const reference = await storedVestingReference(ctx, networkId);
+  if (reference === undefined) {
+    throw new Error(
+      "The linear_vesting reference script is not at script_store " +
+        `(${scriptStoreAddress(networkId)}): createAccountTxs publishes it`,
+    );
+  }
+
+  const { params } = await builder.chain();
+  const tokens = requiredRemainder(datum, validFrom)
+    .filter(({ policyId }) => policyId !== "")
+    .map(({ policyId, assetName, total }) => ({ asset: { policyId, assetName }, amount: total }));
+  const minUtxoLovelace = minCoin(
+    output({
+      address: vestingUtxo.output.address,
+      value: valueOf(tokens),
+      datum: { type: "inline", data: vestingDatumToData(datum) },
+    }),
+    params,
+  );
+  return builder.build(
+    throughReference(
+      claimParts({ vestingUtxo, datum, validFrom, minUtxoLovelace }),
+      vestingUtxo,
+      reference,
+      claimRedeemer(),
+    ),
+    { payer: employee },
+  );
+}
+
+export async function buildCancel(
+  ctx: TxContext,
+  d: AccountDeployment,
+  vestingUtxo: UTxO,
+  now?: number,
+): Promise<string> {
+  const datum = vestingDatumOf(vestingUtxo);
+  const { quorum } = d.budgetParams;
+  if (!sameCredential(datum.locker, quorum)) {
+    throw new Error(
+      `The vesting's locker ${datum.locker.hash} is not the quorum ${quorum.hash} of this account`,
+    );
+  }
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const validFrom = slotStart(builder, now ?? (await chainTime(ctx.provider)));
+  if (validFrom <= datum.recoveryTime) {
+    throw new Error(
+      `Cannot cancel from ${validFrom}: the validity range must start after recovery_time ` +
+        `${datum.recoveryTime}`,
+    );
+  }
+  const [reference] = await referenceUtxos(ctx, d, ["vesting"]);
+  const rewards = await rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId));
+  const built = await builder.build(
+    [
+      throughReference(
+        cancelParts({ vestingUtxo, datum, validFrom, authorizer: QUORUM_AUTHORIZER }),
+        vestingUtxo,
+        reference!,
+        cancelRedeemer(),
+      ),
+      quorumWitnessParts(d.quorum, d.networkId, rewards),
+    ],
+    { payer: ctx.payer },
+  );
+  return built.tx;
 }
 
 function paymentKeyOf(address: string): string {

@@ -374,7 +374,9 @@ limits apply.
 The employee claims what has vested, and the quorum, as `locker`, cancels only
 after `recovery_time` and takes what remains, both by the library's rules (L8).
 To stop payroll, the quorum removes the employee from `payroll.employees`
-(§6.6); a vesting already paid runs its course.
+(§6.6); a vesting already paid runs its course. A cancel constrains no output,
+as in `Close` (§6.9), and the builders leave the recovered bundle in the change
+of the wallet that pays for the transaction.
 
 ### 6.5 Freeze, rotate or unfreeze the hot key (the quorum)
 

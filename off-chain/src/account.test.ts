@@ -1,4 +1,11 @@
 import {
+  type Credential,
+  type VestingDatum,
+  vestingDatumToData,
+  vestingScript,
+  vestingScriptAddress,
+} from "@contracts-library/meshjs";
+import {
   core,
   DEFAULT_PROTOCOL_PARAMETERS,
   DEFAULT_V1_COST_MODEL_LIST,
@@ -7,6 +14,8 @@ import {
   deserializeAddress,
   type IFetcher,
   MeshWallet,
+  resolveTxHash,
+  serializeData,
   serializeRewardAddress,
   type UTxO,
   type YaciProvider,
@@ -14,15 +23,20 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  assertPayrollPayable,
+  buildCancel,
+  buildClaim,
   buildPay,
   configWarnings,
   createAccountTxs,
   type CreateAccountInput,
+  payrollPayment,
+  type PayrollPayment,
   planAccount,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
 import type { TxContext } from "./chain.js";
-import type { PolicyConfig } from "./data.js";
+import type { AssetAmount, PolicyConfig } from "./data.js";
 import {
   type ConfigLimits,
   MAX_BUDGETS,
@@ -35,9 +49,18 @@ import {
   PayLimitError,
 } from "./limits.js";
 import type { ChainProvider } from "./node.js";
-import { allQuorumScript, type Quorum, quorumRewardAddress } from "./quorum.js";
+import { allQuorumScript, type Quorum, quorumCredential, quorumRewardAddress } from "./quorum.js";
+import { scriptHash, scriptStoreAddress } from "./scripts.js";
 import { DEVNET_PAY_BACKDATE_MS, devnetPayTime } from "./testing/devnet.js";
-import { ADA, ADDRESSES, fixtureConfig, keyAddress, keyHash } from "./testing/fixture.js";
+import {
+  ADA,
+  ADDRESSES,
+  fixtureConfig,
+  fixtureParams,
+  keyAddress,
+  keyHash,
+  USDM,
+} from "./testing/fixture.js";
 
 const HOT_KEY = deserializeAddress(ADDRESSES.vendor).pubKeyHash;
 const OTHER_KEY = "f0".repeat(28);
@@ -164,9 +187,51 @@ describe("account creation, built offline", () => {
     expect(txs.map((tx) => withdrawalsFrom(tx, quorumAccount))).toEqual([
       [],
       [],
+      [],
       [3n * ONE_ADA],
       [0n],
     ]);
+  }, 120_000);
+
+  it("publishes linear_vesting at script_store when no output there holds it", async () => {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    ledger.registered.add(quorumRewardAddress(QUORUM, 0));
+    ledger.registered.add(serializeRewardAddress(allQuorumScript(QUORUM).hash, true, 0));
+    ledger.utxos.push({
+      input: { txHash: "7b".repeat(32), outputIndex: 1 },
+      output: {
+        address: scriptStoreAddress(0),
+        amount: [{ unit: "lovelace", quantity: "9000000" }],
+        scriptHash: "00".repeat(28),
+      },
+    });
+
+    const d = await planAccount(ctx, input);
+    const txs = await createAccountTxs(ctx, d, input);
+    expect(txs).toHaveLength(5);
+    const published = core.deserializeTx(txs[0]!).body().outputs();
+    expect(published).toHaveLength(2);
+    expect(published[0]!.address().toBech32()).toBe(scriptStoreAddress(0));
+    expect(d.refs.vesting).toEqual({ txHash: resolveTxHash(txs[0]!), outputIndex: 0 });
+  }, 120_000);
+
+  it("reuses the linear_vesting reference script that script_store already holds", async () => {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    ledger.registered.add(quorumRewardAddress(QUORUM, 0));
+    ledger.registered.add(serializeRewardAddress(allQuorumScript(QUORUM).hash, true, 0));
+    ledger.utxos.push({
+      input: { txHash: "7a".repeat(32), outputIndex: 3 },
+      output: {
+        address: scriptStoreAddress(0),
+        amount: [{ unit: "lovelace", quantity: "9000000" }],
+        scriptHash: scriptHash(vestingScript()),
+      },
+    });
+
+    const d = await planAccount(ctx, input);
+    const txs = await createAccountTxs(ctx, d, input);
+    expect(txs).toHaveLength(4);
+    expect(d.refs.vesting).toEqual({ txHash: "7a".repeat(32), outputIndex: 3 });
   }, 120_000);
 
   it("planAccount asks for a UTxO to pay with besides the three seeds", async () => {
@@ -301,4 +366,223 @@ it("devnetPayTime waits instead of starting a payment in the previous period", a
   } finally {
     vi.useRealTimers();
   }
+});
+
+const ada = (lovelace: bigint): AssetAmount[] => [{ asset: ADA, amount: lovelace }];
+const START = 1_800_000_000_000;
+
+describe("payrollPayment", () => {
+  const deployment = { budgetParams: fixtureParams() };
+  const employee: Credential = { kind: "key", hash: "d1".repeat(28) };
+  const make = (
+    assets: AssetAmount[],
+    durationMs = DAY,
+    recoveryGraceMs = 60_000,
+    start = START,
+  ) => payrollPayment(deployment, employee, assets, start, durationMs, recoveryGraceMs);
+
+  it("locks a sorted bundle to the quorum and recovers after the end", () => {
+    const payment = make([
+      { asset: USDM, amount: 500n },
+      { asset: ADA, amount: 3n * ONE_ADA },
+    ]);
+    expect(payment).toEqual({
+      kind: "payroll",
+      assets: [
+        { asset: ADA, amount: 3n * ONE_ADA },
+        { asset: USDM, amount: 500n },
+      ],
+      datum: {
+        beneficiary: employee,
+        locker: fixtureParams().quorum,
+        vesting: [
+          { policyId: "", assetName: "", total: 3n * ONE_ADA },
+          { ...USDM, total: 500n },
+        ],
+        startTime: START,
+        endTime: START + DAY,
+        recoveryTime: START + DAY + 60_000,
+      },
+    });
+  });
+
+  it("refuses a bundle without ADA, a non-positive duration or grace, or a malformed bundle", () => {
+    const token = { asset: USDM, amount: 500n };
+    expect(() => make([])).toThrow(/ADA/);
+    expect(() => make([token])).toThrow(/ADA/);
+    expect(() => make([{ asset: ADA, amount: 0n }, token])).toThrow(/ADA/);
+    expect(() => make(ada(ONE_ADA), 0)).toThrow(/duration/);
+    expect(() => make(ada(ONE_ADA), -1)).toThrow(/duration/);
+    expect(() => make(ada(ONE_ADA), DAY, 0)).toThrow(/grace/);
+    expect(() => make(ada(ONE_ADA), DAY + 0.5)).toThrow(/whole/);
+    expect(() => make(ada(ONE_ADA), DAY, 60_000, START + 0.5)).toThrow(/whole/);
+    expect(() => make([...ada(ONE_ADA), { asset: USDM, amount: 0n }])).toThrow(/positive/);
+    expect(() => make([...ada(ONE_ADA), { asset: USDM, amount: -1n }])).toThrow(/positive/);
+    expect(() => make([...ada(ONE_ADA), ...ada(ONE_ADA)])).toThrow(/no duplicates/);
+  });
+});
+
+describe("a payroll payment the validator would refuse", () => {
+  const rules = fixtureConfig().payroll;
+  const { quorum } = fixtureParams();
+  const employee = rules.employees[0]!;
+  const from = START;
+  const until = from + 600_000;
+  const firstStart = from;
+  const lastStart = until + rules.startMargin;
+
+  function payment(change: Partial<VestingDatum> = {}): PayrollPayment {
+    const startTime = change.startTime ?? from + 60_000;
+    const endTime = change.endTime ?? startTime + rules.minDuration;
+    const datum: VestingDatum = {
+      beneficiary: employee,
+      locker: quorum,
+      vesting: [{ policyId: "", assetName: "", total: 5n * ONE_ADA }],
+      startTime,
+      endTime,
+      recoveryTime: endTime + 60_000,
+      ...change,
+    };
+    return { kind: "payroll", datum, assets: ada(5n * ONE_ADA) };
+  }
+
+  const check = (
+    candidate: PayrollPayment,
+    at: { rules?: typeof rules; members?: string[] } = {},
+  ) =>
+    assertPayrollPayable(candidate, 3, {
+      rules: at.rules ?? rules,
+      members: at.members ?? [HOT_KEY],
+      quorum,
+      from,
+      until,
+    });
+
+  it("lists a beneficiary that is not an employee of the policy", () => {
+    expect(() => check(payment())).not.toThrow();
+    const stranger = { kind: "key" as const, hash: OTHER_KEY };
+    expect(() => check(payment({ beneficiary: stranger }))).toThrow(
+      /Payment 3 .* not one of the policy's payroll employees/,
+    );
+    const scripted = { kind: "script" as const, hash: employee.hash };
+    expect(() => check(payment({ beneficiary: scripted }))).toThrow(/payroll employees/);
+  });
+
+  it("pays a beneficiary whose key is a member of the WalletConfig", () => {
+    const hired = { ...rules, employees: [employee, { kind: "key" as const, hash: HOT_KEY }] };
+    const member = payment({ beneficiary: { kind: "key", hash: HOT_KEY } });
+    expect(() => check(member, { rules: hired, members: [OTHER_KEY] })).not.toThrow();
+    expect(() => check(member, { rules: hired })).toThrow(/whose key signs for the account/);
+  });
+
+  it("locks the vesting to a locker other than the quorum", () => {
+    const foreign = { kind: "script" as const, hash: OTHER_KEY };
+    expect(() => check(payment({ locker: foreign }))).toThrow(/locker .* not the quorum/);
+    const keyed = { kind: "key" as const, hash: quorum.hash };
+    expect(() => check(payment({ locker: keyed }))).toThrow(/locker .* not the quorum/);
+  });
+
+  it("starts before the range or after its upper bound plus the margin", () => {
+    expect(() => check(payment({ startTime: firstStart }))).not.toThrow();
+    expect(() => check(payment({ startTime: lastStart }))).not.toThrow();
+    expect(() => check(payment({ startTime: firstStart - 1 }))).toThrow(/starts at/);
+    expect(() => check(payment({ startTime: lastStart + 1 }))).toThrow(/starts at/);
+  });
+
+  it("lasts less than the minimum duration or more than the maximum", () => {
+    const startTime = from + 60_000;
+    const lasting = (ms: number) => payment({ startTime, endTime: startTime + ms });
+    expect(() => check(lasting(rules.minDuration))).not.toThrow();
+    expect(() => check(lasting(rules.maxDuration))).not.toThrow();
+    expect(() => check(lasting(rules.minDuration - 1))).toThrow(/lasts/);
+    expect(() => check(lasting(rules.maxDuration + 1))).toThrow(/lasts/);
+  });
+
+  it("recovers at the end or after the grace", () => {
+    const base = payment();
+    const { endTime } = base.datum;
+    const recovering = (recoveryTime: number) => payment({ endTime, recoveryTime });
+    expect(() => check(recovering(endTime + 1))).not.toThrow();
+    expect(() => check(recovering(endTime + rules.recoveryGrace))).not.toThrow();
+    expect(() => check(recovering(endTime))).toThrow(/recovers at/);
+    expect(() => check(recovering(endTime + rules.recoveryGrace + 1))).toThrow(/recovers at/);
+  });
+
+  it("lists its assets out of order or twice", () => {
+    const token = { ...USDM, total: 5n };
+    const listed = (...vesting: VestingDatum["vesting"]) => payment({ vesting });
+    const lovelace = { policyId: "", assetName: "", total: 5n * ONE_ADA };
+    expect(() => check(listed(lovelace, token))).not.toThrow();
+    expect(() => check(listed(token, lovelace))).toThrow(/strictly ascending/);
+    expect(() => check(listed(lovelace, lovelace))).toThrow(/strictly ascending/);
+  });
+});
+
+describe("a claim or a cancel refused before it is built", () => {
+  const lovelace = { policyId: "", assetName: "", total: 5n * ONE_ADA };
+  const schedule = { startTime: START, endTime: START + DAY, recoveryTime: START + 2 * DAY };
+  const beneficiary: Credential = { kind: "key", hash: "d1".repeat(28) };
+
+  function locked(datum: VestingDatum): UTxO {
+    return {
+      input: { txHash: "ab".repeat(32), outputIndex: 0 },
+      output: {
+        address: vestingScriptAddress(0),
+        amount: [{ unit: "lovelace", quantity: String(lovelace.total) }],
+        plutusData: serializeData(vestingDatumToData(datum)),
+      },
+    };
+  }
+
+  async function claiming(datum: Partial<VestingDatum>, now: number) {
+    const { ctx } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const locker = quorumCredential(QUORUM);
+    const vesting = { beneficiary, locker, vesting: [lovelace], ...schedule, ...datum };
+    return buildClaim(ctx, locked(vesting), ctx.payer, now);
+  }
+
+  it("buildClaim refuses a vesting where nothing has vested yet", async () => {
+    await expect(claiming({}, START)).rejects.toThrow(/Nothing has vested/);
+    await expect(claiming({}, START + 999)).rejects.toThrow(/Nothing has vested/);
+    await expect(claiming({}, START - DAY)).rejects.toThrow(/Nothing has vested/);
+  }, 120_000);
+
+  it("buildClaim names the reference script missing from script_store", async () => {
+    await expect(claiming({}, START + DAY / 2)).rejects.toThrow(
+      /linear_vesting reference script .* script_store/,
+    );
+  }, 120_000);
+
+  it("buildClaim refuses a vesting whose beneficiary is a script", async () => {
+    await expect(
+      claiming({ beneficiary: { kind: "script", hash: "d1".repeat(28) } }, START + DAY / 2),
+    ).rejects.toThrow(/beneficiary .* key/);
+  }, 120_000);
+
+  async function cancelling(datum: Partial<VestingDatum>, now: number) {
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    const locker = d.budgetParams.quorum;
+    const vesting = { beneficiary, locker, vesting: [lovelace], ...schedule, ...datum };
+    return buildCancel(ctx, d, locked(vesting), now);
+  }
+
+  it("buildCancel waits for a lower bound strictly after recovery_time", async () => {
+    const { recoveryTime } = schedule;
+    await expect(cancelling({}, recoveryTime - DAY)).rejects.toThrow(/after recovery_time/);
+    await expect(cancelling({}, recoveryTime)).rejects.toThrow(/after recovery_time/);
+    await expect(cancelling({}, recoveryTime + 999)).rejects.toThrow(/after recovery_time/);
+    await expect(cancelling({}, recoveryTime + 1_000)).rejects.toThrow(
+      /no vesting reference script/,
+    );
+  }, 120_000);
+
+  it("buildCancel refuses a vesting that the account's quorum does not lock", async () => {
+    await expect(
+      cancelling(
+        { locker: { kind: "script", hash: "ee".repeat(28) } },
+        schedule.recoveryTime + DAY,
+      ),
+    ).rejects.toThrow(/locker .* not the quorum/);
+  }, 120_000);
 });

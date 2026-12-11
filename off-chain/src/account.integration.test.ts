@@ -1,17 +1,28 @@
-import { SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs";
+import {
+  type Credential,
+  requiredRemainder,
+  SETTINGS_TOKEN_NAME,
+  vestedQuantity,
+  type VestingDatum,
+  vestingScript,
+  vestingScriptAddress,
+} from "@contracts-library/meshjs";
 import {
   CachedFetcher,
   certificate,
   core,
   deserializeAddress,
+  mint,
   type MeshWallet,
   type NativeScript,
+  output,
   type Protocol,
   resolveNativeScriptHash,
   serializeNativeScript,
   serializeRewardAddress,
   TxBuilder,
   type TxInput,
+  type TxWallet,
   type UTxO,
   type YaciProvider,
 } from "@meshsdk/core";
@@ -19,23 +30,29 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   type AccountDeployment,
+  buildCancel,
+  buildClaim,
   buildPay,
   createAccountTxs,
   type CreateAccountInput,
   fetchAccountState,
+  payrollPayment,
   planAccount,
 } from "./account.js";
 import { feeForCap, type Payment } from "./accounting.js";
-import { isRegistered, type TxContext } from "./chain.js";
+import { chainTime, isRegistered, type TxContext } from "./chain.js";
 import {
   type AssetAmount,
+  type AssetClass,
   type PolicyConfig,
   policyConfigFromJson,
   type PolicyState,
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
+import { waitUntil } from "./node.js";
 import { allQuorumScript, type Quorum, signInTurn } from "./quorum.js";
+import { scriptHash, scriptStoreAddress } from "./scripts.js";
 import { fetchReferenceUtxos } from "./store.js";
 import {
   canRunDevnet,
@@ -43,6 +60,7 @@ import {
   devnetPayTime,
   devnetProvider,
   freshWallet,
+  signAndSubmit,
   waitTx,
 } from "./testing/devnet.js";
 import { ADA } from "./testing/fixture.js";
@@ -129,15 +147,18 @@ function spentInputs(txHex: string): TxInput[] {
   }
 
   // A witness the builder did not count raises the minimum fee above the one paid.
-  function signersOf(txHex: string): MeshWallet[] {
+  function signersOf(txHex: string, paying: TxWallet = payer): TxWallet[] {
     const scripts = core.deserializeTx(txHex).witnessSet().nativeScripts();
-    return (scripts?.values().length ?? 0) > 0 ? [payer, members[0]!, members[1]!] : [payer];
+    return (scripts?.values().length ?? 0) > 0 ? [paying, members[0]!, members[1]!] : [paying];
   }
 
-  async function createAccount(input: CreateAccountInput): Promise<AccountDeployment> {
-    const d = await planAccount(ctx, input);
-    for (const tx of await createAccountTxs(ctx, d, input)) {
-      await submit(await signInTurn(tx, signersOf(tx)));
+  async function createAccount(
+    input: CreateAccountInput,
+    using: TxContext = ctx,
+  ): Promise<AccountDeployment> {
+    const d = await planAccount(using, input);
+    for (const tx of await createAccountTxs(using, d, input)) {
+      await submit(await signInTurn(tx, signersOf(tx, using.payer)));
     }
     return d;
   }
@@ -178,9 +199,13 @@ function spentInputs(txHex: string): TxInput[] {
   it("creates an account and pays two vendors with the hot key alone", async () => {
     const config = policy(1_000n * ONE_ADA, vendors);
     const d = await createAccount(account(config, ada(100n * ONE_ADA)));
-    const refs = await fetchReferenceUtxos(ctx, Object.values(d.refs));
+    const { vesting, ...own } = d.refs;
+    const refs = await fetchReferenceUtxos(ctx, Object.values(own));
     expect(refs).toHaveLength(5);
     expect(refs.every((u) => u.output.address === d.refAddress)).toBe(true);
+    const [stored] = await fetchReferenceUtxos(ctx, [vesting!]);
+    expect(stored!.output.address).toBe(scriptStoreAddress(0));
+    expect(stored!.output.scriptHash).toBe(scriptHash(vestingScript()));
 
     const custody = allQuorumScript(quorum).hash;
     expect(deserializeAddress(d.refAddress)).toMatchObject({
@@ -276,4 +301,221 @@ function spentInputs(txHex: string): TxInput[] {
     expect(await certify(certificate.stakeDeregistration({ stake, witness }))).toBe(false);
     expect(await certify(certificate.stakeRegistration({ stake, witness }))).toBe(true);
   }, 300_000);
+
+  describe("payroll through the library's vesting", () => {
+    const DURATION_MS = 80_000;
+    const GRACE_MS = 30_000;
+    const vestingAddress = vestingScriptAddress(0);
+
+    let treasury: { wallet: MeshWallet; address: string };
+    let paying: TxContext;
+    let employee: { wallet: MeshWallet; address: string; keyHash: string };
+    let d: AccountDeployment;
+    let token: AssetClass;
+    let start: number;
+    let claimable: { datum: VestingDatum; utxo: UTxO };
+    let recoverable: { datum: VestingDatum; utxo: UTxO };
+
+    const unitOf = ({ policyId, assetName }: AssetClass) =>
+      policyId === "" ? "lovelace" : policyId + assetName;
+
+    const amountIn = (utxo: UTxO, unit: string) =>
+      BigInt(utxo.output.amount.find((a) => a.unit === unit)?.quantity ?? "0");
+
+    const attachedScripts = (txHex: string) =>
+      core.deserializeTx(txHex).witnessSet().plutusV3Scripts()?.values().length ?? 0;
+
+    const referenceInputs = (txHex: string) =>
+      core.deserializeTx(txHex).body().referenceInputs()?.values().length ?? 0;
+
+    async function holdings(address: string): Promise<Record<string, bigint>> {
+      const total: Record<string, bigint> = {};
+      for (const utxo of await provider.fetchAddressUTxOs(address)) {
+        for (const { unit, quantity } of utxo.output.amount) {
+          total[unit] = (total[unit] ?? 0n) + BigInt(quantity);
+        }
+      }
+      return total;
+    }
+
+    async function outputAt(txHash: string, address: string): Promise<UTxO> {
+      const found = (await provider.fetchUTxOs(txHash)).find((u) => u.output.address === address);
+      if (found === undefined) throw new Error(`${txHash} has no output at ${address}`);
+      return found;
+    }
+
+    async function mintTokenTo(address: string): Promise<AssetClass> {
+      const minter = await freshWallet(provider, ["60"]);
+      const script: NativeScript = { type: "sig", keyHash: minter.keyHash };
+      const policyId = resolveNativeScriptHash(script);
+      const assetName = "50415952";
+      const supply = 1_000_000n;
+      const built = await new TxBuilder({ network: ctx.network, provider }).build(
+        [
+          mint.native({ script, assets: { [assetName]: supply } }),
+          output({
+            address,
+            value: { lovelace: 50n * ONE_ADA, [policyId + assetName]: supply },
+          }),
+        ],
+        { payer: minter.wallet },
+      );
+      await waitTx(provider, await signAndSubmit(built));
+      CachedFetcher.wrap(provider).clearVolatile();
+      return { policyId, assetName };
+    }
+
+    const bundle = (lovelace: bigint, tokens: bigint): AssetAmount[] => [
+      { asset: token, amount: tokens },
+      ...ada(lovelace),
+    ];
+
+    beforeAll(async () => {
+      treasury = await freshWallet(provider, ["10", "10", "10", "10", "10", "1000"]);
+      employee = await freshWallet(provider, ["10", "10"]);
+      paying = { provider, network: ctx.network, payer: treasury.wallet };
+      token = await mintTokenTo(treasury.address);
+
+      const employed: Credential = { kind: "key", hash: employee.keyHash };
+      const config: PolicyConfig = {
+        budgets: [...ada(1_000n * ONE_ADA), { asset: token, amount: 1_000_000n }],
+        payees: [],
+        payroll: {
+          employees: [employed],
+          minDuration: 60_000,
+          maxDuration: 3_600_000,
+          startMargin: 600_000,
+          recoveryGrace: 60_000,
+        },
+        maxTxFee: 2n * ONE_ADA,
+        funders: [],
+      };
+      d = await createAccount(
+        {
+          ...account(config, [...ada(200n * ONE_ADA), { asset: token, amount: 5_000n }]),
+          settleThresholds: [...ada(100n * ONE_ADA), { asset: token, amount: 1_000_000n }],
+          settleMinLovelace: 2n * ONE_ADA,
+        },
+        paying,
+      );
+
+      const options = await payOptions();
+      start = (await chainTime(provider)) + 10_000;
+      const payments = [
+        payrollPayment(d, employed, bundle(10n * ONE_ADA, 1_000n), start, DURATION_MS, GRACE_MS),
+        payrollPayment(d, employed, bundle(6n * ONE_ADA, 600n), start, DURATION_MS, GRACE_MS),
+      ];
+      const built = await buildPay(ctx, d, payments, options);
+      const txHash = await submit(await signInTurn(built.unsignedTx, [hot.wallet]));
+
+      const locked = (await provider.fetchUTxOs(txHash)).filter(
+        (u) => u.output.address === vestingAddress,
+      );
+      const [first, second] = payments.map((payment) => {
+        if (payment.kind !== "payroll") throw new Error("expected a payroll payment");
+        const utxo = locked.find(
+          (u) => amountIn(u, "lovelace") === payment.datum.vesting[0]!.total,
+        );
+        return { datum: payment.datum, utxo: utxo! };
+      }) as [typeof claimable, typeof recoverable];
+      [claimable, recoverable] = [first, second];
+    }, 600_000);
+
+    it("refuses payroll the policy does not allow before it builds a Pay", async () => {
+      const options = await payOptions();
+      const outsider: Credential = {
+        kind: "key",
+        hash: deserializeAddress(vendors[0]!).pubKeyHash,
+      };
+      const employed: Credential = { kind: "key", hash: employee.keyHash };
+      const lasting = (who: Credential, from: number) =>
+        payrollPayment(d, who, bundle(10n * ONE_ADA, 1_000n), from, DURATION_MS, GRACE_MS);
+
+      await expect(
+        buildPay(ctx, d, [lasting(outsider, start)], options),
+      ).rejects.toThrow(/not one of the policy's payroll employees/);
+      await expect(
+        buildPay(ctx, d, [lasting(employed, start + 3_600_000)], options),
+      ).rejects.toThrow(/starts at/);
+      await expect(
+        buildPay(ctx, d, [lasting(employed, start - 3_600_000)], options),
+      ).rejects.toThrow(/starts at/);
+    }, 120_000);
+
+    it("pays payroll as a vesting the employee claims linearly", async () => {
+      const { datum, utxo } = claimable;
+      await expect(buildClaim(paying, utxo, employee.wallet, datum.startTime)).rejects.toThrow(
+        /Nothing has vested/,
+      );
+
+      await waitUntil(provider, datum.startTime + DURATION_MS / 2);
+      const before = await holdings(employee.address);
+      const half = await buildClaim(paying, utxo, employee.wallet);
+      expect([attachedScripts(half.tx), referenceInputs(half.tx)]).toEqual([0, 1]);
+      const halfHash = await submit(await signInTurn(half.tx, [employee.wallet]));
+      const kept = await outputAt(halfHash, vestingAddress);
+      const afterHalf = await holdings(employee.address);
+
+      const at = half.validity!.from!;
+      const fraction = (at - datum.startTime) / DURATION_MS;
+      expect(fraction).toBeGreaterThan(0.4);
+      expect(fraction).toBeLessThan(0.6);
+      for (const { policyId, assetName, total } of datum.vesting) {
+        const unit = unitOf({ policyId, assetName });
+        const vested = vestedQuantity(total, datum.startTime, datum.endTime, at);
+        expect(vested).toBeGreaterThan(0n);
+        expect(amountIn(utxo, unit) - amountIn(kept, unit)).toBe(vested);
+        const gained = afterHalf[unit]! - (before[unit] ?? 0n);
+        expect(gained).toBe(unit === "lovelace" ? vested - half.fee : vested);
+      }
+      expect(valueOf(kept)).toEqual(
+        Object.fromEntries(
+          requiredRemainder(datum, at).map((asset) => [unitOf(asset), String(asset.total)]),
+        ),
+      );
+
+      await waitUntil(provider, datum.endTime);
+      const rest = await buildClaim(paying, kept, employee.wallet);
+      const restHash = await submit(await signInTurn(rest.tx, [employee.wallet]));
+      const stillLocked = await provider.fetchAddressUTxOs(vestingAddress);
+      expect(stillLocked.map((u) => u.input)).not.toContainEqual(kept.input);
+      const created = await provider.fetchUTxOs(restHash);
+      expect(created.some((u) => u.output.address === vestingAddress)).toBe(false);
+
+      const after = await holdings(employee.address);
+      for (const { policyId, assetName, total } of datum.vesting) {
+        const unit = unitOf({ policyId, assetName });
+        const gained = after[unit]! - (before[unit] ?? 0n);
+        expect(gained).toBe(unit === "lovelace" ? total - half.fee - rest.fee : total);
+      }
+    }, 600_000);
+
+    it("lets the quorum recover an unclaimed vesting after recovery_time", async () => {
+      const { datum, utxo } = recoverable;
+      await expect(buildCancel(paying, d, utxo, datum.recoveryTime)).rejects.toThrow(
+        /after recovery_time/,
+      );
+
+      await waitUntil(provider, datum.recoveryTime + 1_000);
+      const before = await holdings(treasury.address);
+      const cancel = await buildCancel(paying, d, utxo);
+      expect([attachedScripts(cancel), referenceInputs(cancel)]).toEqual([0, 1]);
+      const txHash = await submit(
+        await signInTurn(cancel, [treasury.wallet, members[0]!, members[1]!]),
+      );
+      const fee = BigInt(core.deserializeTx(cancel).body().fee());
+
+      const stillLocked = await provider.fetchAddressUTxOs(vestingAddress);
+      expect(stillLocked.map((u) => u.input)).not.toContainEqual(utxo.input);
+      const created = await provider.fetchUTxOs(txHash);
+      expect(created.some((u) => u.output.address === vestingAddress)).toBe(false);
+
+      const after = await holdings(treasury.address);
+      for (const { policyId, assetName, total } of datum.vesting) {
+        const unit = unitOf({ policyId, assetName });
+        const gained = after[unit]! - (before[unit] ?? 0n);
+        expect(gained).toBe(unit === "lovelace" ? total - fee : total);
+      }
+    }, 600_000);
+  });
 });

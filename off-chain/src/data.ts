@@ -1,4 +1,9 @@
-import { addressToData, type Credential, credentialToData } from "@contracts-library/meshjs";
+import {
+  addressToData,
+  type Credential,
+  credentialToData,
+  type VestingDatum,
+} from "@contracts-library/meshjs";
 import { core, type Data, deserializeDatum, mConStr0 } from "@meshsdk/core";
 
 export type AssetClass = { policyId: string; assetName: string };
@@ -391,5 +396,33 @@ export function settingsDatumFromCbor(cbor: string): {
     current,
     next: optionOf("settings datum next", next),
     nextApply: apply === null ? null : numberOf("next_apply", apply),
+  };
+}
+
+export function vestingDatumFromCbor(cbor: string): VestingDatum {
+  const [beneficiary, locker, vesting, startTime, endTime, recoveryTime] = constrOf(
+    "vesting datum",
+    deserializeDatum<PlutusJson>(cbor),
+    0,
+    6,
+  ) as [PlutusJson, PlutusJson, PlutusJson, PlutusJson, PlutusJson, PlutusJson];
+  return {
+    beneficiary: credentialFromJson(beneficiary),
+    locker: credentialFromJson(locker),
+    vesting: listOf("vesting", vesting).map((entry) => {
+      const [policyId, name, total] = constrOf("vested asset", entry, 0, 3) as [
+        PlutusJson,
+        PlutusJson,
+        PlutusJson,
+      ];
+      return {
+        policyId: bytesOf("policy id", policyId),
+        assetName: bytesOf("asset name", name),
+        total: intOf("vested total", total),
+      };
+    }),
+    startTime: numberOf("start_time", startTime),
+    endTime: numberOf("end_time", endTime),
+    recoveryTime: numberOf("recovery_time", recoveryTime),
   };
 }

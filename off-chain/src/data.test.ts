@@ -1,5 +1,7 @@
 import {
   settingsDatumToData,
+  type VestingDatum,
+  vestingDatumToData,
   walletConfigToData,
   walletDatumToData,
 } from "@contracts-library/meshjs";
@@ -18,6 +20,7 @@ import {
   policyStateFromJson,
   policyStateToData,
   settingsDatumFromCbor,
+  vestingDatumFromCbor,
   walletConfigFromJson,
   walletDatumFromCbor,
 } from "./data.js";
@@ -367,5 +370,27 @@ describe("settingsDatumFromCbor", () => {
 
   it("rejects a datum that is not a settings datum", () => {
     expect(() => settingsDatumFromCbor(AIKEN_CBOR.state)).toThrow(/settings datum/);
+  });
+});
+
+describe("vestingDatumFromCbor", () => {
+  const datum: VestingDatum = {
+    beneficiary: { kind: "key", hash: "d1".repeat(28) },
+    locker: { kind: "script", hash: "a4".repeat(28) },
+    vesting: [
+      { policyId: "", assetName: "", total: 10_000_000n },
+      { policyId: USDM.policyId, assetName: USDM.assetName, total: 1_000n },
+    ],
+    startTime: 1_800_000_000_000,
+    endTime: 1_800_000_080_000,
+    recoveryTime: 1_800_000_110_000,
+  };
+
+  it("reads what the library writes", () => {
+    expect(vestingDatumFromCbor(cbor(vestingDatumToData(datum)))).toEqual(datum);
+  });
+
+  it("rejects a datum that is not a vesting datum", () => {
+    expect(() => vestingDatumFromCbor(AIKEN_CBOR.state)).toThrow(/vesting datum/);
   });
 });
