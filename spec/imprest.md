@@ -393,10 +393,12 @@ on, every `Spend` needs a signature from the new members (L2), whom the member
 checks of I4 also read. `apply_delay` is 0 because a delay would protect
 against no one: the quorum that applies can `Close` at once.
 
-The builders refuse a proposal equal to `current`, which the Settings reject.
-When the proposed value needs more ADA than the Settings UTxO holds, they add
-it to the continuation, which may carry more lovelace than its input, never
-less.
+The builders give the `Propose` a validity window of ten minutes by default,
+counted from when they build it rather than from the last block, and the
+quorum signs and submits it within that window. They refuse a proposal equal
+to `current`, which the Settings reject. When the proposed value needs more ADA
+than the Settings UTxO holds, they add it to the continuation, which may carry
+more lovelace than its input, never less.
 
 ### 6.6 Change the policy configuration (the quorum)
 
@@ -931,9 +933,11 @@ builders check that the wallet UTxO is unspent before they submit.
 - **Leaving drops the owed fee** (§6.7, §6.9).
 - **The fee can be avoided** by deploying an instance with `fee_bps = 0`; it
   binds an account only through the instance its quorum chose.
-- **Freezing waits for the `Propose` window** (§6.5), 30 seconds with the
-  builders, on top of the time the quorum takes to sign, during which a leaked
-  hot key can still spend what is left of the budget.
+- **Freezing waits for the `Propose` window** (§6.5). The quorum signs the
+  `Propose` within it (ten minutes by default with the builders, adjustable),
+  the `Apply` is valid only once it has closed, and signing the `Apply` adds to
+  that wait. Until the `Apply` lands, a leaked hot key can still spend what is
+  left of the budget.
 - **Instance parameters are fixed.** Changing `interval` or the fee terms, or
   making a new token payable, takes a new instance (§6.7).
 - **Fixed periods** count from POSIX time 0, not by calendar month.
