@@ -1,17 +1,18 @@
 import type { AccountDeployment } from "./account.js";
 import { findValidator, hasBundledBlueprint } from "./blueprint.js";
+import { chainTime } from "./chain.js";
 import {
   createProvider,
   DEPLOYMENT_FILE,
-  type ImprestEnv,
   loadDeployment,
   loadEnv,
+  type ReadEnv,
   resolveNetwork,
 } from "./node.js";
 import { scriptStoreAddress } from "./scripts.js";
 import { formatStatus, readAccount } from "./status.js";
 
-async function printAccount(env: ImprestEnv, deployment: AccountDeployment): Promise<void> {
+async function printAccount(env: ReadEnv, deployment: AccountDeployment): Promise<void> {
   if (deployment.networkId !== env.networkId) {
     throw new Error(
       `The account is on network ${deployment.networkId}, but CARDANO_NETWORK ${env.network} ` +
@@ -20,7 +21,7 @@ async function printAccount(env: ImprestEnv, deployment: AccountDeployment): Pro
   }
   const provider = createProvider(env.provider);
   const network = await resolveNetwork(env, provider);
-  const now = Date.now();
+  const now = await chainTime(provider);
   const status = await readAccount({ provider, network }, deployment, now);
   console.log("");
   console.log(formatStatus(status, deployment, now));
@@ -41,9 +42,9 @@ async function printStatus(path: string): Promise<void> {
   console.log(`  script_store: ${findValidator("script_store.script_store.else").hash}`);
   console.log("");
 
-  const env = loadEnv();
+  const env = loadEnv({ signing: false });
   if (!env.ok) {
-    console.log("To submit transactions, set the following (see .env.example):");
+    console.log("To read the chain, set the following (see .env.example):");
     for (const key of env.missing) console.log(`  - ${key}`);
   } else {
     console.log(`Script store address: ${scriptStoreAddress(env.env.networkId)}`);

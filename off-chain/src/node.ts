@@ -25,26 +25,31 @@ export type ProviderConfig =
   | { kind: "yaci"; url: string; adminUrl?: string }
   | { kind: "blockfrost"; url: string };
 
-export type ImprestEnv = {
+export type ReadEnv = {
   network: Network;
   networkId: 0 | 1;
   provider: ProviderConfig;
-  mnemonic: string[];
 };
 
-export type EnvResult =
-  | { ok: true; env: ImprestEnv }
+export type ImprestEnv = ReadEnv & { mnemonic: string[] };
+
+export type EnvResult<E extends ReadEnv = ImprestEnv> =
+  | { ok: true; env: E }
   | { ok: false; missing: string[] };
 
-export function loadEnv(
-  envFiles = ["../.env", ".env.local", ".env"],
-): EnvResult {
+const ENV_FILES = ["../.env", ".env.local", ".env"];
+
+export function loadEnv(o: { signing: false; envFiles?: string[] }): EnvResult<ReadEnv>;
+export function loadEnv(o?: { signing?: true; envFiles?: string[] }): EnvResult;
+export function loadEnv({
+  signing = true,
+  envFiles = ENV_FILES,
+}: { signing?: boolean; envFiles?: string[] } = {}): EnvResult<ReadEnv> {
   for (const path of envFiles) {
     if (existsSync(path)) loadDotenv({ path, override: false });
   }
 
   const network = (process.env.CARDANO_NETWORK ?? "preview") as Network;
-  const mnemonicRaw = process.env.MNEMONIC ?? "";
   const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
 
   const missing: string[] = [];
@@ -64,18 +69,14 @@ export function loadEnv(
     };
   }
 
-  if (!mnemonicRaw.trim()) missing.push("MNEMONIC");
+  const mnemonicRaw = signing ? (process.env.MNEMONIC ?? "").trim() : "";
+  if (signing && !mnemonicRaw) missing.push("MNEMONIC");
   if (missing.length > 0) return { ok: false, missing };
 
-  return {
-    ok: true,
-    env: {
-      network,
-      networkId: NETWORK_IDS[network],
-      provider,
-      mnemonic: mnemonicRaw.trim().split(/\s+/),
-    },
-  };
+  const read: ReadEnv = { network, networkId: NETWORK_IDS[network], provider };
+  if (!signing) return { ok: true, env: read };
+  const env: ImprestEnv = { ...read, mnemonic: mnemonicRaw.split(/\s+/) };
+  return { ok: true, env };
 }
 
 export function createProvider(config: ProviderConfig): ChainProvider {
