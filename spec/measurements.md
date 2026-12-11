@@ -43,9 +43,16 @@ count, and the check refuses it.
 - Each fixture is a fresh account. The same account takes several `Pay`
   transactions in a run (the confirmations), so a `Pay` built later sees a state
   that earlier ones changed. That cost up to 0.9 points of the memory limit more
-  than the search found (M4: 80.0% at N, 80.9% at the confirmation). Over
-  several runs N did not change, except for M1 once, and the memory at N moved
-  by up to 1.1 points of the limit.
+  than the search found (M4: 80.0% at N, 80.9% at the confirmation).
+- The result varies between runs, which use new wallets. In three runs N moved
+  by one for M1 (72, 72, 73), M2 (58, 58, 59), M4 (72, 72, 73) and M5 (40, 39,
+  40), and stayed the same for M3, W1, W2 and W3. The memory at the same N moved
+  by up to 1.0 point of the limit (W1 at 36: 13_011_929 to 13_175_819, 78.9% to
+  79.9%), and in one run the confirmations of W1 at 36 and of W2 at 27 came to
+  80.2% and 80.0% of the memory limit.
+- The tables of the search and of the node are from one run, the one with
+  `MEASURE_SCALING=1`; the table of the pinned counts is from the run after
+  they were set.
 - The test also builds a `Pay` of the pinned count of every scenario, with the
   state the account has by then, and requires that it fits in 80%.
 - A `Pay` that takes a settlement pays 600 ADA first, which crosses the ADA
@@ -63,7 +70,7 @@ In every table the last column names the limit that binds.
 | 72 (N) | 5_520 (33.7%) | 13_078_081 (79.3%) | 7_536_963_030 (75.4%) | memory |
 | 73 | 5_585 (34.1%) | 13_233_867 (80.2%) | 7_632_933_455 (76.3%) | memory |
 
-An earlier run found N = 73 (13_046_205 memory, 79.1%): the 73rd payment sits at
+Another run found N = 73 (13_069_977 memory, 79.2%): the 73rd payment sits at
 the line, so N can vary by one.
 
 ### M2: token payments with their minimum ADA, 20 payees
@@ -240,8 +247,12 @@ and `Apply` of the policy with every list full within 80% of the limits.
 The launch, measured by the execution units its redeemers declare, with ADA and
 one extra asset budgeted (budgets and thresholds as in the columns). The last
 column is the size of the `Propose` that would follow, estimated as twice the
-launch size less 1_616 bytes (a launch of 6_398 bytes was followed by a
-`Propose` of 11_180):
+launch size less 1_616 bytes. The constant comes from one measured pair, a
+launch of 6_398 bytes followed by a `Propose` of 11_180; for the full policy the
+estimate is 12_678 and the `Propose` measured 12_764, so it is 86 bytes short.
+The sizes of the launch below are signed with the payer and two quorum members;
+for the last row the creation table further down shows 7_477 for the same
+policy, 330 bytes more, which this grid does not explain.
 
 | Payees | Employees | Funders | Budgets | Thresholds | Launch bytes | Launch memory | Launch steps | `Propose` bytes |
 |---|---|---|---|---|---|---|---|---|
@@ -260,19 +271,19 @@ The table is the output of the test with `MEASURE_SCALING=1`; it takes about a
 minute, so the default run leaves it out. Outside the grid, 80 payees alone
 (17.3 million memory units), 100 employees alone (23.9 million) and 100 payees
 with 50 employees (32.2 million) do not fit in a transaction, from exploratory
-runs that the test does not repeat. A policy of 20 budgeted assets with
-thresholds for all of them cannot be created for another reason: `params_valid`
-caps `settle_min_lovelace` at 3 ADA, and a settlement that carries every token
-that has a threshold needs 3_150_610 lovelace for 19 tokens of one policy with
-32-byte names.
+runs that the test does not repeat. A policy of 20 funders, 20 budgeted assets
+and 12 thresholds cannot be created for another reason: `params_valid` caps
+`settle_min_lovelace` at 3 ADA, and the builder refuses the instance because
+the min-UTxO of a settlement that carries every token with a threshold is
+3_150_610 lovelace.
 
 The bound that binds first is the size of `Propose`, which writes the current
 and the proposed policy into the Settings datum: each payee adds about 160 bytes
 to it, each funder 60 and each budgeted asset 154 at worst. With 50 payees and
 30 employees, 10 funders, 8 budgeted assets and 8 thresholds (an asset that can
 be paid needs a budget and a threshold), the corner, every list full at once,
-takes 77.9% of the size limit in `Propose`. A policy of 10 budgeted assets
-would leave 0.2 points, and one of 20 funders would pass 80%.
+takes 77.9% of the size limit in `Propose`. By the per-entry costs above, 10
+budgeted assets would leave 0.2 points below 80%, and 20 funders would pass it.
 
 With every list full, and the 8 assets paid once:
 
