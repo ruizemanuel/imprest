@@ -38,12 +38,16 @@ import {
   policyConfigToData,
 } from "./data.js";
 import {
+  MAX_BUDGETS,
   MAX_EMPLOYEES,
+  MAX_FUNDERS,
   MAX_PAYEES,
   MAX_PAYROLL_VESTINGS,
+  MAX_SETTLE_THRESHOLDS,
   MAX_VENDOR_PAYMENTS,
   NETWORK_LIMITS,
   type PayLimits,
+  PayLimitError,
   withHeadroom,
 } from "./limits.js";
 import { waitUntil } from "./node.js";
@@ -68,9 +72,12 @@ import { ADA, keyAddress, keyHash } from "./testing/fixture.js";
 
 const ONE_ADA = 1_000_000n;
 const DAY = 86_400_000;
-const TOKEN_NAME = "54455354";
 const TOKEN_SUPPLY = 1_000_000_000_000n;
-const UNLIMITED: PayLimits = { vendorPayments: Infinity, payrollVestings: Infinity };
+const UNLIMITED: PayLimits = {
+  vendorPayments: Infinity,
+  payrollVestings: Infinity,
+  headroom: Infinity,
+};
 const SEARCH_CEILING = 512;
 
 type Usage = { size: number; mem: bigint; steps: bigint };
@@ -171,6 +178,9 @@ function declaredUnits(txHex: string): { mem: bigint; steps: bigint } {
   return { mem, steps };
 }
 
+const SHORT_NAME = "54455354";
+const longName = (k: number) => k.toString(16).padStart(2, "0") + "ab".repeat(31);
+
 type Figures = { label: string; bytes: number; fee: bigint; mem: bigint; steps: bigint };
 
 type Fixture = {
@@ -179,26 +189,34 @@ type Fixture = {
   config: PolicyConfig;
   payees: string[];
   employees: { kind: "key"; hash: string }[];
-  token: AssetClass;
+  tokens: AssetClass[];
   payer: { wallet: MeshWallet; address: string };
   creation: Figures[];
 };
 
 const SPECS = {
-  base: { payees: 20, employees: 0 },
-  payroll: { payees: 20, employees: 20 },
-  wide: { payees: MAX_PAYEES, employees: MAX_EMPLOYEES },
+  base: { payees: 20, employees: 0, funders: 0, tokens: 1, long: false },
+  payroll: { payees: 20, employees: 20, funders: 0, tokens: 1, long: false },
+  wide: { payees: MAX_PAYEES, employees: MAX_EMPLOYEES, funders: MAX_FUNDERS, tokens: 1, long: false },
+  corner: {
+    payees: MAX_PAYEES,
+    employees: MAX_EMPLOYEES,
+    funders: MAX_FUNDERS,
+    tokens: MAX_BUDGETS - 1,
+    long: true,
+  },
 } as const;
 
 type FixtureName = keyof typeof SPECS;
 
 const WIDE = `${MAX_PAYEES} payees and ${MAX_EMPLOYEES} employees`;
+const CORNER = `${WIDE}, ${MAX_FUNDERS} funders, ${MAX_BUDGETS} budgets and ${MAX_SETTLE_THRESHOLDS} thresholds`;
 
 type Scenario = {
   id: string;
   title: string;
   fixture: FixtureName;
-  limit: "vendor" | "payroll";
+  pinned: number | undefined;
   payments: (fx: Fixture, n: number, now: number) => Payment[];
 };
 
@@ -231,25 +249,33 @@ type Scenario = {
     return { label, bytes: signedTx.length / 2, fee: BigInt(tx.body().fee()), ...units };
   }
 
-  async function mintTo(address: string, lovelace: bigint): Promise<AssetClass> {
+  async function mintTo(address: string, lovelace: bigint, names: string[]): Promise<AssetClass[]> {
     const minter = await freshWallet(provider, [String(lovelace / ONE_ADA + 100n)]);
     const script: NativeScript = { type: "sig", keyHash: minter.keyHash };
     const policyId = resolveNativeScriptHash(script);
+    const supply = Object.fromEntries(names.map((name) => [name, TOKEN_SUPPLY]));
     const built = await new TxBuilder({ network, provider }).build(
       [
-        mint.native({ script, assets: { [TOKEN_NAME]: TOKEN_SUPPLY } }),
-        output({ address, value: { lovelace, [policyId + TOKEN_NAME]: TOKEN_SUPPLY } }),
+        mint.native({ script, assets: supply }),
+        output({
+          address,
+          value: {
+            lovelace,
+            ...Object.fromEntries(names.map((name) => [policyId + name, TOKEN_SUPPLY])),
+          },
+        }),
       ],
       { payer: minter.wallet },
     );
     await waitTx(provider, await signAndSubmit(built));
-    return { policyId, assetName: TOKEN_NAME };
+    return names.map((assetName) => ({ policyId, assetName }));
   }
 
   function policyOf(
     payees: number,
     employees: number,
-    token?: AssetClass,
+    funders: number,
+    tokens: AssetClass[],
   ): { config: PolicyConfig; payees: string[]; employees: Fixture["employees"] } {
     const payeeAddresses = Array.from({ length: payees }, (_, k) => keyAddress(k));
     const employeeCredentials = Array.from({ length: employees }, (_, k) => ({
@@ -262,7 +288,7 @@ type Scenario = {
       config: {
         budgets: [
           { asset: ADA, amount: 100_000n * ONE_ADA },
-          ...(token === undefined ? [] : [{ asset: token, amount: 10n ** 15n }]),
+          ...tokens.map((asset) => ({ asset, amount: 10n ** 15n })),
         ],
         payees: payeeAddresses,
         payroll: {
@@ -273,7 +299,7 @@ type Scenario = {
           recoveryGrace: 30 * DAY,
         },
         maxTxFee: 5n * ONE_ADA,
-        funders: [],
+        funders: Array.from({ length: funders }, (_, k) => keyHash("funder", k)),
       },
     };
   }
@@ -282,6 +308,7 @@ type Scenario = {
     config: PolicyConfig,
     funds: AssetAmount[],
     thresholds: AssetAmount[],
+    settleMinLovelace = 2n * ONE_ADA,
   ): CreateAccountInput {
     return {
       quorum,
@@ -291,7 +318,7 @@ type Scenario = {
       feeBps: 20,
       feeAddress: keyAddress(9_999),
       settleThresholds: thresholds,
-      settleMinLovelace: 2n * ONE_ADA,
+      settleMinLovelace,
       initialFunds: funds,
     };
   }
@@ -299,19 +326,28 @@ type Scenario = {
   async function createFixture(name: FixtureName): Promise<Fixture> {
     const spec = SPECS[name];
     const payer = await freshWallet(provider, ["10", "10", "10", "10", "10"]);
-    const token = await mintTo(payer.address, 4_000n * ONE_ADA);
+    const names = Array.from({ length: spec.tokens }, (_, k) =>
+      spec.long ? longName(k) : SHORT_NAME,
+    );
+    const tokens = await mintTo(payer.address, 4_000n * ONE_ADA, names);
     const ctx: TxContext = { provider, network, payer: payer.wallet };
-    const { config, payees, employees } = policyOf(spec.payees, spec.employees, token);
+    const { config, payees, employees } = policyOf(
+      spec.payees,
+      spec.employees,
+      spec.funders,
+      tokens,
+    );
     const input = accountOf(
       config,
       [
         { asset: ADA, amount: 3_000n * ONE_ADA },
-        { asset: token, amount: TOKEN_SUPPLY },
+        ...tokens.map((asset) => ({ asset, amount: TOKEN_SUPPLY })),
       ],
       [
         { asset: ADA, amount: ONE_ADA },
-        { asset: token, amount: 1_000_000_000n },
+        ...tokens.map((asset) => ({ asset, amount: 1_000_000_000n })),
       ],
+      spec.tokens > 1 ? 3n * ONE_ADA : 2n * ONE_ADA,
     );
 
     const d = await planAccount(ctx, input);
@@ -325,7 +361,7 @@ type Scenario = {
       await submit(signed);
     }
     report(`creation ${name}`, creation);
-    return { ctx, d, config, payees, employees, token, payer, creation };
+    return { ctx, d, config, payees, employees, tokens, payer, creation };
   }
 
   beforeAll(async () => {
@@ -345,22 +381,28 @@ type Scenario = {
 
   const ada = (lovelace: bigint): AssetAmount[] => [{ asset: ADA, amount: lovelace }];
 
-  function vendorPayments(fx: Fixture, n: number, extra: { token?: boolean; settle?: boolean }) {
+  function vendorPayment(fx: Fixture, carried: AssetClass[], lovelace?: bigint): Payment {
     const address = fx.payees[fx.payees.length - 1]!;
-    const unit = fx.token.policyId + fx.token.assetName;
     const tokenAmount = 1_000n;
-    const minAda = minCoin(
-      output({ address, value: { lovelace: 2n * ONE_ADA, [unit]: tokenAmount } }),
-      params,
+    const held = Object.fromEntries(
+      carried.map(({ policyId, assetName }) => [policyId + assetName, tokenAmount]),
     );
-    return Array.from({ length: n }, (_, k): Payment => {
-      const lovelace =
-        k === 0 && extra.settle ? 600n * ONE_ADA : extra.token ? minAda : 2n * ONE_ADA;
-      const assets = extra.token
-        ? [...ada(lovelace), { asset: fx.token, amount: tokenAmount }]
-        : ada(lovelace);
-      return { kind: "vendor", address, assets };
-    });
+    const minAda = minCoin(output({ address, value: { lovelace: 2n * ONE_ADA, ...held } }), params);
+    return {
+      kind: "vendor",
+      address,
+      assets: [
+        ...ada(lovelace ?? (carried.length > 0 ? minAda : 2n * ONE_ADA)),
+        ...carried.map((asset) => ({ asset, amount: tokenAmount })),
+      ],
+    };
+  }
+
+  function vendorPayments(fx: Fixture, n: number, tokens: number, settle: boolean): Payment[] {
+    const carried = fx.tokens.slice(0, tokens);
+    return Array.from({ length: n }, (_, k) =>
+      vendorPayment(fx, carried, k === 0 && settle ? 600n * ONE_ADA : undefined),
+    );
   }
 
   function vestings(fx: Fixture, n: number, now: number, settle: boolean): Payment[] {
@@ -369,7 +411,7 @@ type Scenario = {
     const endTime = startTime + 10 * DAY;
     return Array.from({ length: n }, (_, k): Payment => {
       const lovelace = k === 0 && settle ? 600n * ONE_ADA : 3n * ONE_ADA;
-      const assets: AssetAmount[] = [...ada(lovelace), { asset: fx.token, amount: 1_000n }];
+      const assets: AssetAmount[] = [...ada(lovelace), { asset: fx.tokens[0]!, amount: 1_000n }];
       return {
         kind: "payroll",
         assets,
@@ -392,50 +434,57 @@ type Scenario = {
       id: "M1",
       title: "ADA payments, 20 payees",
       fixture: "base",
-      limit: "vendor",
-      payments: (fx, n) => vendorPayments(fx, n, {}),
+      pinned: MAX_VENDOR_PAYMENTS,
+      payments: (fx, n) => vendorPayments(fx, n, 0, false),
     },
     {
       id: "M2",
       title: "token payments with their minimum ADA, 20 payees",
       fixture: "base",
-      limit: "vendor",
-      payments: (fx, n) => vendorPayments(fx, n, { token: true }),
+      pinned: MAX_VENDOR_PAYMENTS,
+      payments: (fx, n) => vendorPayments(fx, n, 1, false),
     },
     {
       id: "M3",
       title: "payroll vestings of ADA and a token, 20 payees and 20 employees",
       fixture: "payroll",
-      limit: "payroll",
+      pinned: MAX_PAYROLL_VESTINGS,
       payments: (fx, n, now) => vestings(fx, n, now, false),
     },
     {
       id: "M4",
       title: "ADA payments with a settlement, 20 payees",
       fixture: "base",
-      limit: "vendor",
-      payments: (fx, n) => vendorPayments(fx, n, { settle: true }),
+      pinned: MAX_VENDOR_PAYMENTS,
+      payments: (fx, n) => vendorPayments(fx, n, 0, true),
     },
     {
       id: "M5",
       title: `ADA payments, ${WIDE}`,
       fixture: "wide",
-      limit: "vendor",
-      payments: (fx, n) => vendorPayments(fx, n, {}),
+      pinned: MAX_VENDOR_PAYMENTS,
+      payments: (fx, n) => vendorPayments(fx, n, 0, false),
     },
     {
       id: "W1",
       title: `token payments with a settlement, ${WIDE}`,
       fixture: "wide",
-      limit: "vendor",
-      payments: (fx, n) => vendorPayments(fx, n, { token: true, settle: true }),
+      pinned: MAX_VENDOR_PAYMENTS,
+      payments: (fx, n) => vendorPayments(fx, n, 1, true),
     },
     {
       id: "W2",
       title: `payroll vestings with a settlement, ${WIDE}`,
       fixture: "wide",
-      limit: "payroll",
+      pinned: MAX_PAYROLL_VESTINGS,
       payments: (fx, n, now) => vestings(fx, n, now, true),
+    },
+    {
+      id: "W3",
+      title: `payments of three tokens with a settlement, ${CORNER}, every token paid before`,
+      fixture: "corner",
+      pinned: undefined,
+      payments: (fx, n) => vendorPayments(fx, n, 3, true),
     },
   ];
 
@@ -455,6 +504,15 @@ type Scenario = {
     }
   }
 
+  it("pays every token of the full policy once, so its state holds every asset", async () => {
+    const fx = fixtures.corner;
+    const now = await devnetPayTime(provider, DAY);
+    const payments = fx.tokens.map((token) => vendorPayment(fx, [token]));
+    const tx = await buildPay(fx.ctx, fx.d, payments, { collateral, now });
+    await submit(await signInTurn(tx.unsignedTx, [hot.wallet]));
+    report("every token paid", described({ size: tx.size, ...tx.exUnits }));
+  }, 300_000);
+
   for (const scenario of SCENARIOS) {
     it(`${scenario.id}: the most payments within the headroom, ${scenario.title}`, async () => {
       const now = await devnetPayTime(provider, DAY);
@@ -466,12 +524,10 @@ type Scenario = {
         atN: described(result.atN),
         next: "error" in result.next ? result.next : described(result.next),
       });
-      const pinned = scenario.limit === "vendor" ? MAX_VENDOR_PAYMENTS : MAX_PAYROLL_VESTINGS;
-      expect(pinned).toBeLessThanOrEqual(result.n);
     }, 900_000);
   }
 
-  it("the node accepts the largest Pay of each scenario with the units Mesh declared", async () => {
+  it("the node accepts the largest Pay of each scenario, and the pinned count fits the account's state", async () => {
     for (const scenario of SCENARIOS) {
       const result = found.get(scenario.id);
       if (result === undefined) throw new Error(`${scenario.id} was not measured`);
@@ -496,8 +552,48 @@ type Scenario = {
       expect(outputs.length).toBeGreaterThanOrEqual(result.n + 1);
       expect(node.mem).toBeLessThanOrEqual(tx.exUnits.mem);
       expect(node.steps).toBeLessThanOrEqual(tx.exUnits.steps);
+
+      if (scenario.pinned !== undefined) {
+        const pinnedNow = await devnetPayTime(provider, DAY);
+        const pinned = await buildPay(
+          fx.ctx,
+          fx.d,
+          scenario.payments(fx, scenario.pinned, pinnedNow),
+          { collateral, now: pinnedNow },
+        );
+        const used = { size: pinned.size, ...pinned.exUnits };
+        report(`${scenario.id} at the pinned count`, { n: scenario.pinned, ...described(used) });
+        expect(fits(used)).toBe(true);
+      }
     }
-  }, 900_000);
+  }, 1_200_000);
+
+  it("the transaction check refuses the pinned count of payments with three tokens each", async () => {
+    const scenario = SCENARIOS.find(({ id }) => id === "W3")!;
+    const result = found.get("W3");
+    if (result === undefined) throw new Error("W3 was not measured");
+    expect(result.n).toBeLessThan(MAX_VENDOR_PAYMENTS);
+
+    const fx = fixtures.corner;
+    const now = await devnetPayTime(provider, DAY);
+    const refused = await buildPay(
+      fx.ctx,
+      fx.d,
+      scenario.payments(fx, MAX_VENDOR_PAYMENTS, now),
+      { collateral, now },
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(refused).toBeInstanceOf(PayLimitError);
+    report("W3 at the pinned count", {
+      n: MAX_VENDOR_PAYMENTS,
+      bound: (refused as PayLimitError).bound,
+      share: (refused as PayLimitError).share,
+      message: (refused as PayLimitError).message,
+    });
+    expect((refused as PayLimitError).share ?? 0).toBeGreaterThan(0.8);
+  }, 300_000);
 
   it("keeps a mix whose shares of both limits add up to one within the headroom", async () => {
     const fx = fixtures.wide;
@@ -505,7 +601,7 @@ type Scenario = {
     const vendorCount = Math.floor((MAX_VENDOR_PAYMENTS * 2) / 3);
     const vestingCount = Math.floor(MAX_PAYROLL_VESTINGS / 3);
     const payments = [
-      ...vendorPayments(fx, vendorCount, { token: true, settle: true }),
+      ...vendorPayments(fx, vendorCount, 1, true),
       ...vestings(fx, vestingCount, now, false),
     ];
     const tx = await buildPay(fx.ctx, fx.d, payments, { collateral, now });
@@ -514,15 +610,24 @@ type Scenario = {
     expect(fits(used)).toBe(true);
   }, 300_000);
 
-  it("creates, proposes and applies the largest policy within the headroom", async () => {
-    const fx = fixtures.wide;
-    const launch = fx.creation.find(({ label }) => label === "launch")!;
-    const launched = { size: launch.bytes, mem: launch.mem, steps: launch.steps };
-    report("launch of the largest policy", described(launched));
-    expect(fits(launched)).toBe(true);
+  it("holds the ledger's limits of the devnet", () => {
+    expect(Number(params.maxTxSize)).toBe(NETWORK_LIMITS.maxTxSize);
+    expect(BigInt(params.maxTxExMem)).toBe(NETWORK_LIMITS.maxTxMem);
+    expect(BigInt(params.maxTxExSteps)).toBe(NETWORK_LIMITS.maxTxSteps);
+  });
+
+  it("creates, proposes and applies the policy with every list full", async () => {
+    const fx = fixtures.corner;
+    for (const label of ["launch", "mint"]) {
+      const figures = fx.creation.find((tx) => tx.label === label)!;
+      const used = { size: figures.bytes, mem: figures.mem, steps: figures.steps };
+      report(`corner ${label}`, described(used));
+      expect(fits(used)).toBe(true);
+    }
 
     const policyId = fx.d.policySettings.scriptHash;
     const settingsAddress = core.scriptHashToBech32(policyId, undefined, 0);
+    const settingsUnit = policyId + SETTINGS_TOKEN_NAME;
     const [reference] = await provider.fetchUTxOs(
       fx.d.refs.policySettings!.txHash,
       fx.d.refs.policySettings!.outputIndex,
@@ -533,46 +638,46 @@ type Scenario = {
     const current = policyConfigToData(fx.config);
     const signers = [fx.payer.wallet, members[0]!, members[1]!];
 
-    const settingsUnit = policyId + SETTINGS_TOKEN_NAME;
-
-    async function propose(next: PolicyConfig) {
-      const [settings] = await provider.fetchAddressUTxOs(settingsAddress, settingsUnit);
-      const timing = { validFrom: await chainTime(provider), applyDelay: 0, ttlMs: 15_000 };
-      const built = await new TxBuilder({ network, provider }).build(
-        [
-          proposeParts({
-            script,
-            settingsUtxo: settings!,
-            datum: { current, next: null, nextApply: null },
-            newValue: policyConfigToData(next),
-            proposeAuth: auth,
-            authorizer: QUORUM_AUTHORIZER,
-            ...timing,
-          }),
-          quorumWitnessParts(quorum, 0, rewards),
-        ],
-        { payer: fx.payer.wallet },
-      );
-      const signed = await signInTurn(built.tx, signers);
-      return { built, signed, nextApply: proposalTiming(timing).nextApply };
-    }
+    const [settings] = await provider.fetchAddressUTxOs(settingsAddress, settingsUnit);
+    report("corner settings output", {
+      lovelace: settings!.output.amount.find(({ unit }) => unit === "lovelace")!.quantity,
+    });
 
     const changed = { ...fx.config, maxTxFee: 4n * ONE_ADA };
-    const proposal = await propose(changed);
-    const proposed = { size: proposal.signed.length / 2, ...proposal.built.exUnits };
-    const node = await nodeUnits(proposal.signed);
-    report("propose", { ...described(proposed), node });
+    const timing = { validFrom: await chainTime(provider), applyDelay: 0, ttlMs: 15_000 };
+    const proposing = await new TxBuilder({ network, provider }).build(
+      [
+        proposeParts({
+          script,
+          settingsUtxo: settings!,
+          datum: { current, next: null, nextApply: null },
+          newValue: policyConfigToData(changed),
+          proposeAuth: auth,
+          authorizer: QUORUM_AUTHORIZER,
+          ...timing,
+        }),
+        quorumWitnessParts(quorum, 0, rewards),
+      ],
+      { payer: fx.payer.wallet },
+    );
+    const signedPropose = await signInTurn(proposing.tx, signers);
+    const proposed = { size: signedPropose.length / 2, ...proposing.exUnits };
+    report("corner propose", { ...described(proposed), node: await nodeUnits(signedPropose) });
     expect(fits(proposed)).toBe(true);
-    await submit(proposal.signed);
+    await submit(signedPropose);
 
-    await waitUntil(provider, proposal.nextApply);
+    await waitUntil(provider, proposalTiming(timing).nextApply);
     const [pending] = await provider.fetchAddressUTxOs(settingsAddress, settingsUnit);
     const applying = await new TxBuilder({ network, provider }).build(
       [
         applyParts({
           script,
           settingsUtxo: pending!,
-          datum: { current, next: policyConfigToData(changed), nextApply: proposal.nextApply },
+          datum: {
+            current,
+            next: policyConfigToData(changed),
+            nextApply: proposalTiming(timing).nextApply,
+          },
           validFrom: await chainTime(provider),
           applyAuth: auth,
           authorizer: QUORUM_AUTHORIZER,
@@ -583,48 +688,83 @@ type Scenario = {
     );
     const signedApply = await signInTurn(applying.tx, signers);
     const applied = { size: signedApply.length / 2, ...applying.exUnits };
-    report("apply", { ...described(applied), node: await nodeUnits(signedApply) });
+    report("corner apply", { ...described(applied), node: await nodeUnits(signedApply) });
     expect(fits(applied)).toBe(true);
     await submit(signedApply);
   }, 600_000);
 
-  it("scales the launch of a policy with its payees and employees", async () => {
-    const probe = await freshWallet(provider, ["10", "10", "10", "10", "10", "6000"]);
-    const ctx: TxContext = { provider, network, payer: probe.wallet };
-    const grid: [number, number][] = [
-      [MAX_PAYEES - 10, MAX_EMPLOYEES],
-      [MAX_PAYEES, MAX_EMPLOYEES],
-      [MAX_PAYEES + 10, MAX_EMPLOYEES],
-      [MAX_PAYEES + 20, MAX_EMPLOYEES],
-      [MAX_PAYEES, MAX_EMPLOYEES + 10],
-      [MAX_PAYEES, MAX_EMPLOYEES + 20],
-    ];
-    for (const [payees, employees] of grid) {
-      const { config } = policyOf(Math.max(payees, 1), employees);
-      const input = accountOf(
-        { ...config, payees: config.payees.slice(0, payees) },
-        ada(100n * ONE_ADA),
-        [{ asset: ADA, amount: ONE_ADA }],
-      );
-      try {
-        const d = await planAccount(ctx, input, {
-          limits: { payees: Infinity, employees: Infinity },
-        });
-        const txs = await createAccountTxs(ctx, d, input);
-        const launch = txs[txs.length - 2]!;
-        const used = {
-          size: (await signInTurn(launch, [probe.wallet, members[0]!, members[1]!])).length / 2,
-          ...declaredUnits(launch),
-        };
-        report("launch scaling", { payees, employees, ...described(used) });
-        if (payees === MAX_PAYEES && employees === MAX_EMPLOYEES) expect(fits(used)).toBe(true);
-      } catch (error) {
-        report("launch scaling", {
-          payees,
-          employees,
-          error: error instanceof Error ? error.message : String(error),
-        });
+  // The grid behind the bounds of a policy takes about a minute, so it only runs on request.
+  it.skipIf(process.env.MEASURE_SCALING === undefined)(
+    "scales the creation of an account with the lists of its policy",
+    async () => {
+      const probe = await freshWallet(provider, ["10", "10", "10", "10", "10", "6000"]);
+      const ctx: TxContext = { provider, network, payer: probe.wallet };
+      const grid: [number, number, number, number, number][] = [
+        [MAX_PAYEES - 10, MAX_EMPLOYEES, 0, 2, 1],
+        [MAX_PAYEES, MAX_EMPLOYEES, 0, 2, 1],
+        [MAX_PAYEES + 10, MAX_EMPLOYEES, 0, 2, 1],
+        [MAX_PAYEES + 20, MAX_EMPLOYEES, 0, 2, 1],
+        [MAX_PAYEES, MAX_EMPLOYEES + 10, 0, 2, 1],
+        [MAX_PAYEES, MAX_EMPLOYEES + 20, 0, 2, 1],
+        [MAX_PAYEES, MAX_EMPLOYEES, 20, 2, 1],
+        [MAX_PAYEES, MAX_EMPLOYEES, 40, 2, 1],
+        [MAX_PAYEES, MAX_EMPLOYEES, 0, 20, 1],
+        [MAX_PAYEES, MAX_EMPLOYEES, 0, 2, 5],
+        [MAX_PAYEES, MAX_EMPLOYEES, MAX_FUNDERS, MAX_BUDGETS, MAX_SETTLE_THRESHOLDS],
+        [MAX_PAYEES, MAX_EMPLOYEES, 20, 20, 12],
+      ];
+      const asset = (k: number): AssetClass => ({
+        policyId: keyHash("funder", 900),
+        assetName: longName(k),
+      });
+      for (const [payees, employees, funders, budgets, thresholds] of grid) {
+        const { config } = policyOf(payees, employees, funders, []);
+        const input = accountOf(
+          {
+            ...config,
+            budgets: Array.from({ length: budgets }, (_, k) => ({
+              asset: k === 0 ? ADA : asset(k),
+              amount: 100_000n * ONE_ADA,
+            })),
+          },
+          ada(100n * ONE_ADA),
+          Array.from({ length: thresholds }, (_, k) => ({
+            asset: k === 0 ? ADA : asset(k),
+            amount: k === 0 ? ONE_ADA : 1_000_000_000n,
+          })),
+          3n * ONE_ADA,
+        );
+        const at = { payees, employees, funders, budgets, thresholds };
+        try {
+          const d = await planAccount(ctx, input, {
+            limits: {
+              payees: Infinity,
+              employees: Infinity,
+              funders: Infinity,
+              budgets: Infinity,
+              settleThresholds: Infinity,
+            },
+          });
+          const txs = await createAccountTxs(ctx, d, input);
+          const sized = async (tx: string) =>
+            (await signInTurn(tx, [probe.wallet, members[0]!, members[1]!])).length / 2;
+          const launch = txs[txs.length - 2]!;
+          const mintTx = txs[txs.length - 1]!;
+          report("creation scaling", {
+            ...at,
+            publicationA: await sized(txs[0]!),
+            publicationB: await sized(txs[1]!),
+            launch: described({ size: await sized(launch), ...declaredUnits(launch) }),
+            mint: described({ size: await sized(mintTx), ...declaredUnits(mintTx) }),
+          });
+        } catch (error) {
+          report("creation scaling", {
+            ...at,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
-    }
-  }, 600_000);
+    },
+    1_200_000,
+  );
 });
