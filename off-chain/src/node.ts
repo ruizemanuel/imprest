@@ -9,7 +9,9 @@ import {
   YaciProvider,
 } from "@meshsdk/core";
 
+import type { AccountDeployment } from "./account.js";
 import { chainTime } from "./chain.js";
+import { accountFromJson, accountToJson } from "./deployment.js";
 
 const NETWORK_IDS = { preview: 0, preprod: 0, mainnet: 1 } as const;
 export type Network = keyof typeof NETWORK_IDS;
@@ -119,13 +121,17 @@ export async function resolveNetwork(
 
 export const DEPLOYMENT_FILE = "account.json";
 
-export function loadDeployment<T>(path = DEPLOYMENT_FILE): T | null {
+export function loadDeployment(path = DEPLOYMENT_FILE): AccountDeployment | null {
   if (!existsSync(path)) return null;
-  return JSON.parse(readFileSync(path, "utf-8")) as T;
+  try {
+    return accountFromJson(readFileSync(path, "utf-8"));
+  } catch (error) {
+    throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
-export function saveDeployment<T>(deployment: T, path = DEPLOYMENT_FILE): void {
-  writeFileSync(path, `${JSON.stringify(deployment, null, 2)}\n`);
+export function saveDeployment(deployment: AccountDeployment, path = DEPLOYMENT_FILE): void {
+  writeFileSync(path, `${accountToJson(deployment)}\n`);
 }
 
 export async function createWalletFromEnv(env: ImprestEnv): Promise<{
