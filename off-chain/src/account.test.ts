@@ -23,6 +23,7 @@ import {
   MeshWallet,
   minCoin,
   output,
+  type PlutusScript,
   resolveTxHash,
   serializeData,
   serializeRewardAddress,
@@ -44,6 +45,8 @@ import {
   buildClaim,
   buildDeposit,
   buildPay,
+  buildSweep,
+  buildSwapPolicy,
   configWarnings,
   createAccountTxs,
   type CreateAccountInput,
@@ -55,6 +58,7 @@ import {
   proposeAccountConfig,
   proposePolicy,
   replacingOne,
+  RewardsPendingError,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
 import {
@@ -69,9 +73,11 @@ import {
   type PolicyConfig,
   policyConfigFromJson,
   policyConfigToData,
+  policyStateFromJson,
   policyStateToData,
   settingsDatumFromCbor,
   walletConfigFromJson,
+  walletDatumFromCbor,
 } from "./data.js";
 import {
   type ConfigLimits,
@@ -86,11 +92,17 @@ import {
 } from "./limits.js";
 import type { ChainProvider } from "./node.js";
 import { allQuorumScript, type Quorum, quorumCredential, quorumRewardAddress } from "./quorum.js";
-import { scriptHash, scriptRewardAddress, scriptStoreAddress } from "./scripts.js";
+import {
+  budgetPolicyScript,
+  scriptHash,
+  scriptRewardAddress,
+  scriptStoreAddress,
+} from "./scripts.js";
 import { DEVNET_PAY_BACKDATE_MS, devnetPayTime } from "./testing/devnet.js";
 import {
   ADA,
   ADDRESSES,
+  certificatesOf,
   fixtureConfig,
   fixtureParams,
   keyAddress,
@@ -991,4 +1003,172 @@ describe("Settings changes built offline", () => {
       expect(() => proposeTtlMs(other, ttlMs)).toThrow(/ttlMs must be a positive whole number/);
     }
   });
+});
+
+describe("instance changes and sweeps built offline", () => {
+  const WEEK = 7 * DAY;
+  const STRAY = 3n * ONE_ADA;
+  const WALLET_VALUE = 50n * ONE_ADA;
+  const outRef = (byte: string) => ({ txHash: byte.repeat(32), outputIndex: 0 });
+  const PUBLISHED = outRef("d3");
+  const collateral: UTxO = {
+    input: { txHash: "c0".repeat(32), outputIndex: 0 },
+    output: { address: ADDRESSES.vendor, amount: [{ unit: "lovelace", quantity: "10000000" }] },
+  };
+
+  async function liveAccount(o: { published?: { interval: number } } = {}) {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    const scripts = accountScripts(d);
+    const oldHash = scriptHash(scripts.budgetPolicy);
+    const publish = (script: PlutusScript, at: typeof PUBLISHED) => {
+      ledger.utxos.push(
+        toMeshUtxo({
+          ...at,
+          address: d.refAddress,
+          value: { lovelace: 30n * ONE_ADA },
+          script: { type: "plutus", version: "V3", code: script.code, hash: scriptHash(script) },
+        }),
+      );
+      return at;
+    };
+    d.refs.wallet = publish(scripts.wallet, outRef("d1"));
+    d.refs.budgetPolicy = publish(scripts.budgetPolicy, outRef("d2"));
+    if (o.published !== undefined) {
+      publish(budgetPolicyScript({ ...d.budgetParams, ...o.published }), PUBLISHED);
+    }
+
+    const settingsNft = d.accountSettings.scriptHash + SETTINGS_TOKEN_NAME;
+    const frozen = walletConfigToData(freezeConfig());
+    const settingsDatum = { current: frozen, next: null, nextApply: null };
+    ledger.utxos.push({
+      input: { txHash: "d4".repeat(32), outputIndex: 0 },
+      output: {
+        address: core.scriptHashToBech32(d.accountSettings.scriptHash, undefined, 0),
+        amount: [
+          { unit: "lovelace", quantity: String(3n * ONE_ADA) },
+          { unit: settingsNft, quantity: "1" },
+        ],
+        plutusData: serializeData(settingsDatumToData(settingsDatum)),
+      },
+    });
+    ledger.utxos.push({
+      input: { txHash: "d5".repeat(32), outputIndex: 0 },
+      output: {
+        address: d.wallet.address,
+        amount: [
+          { unit: "lovelace", quantity: String(WALLET_VALUE) },
+          { unit: d.wallet.scriptHash + d.wallet.tokenName, quantity: "1" },
+        ],
+        plutusData: serializeData(
+          walletDatumToData({
+            spenders: [{ scriptHash: oldHash, data: policyStateToData(EMPTY_STATE) }],
+            depositors: [{ scriptHash: scriptHash(scripts.fundedDeposit), data: 0 }],
+          }),
+        ),
+      },
+    });
+    return { ledger, ctx, d, scripts, oldHash };
+  }
+
+  function continuationOf(txHex: string, address: string) {
+    const out = core
+      .deserializeTx(txHex)
+      .body()
+      .outputs()
+      .find((o) => o.address().toBech32() === address)!;
+    const datum = walletDatumFromCbor(out.datum()!.asInlineData()!.toCbor());
+    return {
+      lovelace: out.amount().coin(),
+      tokens: Object.fromEntries(out.amount().multiasset() ?? []),
+      spenders: datum.spenders.map((s) => [s.scriptHash, policyStateFromJson(s.data)]),
+      depositors: datum.depositors,
+    };
+  }
+
+  it("buildPay refuses while rewards are pending and buildSweep clears them", async () => {
+    const { ledger, ctx, d, scripts } = await liveAccount();
+    const rewardAddress = scriptRewardAddress(scripts.budgetPolicy, 0);
+    await expect(buildSweep(ctx, d, ADDRESSES.vendor)).rejects.toThrow(/no rewards to sweep/);
+    ledger.rewards.set(rewardAddress, STRAY);
+    const payment: Payment = {
+      kind: "vendor",
+      address: ADDRESSES.vendor,
+      assets: ada(2n * ONE_ADA),
+    };
+    await expect(buildPay(ctx, d, [payment], { collateral })).rejects.toBeInstanceOf(
+      RewardsPendingError,
+    );
+
+    // A withdrawal has to take its reward account's whole balance, which leaves the
+    // account empty, so a transaction that withdraws all of it clears the rewards.
+    const swept = await buildSweep(ctx, d, ADDRESSES.contractor);
+    expect(withdrawalsFrom(swept.tx, rewardAddress)).toEqual([STRAY]);
+    const tx = core.deserializeTx(swept.tx);
+    const toSweeper = tx
+      .body()
+      .outputs()
+      .filter((out) => out.address().toBech32() === ADDRESSES.contractor)
+      .map((out) => out.amount().coin());
+    expect(toSweeper).toEqual([STRAY]);
+    const redeemers = tx.witnessSet().redeemers()?.values() ?? [];
+    expect(redeemers.map((r) => [r.tag(), r.data().toCbor()])).toEqual([[3, "d87a80"]]);
+    expect(tx.witnessSet().plutusV3Scripts()?.values().length ?? 0).toBe(0);
+    expect(tx.body().referenceInputs()?.values().length).toBe(1);
+    const spentFrom = swept.inputs.map((input) => input.address);
+    expect(spentFrom).not.toContain(d.wallet.address);
+    expect(spentFrom.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  it("buildSwapPolicy refuses a swap that changes nothing, fee terms that cannot settle, or one while the old instance holds rewards", async () => {
+    const { ledger, ctx, d, scripts } = await liveAccount({ published: { interval: WEEK } });
+    await expect(buildSwapPolicy(ctx, d, { interval: DAY })).rejects.toThrow(/nothing to swap/);
+    await expect(buildSwapPolicy(ctx, d, { settleMinLovelace: 1n })).rejects.toThrow(
+      /settleMinLovelace \(1\) is below/,
+    );
+    await expect(buildSwapPolicy(ctx, d, { interval: WEEK })).resolves.toBeDefined();
+    ledger.rewards.set(scriptRewardAddress(scripts.budgetPolicy, 0), STRAY);
+    await expect(buildSwapPolicy(ctx, d, { interval: WEEK })).rejects.toBeInstanceOf(
+      RewardsPendingError,
+    );
+  }, 120_000);
+
+  it("buildSwapPolicy reuses a published instance, runs every script by reference, and unregisters a pre-registered credential before it registers it", async () => {
+    const live = await liveAccount({ published: { interval: WEEK } });
+    const { ledger, ctx, d, scripts, oldHash } = live;
+    const original = structuredClone(d);
+    const replacement = budgetPolicyScript({ ...d.budgetParams, interval: WEEK });
+    const newHash = scriptHash(replacement);
+
+    const plain = await buildSwapPolicy(ctx, d, { interval: WEEK });
+    ledger.registered.add(scriptRewardAddress(replacement, 0));
+    const squatted = await buildSwapPolicy(ctx, d, { interval: WEEK });
+    expect(certificatesOf(plain.unsignedTx)).toEqual([
+      ["UnRegistrationCertificate", oldHash],
+      ["RegistrationCertificate", newHash],
+    ]);
+    expect(certificatesOf(squatted.unsignedTx)).toEqual([
+      ["UnRegistrationCertificate", oldHash],
+      ["UnRegistrationCertificate", newHash],
+      ["RegistrationCertificate", newHash],
+    ]);
+
+    for (const { unsignedTx, next } of [plain, squatted]) {
+      const tx = core.deserializeTx(unsignedTx);
+      expect(tx.witnessSet().plutusV3Scripts()?.values().length ?? 0).toBe(0);
+      expect(tx.body().referenceInputs()?.values().length).toBe(3);
+      expect(continuationOf(unsignedTx, d.wallet.address)).toEqual({
+        lovelace: WALLET_VALUE,
+        tokens: { [d.wallet.scriptHash + d.wallet.tokenName]: 1n },
+        spenders: [[newHash, EMPTY_STATE]],
+        depositors: [{ scriptHash: scriptHash(scripts.fundedDeposit), data: { int: 0n } }],
+      });
+      expect(next).toEqual({
+        ...original,
+        budgetParams: { ...original.budgetParams, interval: WEEK },
+        refs: { ...original.refs, budgetPolicy: PUBLISHED },
+      });
+    }
+    expect(d).toEqual(original);
+  }, 120_000);
 });

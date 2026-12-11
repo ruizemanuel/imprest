@@ -19,6 +19,17 @@ export function keyAddress(k: number, networkId: 0 | 1 = 0): string {
 
 export const USDM: AssetClass = { policyId: "c0".repeat(28), assetName: "5553444d" };
 
+export function certificatesOf(txHex: string): [string, string][] {
+  const certs = core.deserializeTx(txHex).body().certs()?.values() ?? [];
+  return certs.map((cert) => {
+    const { __typename, stakeCredential } = cert.toCore() as {
+      __typename: string;
+      stakeCredential: { hash: string };
+    };
+    return [__typename, stakeCredential.hash];
+  });
+}
+
 export const ADDRESSES = {
   vendor: "addr_test1vzcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvgja9grw",
   contractor:

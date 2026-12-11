@@ -31,6 +31,8 @@ import {
   walletDepositRedeemer,
   walletMintRedeemer,
   walletSpendRedeemer,
+  walletUpdatePermissionsParts,
+  walletUpdatePermissionsRedeemer,
 } from "@contracts-library/meshjs";
 import {
   type BuiltTx,
@@ -40,6 +42,7 @@ import {
   deserializeAddress,
   guard,
   mConStr0,
+  mConStr1,
   minCoin,
   mint,
   networkConfig,
@@ -177,9 +180,11 @@ const PUBLISH_OVERHEAD_BYTES = 2_000;
 const SLOT_MS = 1_000;
 const MAX_QUANTITY = 2n ** 64n - 1n;
 const BUDGET_PAY: Data = mConStr0([]);
+const SWEEP: Data = mConStr1([]);
 const PUBLISH: Data = mConStr0([]);
 const FUND: Data = mConStr0([]);
 const WALLET_OUTPUT = "wallet";
+const INCLUSION_POLL_MS = 2_000;
 
 const networkIdOf = (ctx: Pick<TxContext, "network">): 0 | 1 =>
   networkConfig(ctx.network).networkId === 1 ? 1 : 0;
@@ -320,6 +325,23 @@ function settlementOutput(feeAddress: string, amounts: readonly AssetAmount[]): 
   });
 }
 
+function assertSettleable(
+  p: Pick<BudgetParams, "feeAddress" | "settleThresholds" | "settleMinLovelace">,
+  params: Protocol,
+): void {
+  const thresholdTokens = p.settleThresholds
+    .filter(({ asset }) => asset.policyId !== "")
+    .map(({ asset }) => ({ asset, amount: MAX_QUANTITY }));
+  const least = minCoin(settlementOutput(p.feeAddress, thresholdTokens), params);
+  if (p.settleMinLovelace < least) {
+    throw new Error(
+      `settleMinLovelace (${p.settleMinLovelace}) is below ${least}, the min-UTxO of a ` +
+        "settlement carrying every token that has a threshold: a settlement of tokens alone " +
+        "could not be made",
+    );
+  }
+}
+
 const byLovelace = (a: Utxo, b: Utxo) => {
   const diff = a.value.lovelace - b.value.lovelace;
   if (diff !== 0n) return diff < 0n ? -1 : 1;
@@ -338,17 +360,7 @@ export async function planAccount(
   const networkId = networkIdOf(ctx);
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const { params } = await builder.chain();
-  const thresholdTokens = i.settleThresholds
-    .filter(({ asset }) => asset.policyId !== "")
-    .map(({ asset }) => ({ asset, amount: MAX_QUANTITY }));
-  const least = minCoin(settlementOutput(i.feeAddress, thresholdTokens), params);
-  if (i.settleMinLovelace < least) {
-    throw new Error(
-      `settleMinLovelace (${i.settleMinLovelace}) is below ${least}, the min-UTxO of a ` +
-        "settlement carrying every token that has a threshold: a settlement of tokens alone " +
-        "could not be made",
-    );
-  }
+  assertSettleable(i, params);
 
   const utxos = [...(await builder.readPayer(ctx.payer)).utxos].sort(byLovelace);
   if (utxos.length < 4) {
@@ -1299,6 +1311,150 @@ export async function applyPolicy(
   now?: number,
 ): Promise<string> {
   return applySettings(ctx, d, "policySettings", now);
+}
+
+export type InstanceChanges = Partial<
+  Pick<
+    BudgetParams,
+    "interval" | "feeBps" | "feeAddress" | "settleThresholds" | "settleMinLovelace"
+  >
+>;
+
+async function assertFrozen(ctx: TxContext, d: AccountDeployment): Promise<void> {
+  const utxo = await settingsUtxo(ctx, d, d.accountSettings.scriptHash);
+  const { members, threshold } = walletConfigFromJson(
+    settingsDatumFromCbor(utxo.output.plutusData!).current,
+  );
+  if (threshold !== 1 || members.length !== 1 || members[0] !== FROZEN_KEY) {
+    throw new Error(
+      `The account is not frozen: its WalletConfig has members [${members.join(", ")}] and ` +
+        `threshold ${threshold}. A new budget_policy instance starts with an empty spent, so ` +
+        "freeze the account before swapping it in",
+    );
+  }
+}
+
+async function instanceReference(
+  ctx: TxContext,
+  d: AccountDeployment,
+  script: PlutusScript,
+): Promise<{ reference: UTxO; after: BuiltTx[] }> {
+  const hash = scriptHash(script);
+  const stored = await ctx.provider.fetchAddressUTxOs(d.refAddress);
+  const reference = stored.find((utxo) => utxo.output.scriptHash === hash);
+  if (reference !== undefined) return { reference, after: [] };
+  const { built, refs } = await publishReferenceScripts(ctx, [script], { address: d.refAddress });
+  await built.sign();
+  await built.submit();
+  await built.awaitInclusion({ pollMs: INCLUSION_POLL_MS });
+  const [published] = await fetchReferenceUtxos(ctx, refs);
+  return { reference: published!, after: [built] };
+}
+
+export async function buildSwapPolicy(
+  ctx: TxContext,
+  d: AccountDeployment,
+  changes: InstanceChanges,
+): Promise<{ unsignedTx: string; next: AccountDeployment }> {
+  const budgetParams = { ...d.budgetParams, ...changes };
+  const current = budgetPolicyScript(d.budgetParams);
+  const replacement = budgetPolicyScript(budgetParams);
+  if (scriptHash(replacement) === scriptHash(current)) {
+    throw new Error("The changes leave budget_policy's parameters as they are: nothing to swap");
+  }
+  assertSettleThresholdsWithinLimits(budgetParams.settleThresholds);
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const { params } = await builder.chain();
+  assertSettleable(budgetParams, params);
+
+  await assertFrozen(ctx, d);
+  const pending = await rewardBalance(ctx, scriptRewardAddress(current, d.networkId));
+  if (pending > 0n) {
+    throw new RewardsPendingError(
+      `The budget_policy reward account holds ${pending} lovelace, and the ledger refuses to ` +
+        "unregister a credential with a balance: sweep it first",
+    );
+  }
+  const [{ walletUtxo }, [walletRef, currentRef], preregistered, quorumRewards] =
+    await Promise.all([
+      fetchAccountState(ctx, d),
+      referenceUtxos(ctx, d, ["wallet", "budgetPolicy"]),
+      isRegistered(ctx, scriptRewardAddress(replacement, d.networkId)),
+      rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId)),
+    ]);
+  const { reference, after } = await instanceReference(ctx, d, replacement);
+
+  const quorum = quorumCredential(d.quorum);
+  const fromLibrary = walletUpdatePermissionsParts({
+    script: walletScript(d.wallet.seed, d.accountSettings.scriptHash, quorum),
+    walletUtxo,
+    newDatum: walletDatumOf(
+      { ...delegatedHashes(d), budget: scriptHash(replacement) },
+      EMPTY_STATE,
+    ),
+    admin: quorum,
+    authorizer: QUORUM_AUTHORIZER,
+  });
+  const witness = (utxo: UTxO) => ({ plutus: { reference: utxo }, redeemer: { data: PUBLISH } });
+  const stake = (script: PlutusScript) => scriptRewardAddress(script, d.networkId);
+  // The ledger rejects a second registration of a credential, and an unregistration
+  // refunds the deposit to the transaction that makes it (spec §9.8).
+  const certificates = [
+    certificate.stakeDeregistration({ stake: stake(current), witness: witness(currentRef!) }),
+    preregistered &&
+      certificate.stakeDeregistration({ stake: stake(replacement), witness: witness(reference) }),
+    certificate.stakeRegistration({ stake: stake(replacement), witness: witness(reference) }),
+  ];
+  const built = await builder.build(
+    [
+      quorumWitnessParts(d.quorum, d.networkId, quorumRewards),
+      certificates,
+      replacingOne(
+        fromLibrary,
+        "spend",
+        spend.plutus({
+          utxo: walletUtxo,
+          script: { reference: walletRef! },
+          redeemer: { data: (tx) => walletUpdatePermissionsRedeemer(tx.output(WALLET_OUTPUT)) },
+        }),
+      ),
+    ],
+    { payer: ctx.payer, after },
+  );
+  await assertFresh(ctx, [walletUtxo.input]);
+  return {
+    unsignedTx: built.tx,
+    next: { ...d, budgetParams, refs: { ...d.refs, budgetPolicy: reference.input } },
+  };
+}
+
+export async function buildSweep(
+  ctx: TxContext,
+  d: AccountDeployment,
+  to: string,
+): Promise<BuiltTx> {
+  const rewardAddress = scriptRewardAddress(budgetPolicyScript(d.budgetParams), d.networkId);
+  const [rewards, [reference]] = await Promise.all([
+    rewardBalance(ctx, rewardAddress),
+    referenceUtxos(ctx, d, ["budgetPolicy"]),
+  ]);
+  if (rewards === 0n) {
+    throw new Error(`The budget_policy reward account ${rewardAddress} holds no rewards to sweep`);
+  }
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const { params } = await builder.chain();
+  const least = minCoin(output({ address: to, value: {} }), params);
+  return builder.build(
+    [
+      withdrawal.plutus({
+        script: { reference: reference! },
+        redeemer: { data: SWEEP },
+        amount: rewards,
+      }),
+      output({ address: to, value: { lovelace: rewards > least ? rewards : least } }),
+    ],
+    { payer: ctx.payer },
+  );
 }
 
 function paymentKeyOf(address: string): string {

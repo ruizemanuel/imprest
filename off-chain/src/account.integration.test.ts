@@ -36,6 +36,7 @@ import {
   buildClaim,
   buildDeposit,
   buildPay,
+  buildSwapPolicy,
   createAccountTxs,
   type CreateAccountInput,
   fetchAccountState,
@@ -46,11 +47,12 @@ import {
   proposePolicy,
   type SettingsProposal,
 } from "./account.js";
-import { feeForCap, type Payment } from "./accounting.js";
+import { feeForCap, type Payment, periodEnd } from "./accounting.js";
 import { chainTime, DEVNET_PROPOSE_TTL_MS, isRegistered, type TxContext } from "./chain.js";
 import {
   type AssetAmount,
   type AssetClass,
+  EMPTY_STATE,
   type PolicyConfig,
   policyConfigFromJson,
   type PolicyState,
@@ -60,7 +62,13 @@ import {
 } from "./data.js";
 import { waitUntil } from "./node.js";
 import { allQuorumScript, type Quorum, signInTurn } from "./quorum.js";
-import { fundedDepositScript, scriptHash, scriptStoreAddress } from "./scripts.js";
+import {
+  budgetPolicyScript,
+  fundedDepositScript,
+  scriptHash,
+  scriptRewardAddress,
+  scriptStoreAddress,
+} from "./scripts.js";
 import { fetchReferenceUtxos } from "./store.js";
 import {
   canRunDevnet,
@@ -71,7 +79,7 @@ import {
   signAndSubmit,
   waitTx,
 } from "./testing/devnet.js";
-import { ADA } from "./testing/fixture.js";
+import { ADA, certificatesOf } from "./testing/fixture.js";
 import { minFee } from "./txbuild.js";
 
 const ONE_ADA = 1_000_000n;
@@ -177,13 +185,14 @@ const referenceInputs = (txHex: string) =>
     return d;
   }
 
-  async function payOptions(signer = hot) {
+  async function payOptions(signer = hot, interval = DAY) {
     const [collateral] = await provider.fetchAddressUTxOs(signer.address);
-    return { collateral: collateral!, now: await devnetPayTime(provider, DAY) };
+    return { collateral: collateral!, now: await devnetPayTime(provider, interval) };
   }
 
   async function pay(d: AccountDeployment, payments: Payment[], signer = hot) {
-    const tx = await buildPay(ctx, d, payments, await payOptions(signer));
+    const options = await payOptions(signer, d.budgetParams.interval);
+    const tx = await buildPay(ctx, d, payments, options);
     const txHash = await submit(await signInTurn(tx.unsignedTx, [signer.wallet]));
     return { tx, txHash };
   }
@@ -192,6 +201,22 @@ const referenceInputs = (txHex: string) =>
     const address = core.scriptHashToBech32(policyId, undefined, 0);
     const [utxo] = await provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME);
     return settingsDatumFromCbor(utxo!.output.plutusData!);
+  }
+
+  async function proposeAndApply(
+    paying: TxWallet,
+    propose: () => Promise<SettingsProposal>,
+    apply: () => Promise<string>,
+  ) {
+    const building = Date.now();
+    const proposal = await propose();
+    const built = Date.now();
+    await submit(await signInTurn(proposal.unsignedTx, [paying, members[0]!, members[1]!]));
+    const proposedAt = Date.now();
+    await waitUntil(provider, proposal.applyAfter);
+    const applying = await apply();
+    await submit(await signInTurn(applying, [paying, members[1]!, members[2]!]));
+    return { proposal, building, built, proposedAt, applying, appliedAt: Date.now() };
   }
 
   beforeAll(async () => {
@@ -629,21 +654,6 @@ const referenceInputs = (txHex: string) =>
       );
     }
 
-    async function proposeAndApply(
-      propose: () => Promise<SettingsProposal>,
-      apply: () => Promise<string>,
-    ) {
-      const building = Date.now();
-      const proposal = await propose();
-      const built = Date.now();
-      await submit(await signInTurn(proposal.unsignedTx, [governor, members[0]!, members[1]!]));
-      const proposedAt = Date.now();
-      await waitUntil(provider, proposal.applyAfter);
-      const applying = await apply();
-      await submit(await signInTurn(applying, [governor, members[1]!, members[2]!]));
-      return { proposal, building, built, proposedAt, applying, appliedAt: Date.now() };
-    }
-
     beforeAll(async () => {
       const funded = await freshWallet(provider, ["10", "10", "10", "10", "10", "10", "10", "1000"]);
       governor = funded.wallet;
@@ -676,6 +686,7 @@ const referenceInputs = (txHex: string) =>
       let freeze: Awaited<ReturnType<typeof proposeAndApply>>;
       try {
         freeze = await proposeAndApply(
+          governor,
           () => proposeAccountConfig(governing, d, freezeConfig()),
           () => applyAccountConfig(governing, d),
         );
@@ -719,6 +730,7 @@ const referenceInputs = (txHex: string) =>
       expect(walletConfigFromJson(frozen.current)).toEqual(freezeConfig());
       const config = { members: [rotated.keyHash], threshold: 1 };
       await proposeAndApply(
+        governor,
         () => proposeAccountConfig(governing, d, config),
         () => applyAccountConfig(governing, d),
       );
@@ -753,6 +765,7 @@ const referenceInputs = (txHex: string) =>
         payees: [vendors[0]!, ...newPayees],
       };
       const change = await proposeAndApply(
+        governor,
         async () => {
           const proposal = await proposePolicy(governing, d, changed);
           const tx = proposal.unsignedTx;
@@ -806,5 +819,149 @@ const referenceInputs = (txHex: string) =>
       }
       expect(await settingsAt(policyId)).toEqual(before);
     }, 120_000);
+  });
+
+  describe("budget_policy instance changes", () => {
+    const WEEK = 7 * DAY;
+    const NEW_FEE_BPS = 30;
+    const hotConfig = () => ({ members: [hot.keyHash], threshold: 1 });
+
+    let owner: { wallet: MeshWallet; address: string };
+    let owning: TxContext;
+    let outsider: MeshWallet;
+    let d: AccountDeployment;
+
+    const budgetHash = (deployment: AccountDeployment) =>
+      scriptHash(budgetPolicyScript(deployment.budgetParams));
+
+    const registered = (hash: string) =>
+      isRegistered(ctx, serializeRewardAddress(hash, true, 0));
+
+    async function netLovelaceTo(address: string, txHex: string): Promise<bigint> {
+      const received = core
+        .deserializeTx(txHex)
+        .body()
+        .outputs()
+        .filter((out) => out.address().toBech32() === address)
+        .reduce((sum, out) => sum + out.amount().coin(), 0n);
+      let spent = 0n;
+      for (const { txHash, outputIndex } of spentInputs(txHex)) {
+        const [created] = await provider.fetchUTxOs(txHash, outputIndex);
+        if (created!.output.address === address) spent += lovelaceOf(created!);
+      }
+      return received - spent;
+    }
+
+    async function swapLanded(next: AccountDeployment, walletBefore: UTxO) {
+      const { walletUtxo, state } = await fetchAccountState(ctx, next);
+      expect(state).toEqual(EMPTY_STATE);
+      expect(valueOf(walletUtxo)).toEqual(valueOf(walletBefore));
+      const datum = walletDatumFromCbor(walletUtxo.output.plutusData!);
+      expect(datum.spenders.map((s) => s.scriptHash)).toEqual([budgetHash(next)]);
+      expect(datum.depositors).toEqual(
+        walletDatumFromCbor(walletBefore.output.plutusData!).depositors,
+      );
+      const [published] = await fetchReferenceUtxos(ctx, [next.refs.budgetPolicy!]);
+      expect(published!.output.address).toBe(next.refAddress);
+      expect(published!.output.scriptHash).toBe(budgetHash(next));
+    }
+
+    beforeAll(async () => {
+      const funded = await freshWallet(provider, ["10", "10", "10", "10", "1000"]);
+      owner = funded;
+      owning = { provider, network: ctx.network, payer: funded.wallet };
+      outsider = (await freshWallet(provider, ["10"])).wallet;
+      const config = policy(1_000n * ONE_ADA, vendors);
+      d = await createAccount(account(config, ada(60n * ONE_ADA)), owning);
+    }, 600_000);
+
+    it("refuses to swap policies on an unfrozen account", async () => {
+      const { current } = await settingsAt(d.accountSettings.scriptHash);
+      expect(walletConfigFromJson(current)).toEqual(hotConfig());
+      const references = await provider.fetchAddressUTxOs(d.refAddress);
+
+      await expect(buildSwapPolicy(owning, d, { interval: WEEK })).rejects.toThrow(
+        /not frozen/,
+      );
+      expect(await provider.fetchAddressUTxOs(d.refAddress)).toEqual(references);
+    }, 120_000);
+
+    it("changes the interval by swapping policy instances while frozen", async () => {
+      expect(d.budgetParams.interval).toBe(DAY);
+      await proposeAndApply(
+        owner.wallet,
+        () => proposeAccountConfig(owning, d, freezeConfig()),
+        () => applyAccountConfig(owning, d),
+      );
+      const { current } = await settingsAt(d.accountSettings.scriptHash);
+      expect(walletConfigFromJson(current)).toEqual(freezeConfig());
+      const { walletUtxo } = await fetchAccountState(ctx, d);
+      const original = structuredClone(d);
+
+      const { unsignedTx, next } = await buildSwapPolicy(owning, d, { interval: WEEK });
+      CachedFetcher.wrap(provider).clearVolatile();
+      expect(d).toEqual(original);
+      expect(next.budgetParams).toEqual({ ...d.budgetParams, interval: WEEK });
+      expect([attachedScripts(unsignedTx), referenceInputs(unsignedTx)]).toEqual([0, 3]);
+      expect(certificatesOf(unsignedTx)).toEqual([
+        ["UnRegistrationCertificate", budgetHash(d)],
+        ["RegistrationCertificate", budgetHash(next)],
+      ]);
+      expect(spentInputs(unsignedTx)).toContainEqual(walletUtxo.input);
+
+      await submit(await signInTurn(unsignedTx, signersOf(unsignedTx, owner.wallet)));
+      await swapLanded(next, walletUtxo);
+      expect([await registered(budgetHash(d)), await registered(budgetHash(next))]).toEqual([
+        false,
+        true,
+      ]);
+      d = next;
+    }, 300_000);
+
+    it("recovers when someone pre-registers the new policy credential", async () => {
+      const { current } = await settingsAt(d.accountSettings.scriptHash);
+      expect(walletConfigFromJson(current)).toEqual(freezeConfig());
+      expect(d.budgetParams.interval).toBe(WEEK);
+      const { walletUtxo } = await fetchAccountState(ctx, d);
+
+      const changes = { feeBps: NEW_FEE_BPS };
+      const target = scriptHash(budgetPolicyScript({ ...d.budgetParams, ...changes }));
+      expect(await registered(target)).toBe(false);
+      const squat = await new TxBuilder({ network: ctx.network, provider }).build(
+        [certificate.legacyStakeRegistration({ stake: serializeRewardAddress(target, true, 0) })],
+        { payer: outsider },
+      );
+      expect(certificatesOf(squat.tx)).toEqual([["StakeRegistrationCertificate", target]]);
+      await submit(await signInTurn(squat.tx, [outsider]));
+      expect(await registered(target)).toBe(true);
+
+      const { unsignedTx, next } = await buildSwapPolicy(owning, d, changes);
+      CachedFetcher.wrap(provider).clearVolatile();
+      expect(budgetHash(next)).toBe(target);
+      expect(attachedScripts(unsignedTx)).toBe(0);
+      expect(certificatesOf(unsignedTx)).toEqual([
+        ["UnRegistrationCertificate", budgetHash(d)],
+        ["UnRegistrationCertificate", target],
+        ["RegistrationCertificate", target],
+      ]);
+      const fee = BigInt(core.deserializeTx(unsignedTx).body().fee());
+      const refunded = BigInt(params.keyDeposit);
+      expect(await netLovelaceTo(owner.address, unsignedTx)).toBe(refunded - fee);
+      await submit(await signInTurn(unsignedTx, signersOf(unsignedTx, owner.wallet)));
+      await swapLanded(next, walletUtxo);
+      expect([await registered(budgetHash(d)), await registered(target)]).toEqual([false, true]);
+      d = next;
+
+      await proposeAndApply(
+        owner.wallet,
+        () => proposeAccountConfig(owning, d, hotConfig()),
+        () => applyAccountConfig(owning, d),
+      );
+      const paid = 4n * ONE_ADA;
+      const { tx } = await pay(d, [vendorPayment(vendors[0]!, paid)]);
+      const { state } = await fetchAccountState(ctx, d);
+      expect(state.period).toBe(periodEnd(tx.plan.validFrom, WEEK));
+      expect(state.spent).toEqual(ada(paid + feeForCap(paid, NEW_FEE_BPS) + tx.fee));
+    }, 300_000);
   });
 });
