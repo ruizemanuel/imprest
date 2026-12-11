@@ -1,8 +1,15 @@
 use aiken/collection/list
+use aiken/crypto.{ScriptHash}
 use cardano/address.{Address, Script}
+use cardano/assets.{PolicyId}
+use cardano/transaction.{
+  InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, placeholder,
+}
+use contracts_library/settings/reference
+use contracts_library/settings/types as settings_types
 use imprest/config.{config_valid}
 use imprest/fixture
-use imprest/types.{PolicyConfig, PolicyState, ada}
+use imprest/types.{PolicyConfig, PolicyState, ada, settings_token_name}
 
 fn first_payee() -> Address {
   expect Some(payee) = list.head(fixture.config().payees)
@@ -197,4 +204,69 @@ test config_rejects_duplicate_funder() fail {
 
 test config_fails_on_wrong_shape() fail {
   config_valid(PolicyState { period: 0, spent: [], owed: [] })
+}
+
+const settings_policy: PolicyId =
+  #"b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+
+const quorum: ScriptHash =
+  #"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+
+fn launches(current: PolicyConfig) -> Bool {
+  let seed = OutputReference {
+    transaction_id: #"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    output_index: 0,
+  }
+  let seed_input = Input {
+    output_reference: seed,
+    output: Output {
+      address: Address {
+        payment_credential: Script(quorum),
+        stake_credential: None,
+      },
+      value: assets.from_lovelace(10_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  }
+  let launched = Output {
+    address: Address {
+      payment_credential: Script(settings_policy),
+      stake_credential: None,
+    },
+    value: assets.from_lovelace(5_000_000)
+      |> assets.add(settings_policy, settings_token_name, 1),
+    datum: InlineDatum(
+      settings_types.SettingsDatum { current, next: None, next_apply: None },
+    ),
+    reference_script: None,
+  }
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [seed_input],
+    outputs: [launched],
+    mint: assets.from_asset(settings_policy, settings_token_name, 1),
+    withdrawals: [Pair(Script(quorum), 0)],
+  }
+  reference.reference_mint(
+    seed,
+    Script(quorum),
+    settings_token_name,
+    settings_types.Mint { out_ix: 0 },
+    settings_policy,
+    tx,
+    config_valid,
+  )
+}
+
+test mint_rejects_invalid_initial_config() {
+  and {
+    launches(fixture.config()),
+    !launches(
+      PolicyConfig {
+        ..fixture.config(),
+        budgets: [Pair(ada, 100_000_000), Pair(fixture.usdm, -1)],
+      },
+    ),
+  }
 }

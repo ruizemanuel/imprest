@@ -1,13 +1,16 @@
 use aiken/crypto.{VerificationKeyHash}
 use cardano/address.{Address, Script}
 use cardano/assets.{Assets, PolicyId}
-use cardano/certificate.{RegisterCredential}
+use cardano/certificate.{
+  Certificate, DelegateBlockProduction, DelegateCredential, RegisterCredential,
+  UnregisterCredential,
+}
 use cardano/transaction.{InlineDatum, Input, Output, Transaction, placeholder}
 use contracts_library/smart_wallet/types as wallet_types
 use imprest/deposit.{validate_fund, validate_publish}
 use imprest/fixture.{
-  config, deposit_hash, deposit_params, deposit_tx, funder_key, hot_key,
-  settings_inputs, usdm, wallet_output,
+  budget_hash, config, deposit_hash, deposit_params, deposit_tx, funder_key,
+  hot_key, settings_inputs, state, usdm, wallet_input, wallet_output,
 }
 use imprest/types.{
   AssetClass, DepositParams, PolicyConfig, PolicyState, ada, settings_token_name,
@@ -24,6 +27,9 @@ const junk_policy: ByteArray =
 
 const forged_policy: PolicyId =
   #"d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+
+const stranger_pool: ByteArray =
+  #"d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
 
 fn funded(tx: Transaction) -> Bool {
   validate_fund(tx, deposit_params(), deposit_hash)
@@ -253,4 +259,83 @@ test publish_accepts_canonical_data() {
 
 test publish_rejects_rewritten_data() {
   !registers(1)
+}
+
+fn unregistration() -> Certificate {
+  UnregisterCredential { credential: Script(deposit_hash), refund: Never }
+}
+
+fn reregistration() -> Certificate {
+  RegisterCredential { credential: Script(deposit_hash), deposit: Never }
+}
+
+fn kept_output() -> Output {
+  wallet_output(assets.from_lovelace(10_000_000), state())
+}
+
+fn dropped_output() -> Output {
+  let budget_data: Data = state()
+  Output {
+    ..kept_output(),
+    datum: InlineDatum(
+      wallet_types.WalletDatum {
+        spenders: [Pair(budget_hash, budget_data)],
+        depositors: [],
+      },
+    ),
+  }
+}
+
+fn publishes(
+  certificate: Certificate,
+  inputs: List<Input>,
+  output: Output,
+  certificates: List<Certificate>,
+) -> Bool {
+  let tx = Transaction {
+    ..placeholder,
+    inputs,
+    outputs: [output],
+    certificates,
+  }
+  validate_publish(certificate, tx, deposit_params())
+}
+
+test publish_accepts_unregistration_as_the_wallet_drops_it() {
+  publishes(
+    unregistration(),
+    [wallet_input(state())],
+    dropped_output(),
+    [unregistration()],
+  )
+}
+
+test publish_fails_unregistration_without_wallet_input() fail {
+  publishes(unregistration(), [], dropped_output(), [unregistration()])
+}
+
+test publish_accepts_reregistration_with_wallet_input() {
+  publishes(
+    unregistration(),
+    [wallet_input(state())],
+    kept_output(),
+    [unregistration(), reregistration()],
+  )
+}
+
+test publish_fails_reregistration_without_wallet_input() fail {
+  publishes(
+    unregistration(),
+    [],
+    kept_output(),
+    [unregistration(), reregistration()],
+  )
+}
+
+test publish_fails_delegation() fail {
+  let delegation = DelegateCredential {
+    credential: Script(deposit_hash),
+    delegate: DelegateBlockProduction { stake_pool: stranger_pool },
+  }
+  publishes(delegation, [wallet_input(state())], kept_output(), [delegation])
 }

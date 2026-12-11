@@ -4,18 +4,22 @@ use aiken/interval.{Finite, Interval, IntervalBound}
 use cardano/address.{Address, Inline, Script, VerificationKey}
 use cardano/assets.{Assets}
 use cardano/certificate.{
-  DelegateBlockProduction, RegisterAndDelegateCredential, RegisterCredential,
+  Certificate, DelegateBlockProduction, DelegateCredential,
+  RegisterAndDelegateCredential, RegisterCredential,
+  RegisterDelegateRepresentative, RegisterStakePool, UnregisterCredential,
 }
 use cardano/governance.{NicePoll, ProposalProcedure}
 use cardano/transaction.{
   DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
   placeholder,
 }
+use contracts_library/smart_wallet/types as wallet_types
 use contracts_library/vesting/types as vesting_types
 use imprest/budget.{validate_pay, validate_publish, validate_sweep}
 use imprest/fixture.{
-  budget_hash, config, hot_key, params, pay_tx, payroll_output, settings_inputs,
-  settlement_output, state, usdm, vendor_output, wallet_input, wallet_output,
+  budget_hash, config, deposit_hash, hot_key, params, pay_tx, payroll_output,
+  settings_inputs, settlement_output, state, usdm, vendor_output, wallet_input,
+  wallet_output,
 }
 use imprest/types.{BudgetParams, PayrollRules, PolicyConfig, PolicyState, ada}
 
@@ -369,6 +373,36 @@ test attack_register_and_delegate_certificate() fail {
       assets.negate(deposit),
     ),
   )
+}
+
+fn with_deposit_certificate(certificate: Certificate) -> Transaction {
+  into_continuation(
+    Transaction { ..one_vendor(), certificates: [certificate] },
+    assets.negate(assets.from_lovelace(500_000_000)),
+  )
+}
+
+test attack_register_drep_certificate() {
+  let tx = with_deposit_certificate(
+    RegisterDelegateRepresentative {
+      delegate_representative: VerificationKey(attacker_key),
+      deposit: 500_000_000,
+    },
+  )
+  and {
+    pays(Transaction { ..tx, certificates: [] }),
+    !pays(tx),
+  }
+}
+
+test attack_register_stake_pool_certificate() {
+  let tx = with_deposit_certificate(
+    RegisterStakePool { stake_pool: attacker_pool, vrf: attacker_key },
+  )
+  and {
+    pays(Transaction { ..tx, certificates: [] }),
+    !pays(tx),
+  }
 }
 
 test attack_pay_without_wallet_input() fail {
@@ -939,4 +973,83 @@ test publish_rejects_zero_entry_in_initial_state() {
       PolicyState { period: 0, spent: [Pair(ada, 0)], owed: [] },
     ),
   }
+}
+
+fn unregistration() -> Certificate {
+  UnregisterCredential { credential: Script(budget_hash), refund: Never }
+}
+
+fn reregistration() -> Certificate {
+  RegisterCredential { credential: Script(budget_hash), deposit: Never }
+}
+
+fn kept_output() -> Output {
+  wallet_output(assets.from_lovelace(10_000_000), state())
+}
+
+fn dropped_output() -> Output {
+  let stateless: Data = 0
+  Output {
+    ..kept_output(),
+    datum: InlineDatum(
+      wallet_types.WalletDatum {
+        spenders: [],
+        depositors: [Pair(deposit_hash, stateless)],
+      },
+    ),
+  }
+}
+
+fn publishes(
+  certificate: Certificate,
+  inputs: List<Input>,
+  output: Output,
+  certificates: List<Certificate>,
+) -> Bool {
+  let tx = Transaction {
+    ..placeholder,
+    inputs,
+    outputs: [output],
+    certificates,
+  }
+  validate_publish(certificate, tx, params())
+}
+
+test publish_accepts_unregistration_as_the_wallet_drops_it() {
+  publishes(
+    unregistration(),
+    [wallet_input(state())],
+    dropped_output(),
+    [unregistration()],
+  )
+}
+
+test publish_fails_unregistration_without_wallet_input() fail {
+  publishes(unregistration(), [], dropped_output(), [unregistration()])
+}
+
+test publish_accepts_reregistration_with_wallet_input() {
+  publishes(
+    unregistration(),
+    [wallet_input(state())],
+    kept_output(),
+    [unregistration(), reregistration()],
+  )
+}
+
+test publish_fails_reregistration_without_wallet_input() fail {
+  publishes(
+    unregistration(),
+    [],
+    kept_output(),
+    [unregistration(), reregistration()],
+  )
+}
+
+test publish_fails_delegation() fail {
+  let delegation = DelegateCredential {
+    credential: Script(budget_hash),
+    delegate: DelegateBlockProduction { stake_pool: attacker_pool },
+  }
+  publishes(delegation, [wallet_input(state())], kept_output(), [delegation])
 }
