@@ -13,7 +13,7 @@ import { describe, it } from "vitest";
 import { periodEnd } from "../accounting.js";
 import { hasBundledBlueprint } from "../blueprint.js";
 import { chainTime } from "../chain.js";
-import { resolveNetwork, waitForTx } from "../node.js";
+import { boundHttp, resolveNetwork, waitForTx } from "../node.js";
 
 for (const path of ["../.env", ".env.local", ".env"]) {
   if (existsSync(path)) loadDotenv({ path, override: false });
@@ -55,52 +55,6 @@ export function devnetProvider(): YaciProvider {
   const provider = new YaciProvider(indexerUrl, adminUrl);
   boundHttp(provider);
   return provider;
-}
-
-type HttpConfig = { method?: string; url?: string; tries?: number };
-type HttpError = {
-  code?: string;
-  config?: HttpConfig;
-  response?: { status: number };
-  request?: unknown;
-  message: string;
-};
-type HttpClient = {
-  defaults: { timeout?: number };
-  interceptors: {
-    response: { use(ok: undefined, fail: (error: HttpError) => Promise<unknown>): number };
-  };
-  request(config: HttpConfig): Promise<unknown>;
-};
-
-// Yaci's account lookup answers 500, or never answers, when two overlap, and Mesh's HTTP client
-// has no timeout, so a lost read waited until the test's own timeout. A failed read is asked again.
-// Mesh's error parser cannot read a request object under Node, so the final error drops it.
-export function boundHttp(provider: YaciProvider, timeoutMs = 15_000, tries = 3): void {
-  const { _axiosInstance, _adminAxiosInstance } = provider as unknown as Record<
-    string,
-    HttpClient | undefined
-  >;
-  for (const http of [_axiosInstance, _adminAxiosInstance]) {
-    if (http === undefined) continue;
-    http.defaults.timeout = timeoutMs;
-    http.interceptors.response.use(undefined, (error) => {
-      const { config } = error;
-      const timedOut = error.code === "ECONNABORTED" || error.code === "ETIMEDOUT";
-      const serverError = (error.response?.status ?? 0) >= 500;
-      if (config === undefined || !(timedOut || serverError)) return Promise.reject(error);
-      const attempt = (config.tries ?? 1) + 1;
-      if (config.method?.toLowerCase() === "get" && attempt <= tries) {
-        return http.request({ ...config, tries: attempt });
-      }
-      if (timedOut) {
-        const read = `${config.method?.toUpperCase()} ${config.url}`;
-        error.message = `${read}: no answer in ${timeoutMs} ms after ${attempt - 1} tries`;
-        error.request = undefined;
-      }
-      return Promise.reject(error);
-    });
-  }
 }
 
 export type NodeEvaluation = Record<string, { memory: number; steps: number }>;

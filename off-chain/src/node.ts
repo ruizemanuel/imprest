@@ -79,13 +79,61 @@ export function loadEnv({
   return { ok: true, env };
 }
 
-export function createProvider(config: ProviderConfig): ChainProvider {
-  if (config.kind === "yaci") {
-    return config.adminUrl
-      ? new YaciProvider(config.url, config.adminUrl)
-      : new YaciProvider(config.url);
+type HttpConfig = { method?: string; url?: string; tries?: number };
+type HttpError = {
+  code?: string;
+  config?: HttpConfig;
+  response?: { status: number };
+  request?: unknown;
+  message: string;
+};
+type HttpClient = {
+  defaults: { timeout?: number };
+  interceptors: {
+    response: { use(ok: undefined, fail: (error: HttpError) => Promise<unknown>): number };
+  };
+  request(config: HttpConfig): Promise<unknown>;
+};
+
+// Yaci answers 500, or never answers, when two account reads overlap, and Mesh's HTTP client
+// has no timeout, so a lost read waited forever. A failed GET is asked again.
+// Mesh's error parser cannot read a request object under Node, so the final error drops it.
+export function boundHttp(provider: ChainProvider, timeoutMs = 15_000, tries = 3): void {
+  const { _axiosInstance, _adminAxiosInstance } = provider as unknown as Record<
+    string,
+    HttpClient | undefined
+  >;
+  for (const http of [_axiosInstance, _adminAxiosInstance]) {
+    if (http === undefined) continue;
+    http.defaults.timeout = timeoutMs;
+    http.interceptors.response.use(undefined, (error) => {
+      const { config } = error;
+      const timedOut = error.code === "ECONNABORTED" || error.code === "ETIMEDOUT";
+      const serverError = (error.response?.status ?? 0) >= 500;
+      if (config === undefined || !(timedOut || serverError)) return Promise.reject(error);
+      const attempt = (config.tries ?? 1) + 1;
+      if (config.method?.toLowerCase() === "get" && attempt <= tries) {
+        return http.request({ ...config, tries: attempt });
+      }
+      if (timedOut) {
+        const read = `${config.method?.toUpperCase()} ${config.url}`;
+        error.message = `${read}: no answer in ${timeoutMs} ms after ${attempt - 1} tries`;
+        error.request = undefined;
+      }
+      return Promise.reject(error);
+    });
   }
-  return new BlockfrostProvider(config.url);
+}
+
+export function createProvider(config: ProviderConfig): ChainProvider {
+  const provider: ChainProvider =
+    config.kind === "yaci"
+      ? config.adminUrl
+        ? new YaciProvider(config.url, config.adminUrl)
+        : new YaciProvider(config.url)
+      : new BlockfrostProvider(config.url);
+  boundHttp(provider);
+  return provider;
 }
 
 export async function resolveNetwork(

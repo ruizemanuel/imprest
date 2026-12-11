@@ -79,6 +79,7 @@ import {
   isRegistered,
   proposeTtlMs,
   rewardBalance,
+  rewardBalances,
   SLOT_MS,
   type TxContext,
 } from "./chain.js";
@@ -1431,13 +1432,15 @@ export async function buildSwapPolicy(
         "unregister a credential with a balance: sweep it first",
     );
   }
-  const [{ walletUtxo }, [walletRef, currentRef], preregistered, squatted, quorumRewards] =
+  const [{ walletUtxo }, [walletRef, currentRef], preregistered, [squatted, quorumRewards]] =
     await Promise.all([
       fetchAccountState(ctx, d),
       referenceUtxos(ctx, d, ["wallet", "budgetPolicy"]),
       isRegistered(ctx, scriptRewardAddress(replacement, d.networkId)),
-      rewardBalance(ctx, scriptRewardAddress(replacement, d.networkId)),
-      rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId)),
+      rewardBalances(ctx, [
+        scriptRewardAddress(replacement, d.networkId),
+        quorumRewardAddress(d.quorum, d.networkId),
+      ]),
     ]);
   if (preregistered && squatted > 0n) {
     throw new RewardsPendingError(
@@ -1547,9 +1550,9 @@ export function totalValue(utxos: UTxO[], burned: string[] = []): Record<string,
 }
 
 async function assertNoDelegatedRewards(ctx: TxContext, d: AccountDeployment): Promise<void> {
-  const [budget, deposit] = await Promise.all([
-    rewardBalance(ctx, scriptRewardAddress(budgetPolicyScript(d.budgetParams), d.networkId)),
-    rewardBalance(ctx, scriptRewardAddress(fundedDepositScript(d.depositParams), d.networkId)),
+  const [budget, deposit] = await rewardBalances(ctx, [
+    scriptRewardAddress(budgetPolicyScript(d.budgetParams), d.networkId),
+    scriptRewardAddress(fundedDepositScript(d.depositParams), d.networkId),
   ]);
   if (budget > 0n) {
     throw new RewardsPendingError(
@@ -1777,12 +1780,14 @@ export async function buildMigrate(
     );
   }
   const names: OwnRefName[] = ["wallet", "budgetPolicy", "fundedDeposit"];
-  const [{ walletUtxo }, oldRefs, newRefs, oldRewards, newRewards] = await Promise.all([
+  const [{ walletUtxo }, oldRefs, newRefs, [oldRewards, newRewards]] = await Promise.all([
     fetchAccountState(ctx, d),
     referenceUtxos(ctx, d, names),
     referenceUtxos(ctx, next, names),
-    rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId)),
-    rewardBalance(ctx, quorumRewardAddress(next.quorum, next.networkId)),
+    rewardBalances(ctx, [
+      quorumRewardAddress(d.quorum, d.networkId),
+      quorumRewardAddress(next.quorum, next.networkId),
+    ]),
   ]);
   const byName = ([wallet, budgetPolicy, fundedDeposit]: UTxO[]): DelegatedRefs => ({
     wallet: wallet!,

@@ -60,6 +60,16 @@ export async function rewardBalance(
   }
 }
 
+// Yaci drops one of two overlapping accounts/ reads, so they run one after the other.
+export async function rewardBalances(
+  ctx: Pick<TxContext, "provider">,
+  rewardAddresses: string[],
+): Promise<bigint[]> {
+  const balances: bigint[] = [];
+  for (const address of rewardAddresses) balances.push(await rewardBalance(ctx, address));
+  return balances;
+}
+
 export async function isRegistered(
   ctx: Pick<TxContext, "provider">,
   rewardAddress: string,
