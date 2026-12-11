@@ -117,6 +117,7 @@ import {
   type PayLimits,
   payLimitErrorOf,
 } from "./limits.js";
+import { assertParamsValid } from "./params.js";
 import {
   allQuorumScript,
   QUORUM_AUTHORIZER,
@@ -430,6 +431,7 @@ export async function planAccount(
       return { txHash, outputIndex };
     }) as [TxInput, TxInput, TxInput];
     const d = deploymentFor(networkId, i, { wallet, accountSettings, policySettings });
+    assertParamsValid(d.budgetParams);
     const delegated = [budgetPolicyScript(d.budgetParams), fundedDepositScript(d.depositParams)];
     const registered = await Promise.all(
       delegated.map((script) => isRegistered(ctx, scriptRewardAddress(script, networkId))),
@@ -1442,6 +1444,7 @@ export async function buildSwapPolicy(
   changes: InstanceChanges,
 ): Promise<{ unsignedTx: string; next: AccountDeployment }> {
   const budgetParams = { ...d.budgetParams, ...changes };
+  assertParamsValid(budgetParams);
   const current = budgetPolicyScript(d.budgetParams);
   const replacement = budgetPolicyScript(budgetParams);
   if (scriptHash(replacement) === scriptHash(current)) {

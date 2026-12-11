@@ -55,6 +55,7 @@ import {
   type CreateAccountInput,
   freezeConfig,
   FROZEN_KEY,
+  type InstanceChanges,
   isFrozen,
   payrollPayment,
   type PayrollPayment,
@@ -97,6 +98,7 @@ import {
   PayLimitError,
 } from "./limits.js";
 import type { ChainProvider } from "./node.js";
+import { type ParamsField, ParamsInvalidError } from "./params.js";
 import {
   allQuorumScript,
   type Quorum,
@@ -360,6 +362,23 @@ describe("account creation, built offline", () => {
     const refused = await planAccount(ctx, input).catch((error) => error);
     expect(refused).toBeInstanceOf(PreregisteredError);
     expect(refused.message).toMatch(/for each of 2 choices of seeds tried/);
+  }, 120_000);
+
+  it("planAccount refuses parameters that budget_policy's params_valid rejects, naming the field", async () => {
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const refused: [Partial<CreateAccountInput>, ParamsField][] = [
+      [{ interval: 0 }, "interval"],
+      [{ feeBps: 101 }, "feeBps"],
+      [{ settleThresholds: [{ asset: USDM, amount: ONE_ADA }] }, "settleThresholds"],
+      [{ settleMinLovelace: 3_000_001n }, "settleMinLovelace"],
+      [{ feeAddress: vestingScriptAddress(0) }, "feeAddress"],
+    ];
+    for (const [changes, field] of refused) {
+      const error = await planAccount(ctx, { ...input, ...changes }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ParamsInvalidError);
+      expect((error as ParamsInvalidError).field).toBe(field);
+    }
+    await expect(planAccount(ctx, input)).resolves.toBeDefined();
   }, 120_000);
 
   it("leaves the deployment without refs when a later transaction cannot be built", async () => {
@@ -1388,6 +1407,28 @@ describe("instance changes and sweeps built offline", () => {
     await expect(buildSwapPolicy(ctx, d, { interval: WEEK })).rejects.toBeInstanceOf(
       RewardsPendingError,
     );
+  }, 120_000);
+
+  it("buildSwapPolicy refuses parameters that params_valid rejects before it submits the publication of the new instance", async () => {
+    const { ledger, ctx, d } = await liveAccount();
+    const refused: [InstanceChanges, ParamsField][] = [
+      [{ interval: 0 }, "interval"],
+      [{ feeBps: 150 }, "feeBps"],
+      [{ settleThresholds: [{ asset: USDM, amount: ONE_ADA }] }, "settleThresholds"],
+      [{ settleMinLovelace: 4_000_000n }, "settleMinLovelace"],
+      [{ feeAddress: vestingScriptAddress(0) }, "feeAddress"],
+    ];
+    for (const [changes, field] of refused) {
+      const error = await buildSwapPolicy(ctx, d, changes).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ParamsInvalidError);
+      expect((error as ParamsInvalidError).field).toBe(field);
+    }
+    expect(ledger.submitted).toEqual([]);
+
+    await expect(buildSwapPolicy(ctx, d, { interval: WEEK })).rejects.toMatchObject({
+      code: "CANNOT_OBSERVE",
+    });
+    expect(ledger.submitted).toHaveLength(1);
   }, 120_000);
 
   it("buildSwapPolicy refuses a pre-registered new credential with rewards, before it publishes the new instance", async () => {
