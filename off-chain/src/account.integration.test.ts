@@ -680,7 +680,8 @@ const settingsNfts = (d: AccountDeployment) =>
       );
 
       await waitUntil(provider, datum.recoveryTime + 1_000);
-      const before = await holdings(treasury.address);
+      const home = quorumAddress(quorum, 0);
+      const [paidBefore, homeBefore] = [await holdings(treasury.address), await holdings(home)];
       const cancel = await buildCancel(paying, d, utxo);
       expect([attachedScripts(cancel), referenceInputs(cancel)]).toEqual([0, 1]);
       const txHash = await submit(
@@ -693,12 +694,15 @@ const settingsNfts = (d: AccountDeployment) =>
       const created = await provider.fetchUTxOs(txHash);
       expect(created.some((u) => u.output.address === vestingAddress)).toBe(false);
 
-      const after = await holdings(treasury.address);
-      for (const { policyId, assetName, total } of datum.vesting) {
-        const unit = unitOf({ policyId, assetName });
-        const gained = after[unit]! - (before[unit] ?? 0n);
-        expect(gained).toBe(unit === "lovelace" ? total - fee : total);
-      }
+      expect(await gainedBy(treasury.address, paidBefore)).toEqual({ lovelace: -fee });
+      expect(await gainedBy(home, homeBefore)).toEqual(
+        Object.fromEntries(
+          datum.vesting.map(({ policyId, assetName, total }) => [
+            unitOf({ policyId, assetName }),
+            total,
+          ]),
+        ),
+      );
     }, 600_000);
 
     it("closes the account and returns every asset to the quorum", async () => {

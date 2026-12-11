@@ -257,8 +257,23 @@ function withdrawalsFrom(txHex: string, rewardAddress: string): bigint[] {
     .map(([, amount]) => BigInt(amount));
 }
 
+function paidTo(txHex: string, address: string) {
+  return core
+    .deserializeTx(txHex)
+    .body()
+    .outputs()
+    .filter((o) => o.address().toBech32() === address)
+    .map((o) => ({
+      lovelace: o.amount().coin(),
+      tokens: Object.fromEntries(o.amount().multiasset() ?? []),
+      datum: o.datum()?.asInlineData()?.toCbor(),
+    }));
+}
+
+const lovelaceTo = (lovelace: bigint) => ({ lovelace, tokens: {}, datum: undefined });
+
 describe("account creation, built offline", () => {
-  it("withdraws the quorum's rewards in the first quorum transaction only", async () => {
+  it("withdraws the quorum's rewards in the first quorum transaction only, and pays them to the quorum's address", async () => {
     const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
     const quorumAccount = quorumRewardAddress(QUORUM, 0);
     ledger.registered.add(quorumAccount);
@@ -270,6 +285,9 @@ describe("account creation, built offline", () => {
     const withdrawn = txs.map((tx) => withdrawalsFrom(tx, quorumAccount));
     expect(withdrawn.slice(0, -2).flat()).toEqual([]);
     expect(withdrawn.slice(-2)).toEqual([[3n * ONE_ADA], [0n]]);
+    const toQuorum = txs.map((tx) => paidTo(tx, quorumAddress(QUORUM, 0)));
+    expect(toQuorum.slice(0, -2).flat()).toEqual([]);
+    expect(toQuorum.slice(-2)).toEqual([[lovelaceTo(3n * ONE_ADA)], []]);
   }, 120_000);
 
   it("publishes linear_vesting at script_store when no output there holds it", async () => {
@@ -704,6 +722,82 @@ describe("a claim or a cancel refused before it is built", () => {
   }, 120_000);
 });
 
+describe("a cancel built offline", () => {
+  const BUNDLE_ADA = 5n * ONE_ADA;
+  const BUNDLE_USDM = 700n;
+  const QUORUM_REWARDS = 2n * ONE_ADA;
+  const usdm = USDM.policyId + USDM.assetName;
+
+  it("buildCancel returns the recovered bundle and the quorum's withdrawn rewards to the quorum's address in one output, and the payer pays only the fee", async () => {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    const vesting = vestingScript();
+    d.refs.vesting = { txHash: "e9".repeat(32), outputIndex: 0 };
+    ledger.utxos.push(
+      toMeshUtxo({
+        ...d.refs.vesting,
+        address: scriptStoreAddress(0),
+        value: { lovelace: 30n * ONE_ADA },
+        script: { type: "plutus", version: "V3", code: vesting.code, hash: scriptHash(vesting) },
+      }),
+    );
+    const datum: VestingDatum = {
+      beneficiary: { kind: "key", hash: "d1".repeat(28) },
+      locker: d.budgetParams.quorum,
+      vesting: [
+        { policyId: "", assetName: "", total: BUNDLE_ADA },
+        { ...USDM, total: BUNDLE_USDM },
+      ],
+      startTime: START,
+      endTime: START + DAY,
+      recoveryTime: START + 2 * DAY,
+    };
+    const locked: UTxO = {
+      input: { txHash: "ab".repeat(32), outputIndex: 0 },
+      output: {
+        address: vestingScriptAddress(0),
+        amount: [
+          { unit: "lovelace", quantity: String(BUNDLE_ADA) },
+          { unit: usdm, quantity: String(BUNDLE_USDM) },
+        ],
+        plutusData: serializeData(vestingDatumToData(datum)),
+      },
+    };
+    ledger.utxos.push(locked);
+    const home = quorumAddress(QUORUM, 0);
+    const quorumAccount = quorumRewardAddress(QUORUM, 0);
+    const recovered = (lovelace: bigint) => [
+      { lovelace, tokens: { [usdm]: BUNDLE_USDM }, datum: undefined },
+    ];
+
+    const bare = await buildCancel(ctx, d, locked, datum.recoveryTime + DAY);
+    expect(withdrawalsFrom(bare, quorumAccount)).toEqual([0n]);
+    expect(paidTo(bare, home)).toEqual(recovered(BUNDLE_ADA));
+
+    ledger.rewards.set(quorumAccount, QUORUM_REWARDS);
+    const tx = await buildCancel(ctx, d, locked, datum.recoveryTime + DAY);
+    expect(withdrawalsFrom(tx, quorumAccount)).toEqual([QUORUM_REWARDS]);
+    expect(paidTo(tx, home)).toEqual(recovered(BUNDLE_ADA + QUORUM_REWARDS));
+
+    const payerAddress = await ctx.payer.getChangeAddress();
+    const body = core.deserializeTx(tx).body();
+    const fromPayer = body
+      .inputs()
+      .values()
+      .map((i) =>
+        ledger.utxos.find(
+          (u) => u.input.txHash === i.transactionId() && u.input.outputIndex === Number(i.index()),
+        ),
+      )
+      .filter((u) => u?.output.address === payerAddress)
+      .reduce((sum, u) => sum + BigInt(u!.output.amount[0]!.quantity), 0n);
+    const toPayer = paidTo(tx, payerAddress);
+    expect(toPayer.map(({ tokens }) => tokens)).toEqual(toPayer.map(() => ({})));
+    const change = toPayer.reduce((sum, { lovelace }) => sum + lovelace, 0n);
+    expect(fromPayer - change).toBe(BigInt(body.fee()));
+  }, 120_000);
+});
+
 describe("a deposit built offline", () => {
   const funderKey = keyHash("funder", 0);
   const funderAddress = core
@@ -1058,6 +1152,39 @@ describe("Settings changes built offline", () => {
     expect([applied.datum.next, applied.datum.nextApply]).toEqual([null, null]);
   }, 120_000);
 
+  it("pays the quorum's withdrawn rewards from a Propose or an Apply to the quorum's address, raised to its min-UTxO, and adds no output when there are none", async () => {
+    const nextApply = START + PROPOSE_TTL_MS;
+    const pending = {
+      name: "policySettings" as const,
+      next: policyConfigToData(largerThan(fixtureConfig())),
+      nextApply,
+    };
+    const { ledger, ctx, d } = await governed({ pending });
+    const home = quorumAddress(QUORUM, 0);
+    const quorumAccount = quorumRewardAddress(QUORUM, 0);
+    const rewards = 2n * ONE_ADA;
+    ledger.rewards.set(quorumAccount, rewards);
+    const proposal = await proposeAccountConfig(ctx, d, freezeConfig(), START);
+    const applying = await applyPolicy(ctx, d, nextApply);
+    for (const tx of [proposal.unsignedTx, applying]) {
+      expect(withdrawalsFrom(tx, quorumAccount)).toEqual([rewards]);
+      expect(paidTo(tx, home)).toEqual([lovelaceTo(rewards)]);
+    }
+
+    const dust = 100_000n;
+    const least = minCoin(output({ address: home, value: {} }), DEFAULT_PROTOCOL_PARAMETERS);
+    expect(least).toBeGreaterThan(dust);
+    ledger.rewards.set(quorumAccount, dust);
+    const raised = await applyPolicy(ctx, d, nextApply);
+    expect(withdrawalsFrom(raised, quorumAccount)).toEqual([dust]);
+    expect(paidTo(raised, home)).toEqual([lovelaceTo(least)]);
+
+    ledger.rewards.delete(quorumAccount);
+    const none = await proposeAccountConfig(ctx, d, freezeConfig(), START);
+    expect(withdrawalsFrom(none.unsignedTx, quorumAccount)).toEqual([0n]);
+    expect(paidTo(none.unsignedTx, home)).toEqual([]);
+  }, 120_000);
+
   it("takes 15 seconds to propose on the devnet, ten minutes elsewhere, or the window it is given", () => {
     const yaci = { provider: new YaciProvider("http://localhost:8080/api/v1") };
     const other = { provider: offlineLedger().provider };
@@ -1238,6 +1365,16 @@ describe("instance changes and sweeps built offline", () => {
     expect(next.refs.budgetPolicy).toEqual(PUBLISHED);
     expect(next.retiredRefs).toEqual([unrelated, outRef("d2")]);
     expect(next.retiredRefs).not.toContainEqual(next.refs.budgetPolicy);
+  }, 120_000);
+
+  it("buildSwapPolicy pays the quorum's withdrawn rewards to the quorum's address and keeps the wallet's value", async () => {
+    const { ledger, ctx, d } = await liveAccount({ published: { interval: WEEK } });
+    const quorumAccount = quorumRewardAddress(QUORUM, 0);
+    ledger.rewards.set(quorumAccount, STRAY);
+    const { unsignedTx } = await buildSwapPolicy(ctx, d, { interval: WEEK });
+    expect(withdrawalsFrom(unsignedTx, quorumAccount)).toEqual([STRAY]);
+    expect(paidTo(unsignedTx, quorumAddress(QUORUM, 0))).toEqual([lovelaceTo(STRAY)]);
+    expect(continuationOf(unsignedTx, d.wallet.address).lovelace).toBe(WALLET_VALUE);
   }, 120_000);
 
   it("buildSwapPolicy refuses a swap that changes nothing, fee terms that cannot settle, or one while the old instance holds rewards", async () => {
@@ -1462,19 +1599,6 @@ describe("closing and migrating built offline", () => {
 
   const minted = (txHex: string): Record<string, bigint> =>
     Object.fromEntries(core.deserializeTx(txHex).body().mint() ?? []);
-
-  function paidTo(txHex: string, address: string) {
-    return core
-      .deserializeTx(txHex)
-      .body()
-      .outputs()
-      .filter((o) => o.address().toBech32() === address)
-      .map((o) => ({
-        lovelace: o.amount().coin(),
-        tokens: Object.fromEntries(o.amount().multiasset() ?? []),
-        datum: o.datum()?.asInlineData()?.toCbor(),
-      }));
-  }
 
   async function refusal(building: Promise<unknown>): Promise<Error> {
     const error = await building.then(

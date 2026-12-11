@@ -369,6 +369,30 @@ function assertSettleable(
   }
 }
 
+function quorumOutput(
+  d: Pick<AccountDeployment, "quorum" | "networkId">,
+  value: Record<string, bigint>,
+  params: Protocol,
+): OutputPart {
+  const address = quorumAddress(d.quorum, d.networkId);
+  const { lovelace = 0n, ...tokens } = value;
+  const least = minCoin(output({ address, value: tokens }), params);
+  return output({ address, value: { ...tokens, lovelace: lovelace > least ? lovelace : least } });
+}
+
+// What a quorum withdrawal takes belongs to the quorum, so it stays under M of N
+// instead of going to the change of whichever member pays for the transaction.
+function quorumWithdrawal(
+  d: Pick<AccountDeployment, "quorum" | "networkId">,
+  rewards: bigint,
+  params: Protocol,
+): PartEntry[] {
+  return [
+    quorumWitnessParts(d.quorum, d.networkId, rewards),
+    rewards > 0n && quorumOutput(d, { lovelace: rewards }, params),
+  ];
+}
+
 const byLovelace = (a: Utxo, b: Utxo) => {
   const diff = a.value.lovelace - b.value.lovelace;
   if (diff !== 0n) return diff < 0n ? -1 : 1;
@@ -590,7 +614,7 @@ async function preparedAccount(ctx: TxContext, d: AccountDeployment, i: CreateAc
   // A withdrawal takes the reward account's whole balance, so the first one empties it.
   let quorumRewards = await rewardBalance(ctx, quorumAccount);
   const quorumWitness = () => {
-    const parts = quorumWitnessParts(d.quorum, d.networkId, quorumRewards);
+    const parts = quorumWithdrawal(d, quorumRewards, params);
     quorumRewards = 0n;
     return parts;
   };
@@ -1140,6 +1164,9 @@ export async function buildCancel(
   }
   const [reference] = await referenceUtxos(ctx, d, ["vesting"]);
   const rewards = await rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId));
+  const { params } = await builder.chain();
+  const recovered = totalValue([vestingUtxo]);
+  recovered.lovelace = (recovered.lovelace ?? 0n) + rewards;
   const built = await builder.build(
     [
       throughReference(
@@ -1149,6 +1176,7 @@ export async function buildCancel(
         cancelRedeemer(),
       ),
       quorumWitnessParts(d.quorum, d.networkId, rewards),
+      quorumOutput(d, recovered, params),
     ],
     { payer: ctx.payer },
   );
@@ -1273,10 +1301,9 @@ async function proposeSettings(
     proposed,
     { lovelace: held > least ? held : least, ...tokens },
   );
-  const built = await builder.build(
-    [parts, quorumWitnessParts(d.quorum, d.networkId, rewards)],
-    { payer: ctx.payer },
-  );
+  const built = await builder.build([parts, quorumWithdrawal(d, rewards, params)], {
+    payer: ctx.payer,
+  });
   return { unsignedTx: built.tx, applyAfter: nextApply };
 }
 
@@ -1291,6 +1318,7 @@ async function applySettings(
     throw new Error(`The ${SETTINGS_LABEL[name]} UTxO holds no proposal to apply`);
   }
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const { params } = await builder.chain();
   const next = dataFromJson(datum.next);
   const quorum = quorumCredential(d.quorum);
   const parts = throughSettingsReference(
@@ -1308,10 +1336,9 @@ async function applySettings(
     settingsDatumToData({ current: next, next: null, nextApply: null }),
     totalValue([utxo]),
   );
-  const built = await builder.build(
-    [parts, quorumWitnessParts(d.quorum, d.networkId, rewards)],
-    { payer: ctx.payer },
-  );
+  const built = await builder.build([parts, quorumWithdrawal(d, rewards, params)], {
+    payer: ctx.payer,
+  });
   return built.tx;
 }
 
@@ -1486,7 +1513,7 @@ export async function buildSwapPolicy(
   ];
   const built = await builder.build(
     [
-      quorumWitnessParts(d.quorum, d.networkId, quorumRewards),
+      quorumWithdrawal(d, quorumRewards, params),
       certificates,
       replacingOne(
         fromLibrary,

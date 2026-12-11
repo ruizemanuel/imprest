@@ -1,7 +1,13 @@
 import { deserializeAddress, resolveScriptHash } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { quorumAddress, quorumCredential, quorumRewardAddress, quorumScript } from "./quorum.js";
+import {
+  quorumAddress,
+  quorumCredential,
+  quorumRewardAddress,
+  quorumScript,
+  quorumWitnessParts,
+} from "./quorum.js";
 
 const [a, b, c] = ["11", "22", "33"].map((byte) => byte.repeat(28)) as [string, string, string];
 
@@ -26,6 +32,19 @@ describe("quorum", () => {
     });
     expect(quorumAddress(q, 0).startsWith("addr_test1w")).toBe(true);
     expect(quorumAddress(q, 1).startsWith("addr1w")).toBe(true);
+  });
+
+  it("witnesses with a withdrawal of the reward account's whole balance, as the ledger requires", () => {
+    const q = { members: [a, b, c], threshold: 2 };
+    for (const balance of [0n, 1n, 4_200_000n, 2n ** 60n]) {
+      expect(quorumWitnessParts(q, 0, balance)).toEqual([
+        expect.objectContaining({
+          kind: "withdrawal",
+          rewardAddress: quorumRewardAddress(q, 0),
+          amount: String(balance),
+        }),
+      ]);
+    }
   });
 
   it("binds the threshold into the script", () => {
