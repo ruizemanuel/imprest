@@ -233,8 +233,10 @@ changing any of them means a new instance (§6.7).
   would be locked for good. Without a stake credential, that address would
   also turn every payroll vesting into a settlement.
 
-The builders also warn when `fee_address` is in `payees`, since I4 classifies
-a payment to it as a settlement.
+The builders check the same conditions before they plan an account or publish
+a new instance (§6.7), and name the parameter that fails. They also warn when
+`fee_address` is in `payees`, since I4 classifies a payment to it as a
+settlement.
 
 The redeemer of the `withdraw` handler:
 
@@ -313,6 +315,10 @@ this order:
    | **Outputs** | The account Settings UTxO: its NFT, inline `SettingsDatum { current: { members: [hot_key], threshold: 1 }, next: None, next_apply: None }`. The policy Settings UTxO: its NFT, `current` = the `PolicyConfig` (I12). Each carries enough ADA for a datum holding both `current` and `next`. |
    | **Authorization** | Quorum. |
 
+   The launch's withdrawal empties the quorum's reward account, and the builder
+   pays what it takes to the quorum's address (§6.9) in an output of its own,
+   which the payer tops up to the min-UTxO, or adds no output when it takes 0.
+
 4. **Mint the wallet:**
 
    | | |
@@ -376,8 +382,9 @@ The employee claims what has vested, and the quorum, as `locker`, cancels only
 after `recovery_time` and takes what remains, both by the library's rules (L8).
 To stop payroll, the quorum removes the employee from `payroll.employees`
 (§6.6); a vesting already paid runs its course. A cancel constrains no output,
-as in `Close` (§6.9), and the builders leave the recovered bundle in the change
-of the wallet that pays for the transaction.
+as in `Close` (§6.9), and the builder sends the recovered bundle and the
+quorum's withdrawn rewards to the quorum's address (§6.9) in one output, so the
+payer pays only the network fee.
 
 ### 6.5 Freeze, rotate or unfreeze the hot key (the quorum)
 
@@ -399,7 +406,9 @@ counted from when they build it rather than from the last block, and the
 quorum signs and submits it within that window. They refuse a proposal equal
 to `current`, which the Settings reject. When the proposed value needs more ADA
 than the Settings UTxO holds, they add it to the continuation, which may carry
-more lovelace than its input, never less.
+more lovelace than its input, never less. Both transactions pay the quorum's
+withdrawn rewards to the quorum's address (§6.9), in an output the payer tops
+up to the min-UTxO, and add no output when the withdrawal takes 0.
 
 ### 6.6 Change the policy configuration (the quorum)
 
@@ -407,7 +416,8 @@ The same `Propose` and `Apply` on the policy Settings UTxO, with a new
 `PolicyConfig`. `config_valid` runs at both (I12). The change takes effect for
 every `Spend` after the `Apply`. The wallet's `PolicyState` is untouched: what
 was spent in the current period still counts, so a cap lowered below it stops
-that asset until the next period.
+that asset until the next period. The quorum's withdrawn rewards go to the
+quorum's address, as in §6.5.
 
 ### 6.7 Change instance parameters (the quorum)
 
@@ -432,8 +442,10 @@ starts with an empty `spent`; while the old instance's reward account holds
 rewards (§9.7); while the new instance's credential is registered and its
 reward account holds rewards, since the ledger refuses to unregister it, until
 a `Sweep` through the new instance empties it (§6.8); when the new parameters
-give the same instance; and for fee terms it would refuse at account creation
-(§8.3). The fee owed under the old instance is not paid.
+give the same instance; for parameters that fail `params_valid` (§5.4); and for
+fee terms it would refuse at account creation (§8.3). The fee owed under the
+old instance is not paid. The `UpdatePermissions` pays the quorum's withdrawn
+rewards to the quorum's address, as in §6.5.
 
 The new instance starts with an empty `spent`, so unfreezing the account in the
 period of the swap gives the hot key a fresh cap on top of what it already
@@ -517,6 +529,11 @@ the builder moves all of it to the new wallet. The old Settings and reference
 scripts remain until the close builder, on its caller's assertion that the old
 wallet is gone, takes them back to the old quorum's address (§6.9). Payroll
 vestings already paid keep the old quorum as `locker`.
+
+The new wallet starts from the initial datum, with an empty `spent`, so a
+migration that keeps the hot key gives it a fresh cap in the same period, on
+top of what it already spent. The quorum migrates after that period ends, or
+with a new hot key.
 
 ## 7. Invariants
 
@@ -753,13 +770,18 @@ it, checks that an honest twin of the forgery passes the node's evaluation, and
 requires the node to reject the forgery in the script that the test names.
 `just test` runs all of them.
 
-Two kinds of gap remain. No test here submits a transaction that L3, L5 or L8,
-or L7's rule that an `Apply` waits for `next_apply`, must reject: these
-library guarantees are exercised only with transactions the library accepts,
-and the builders refuse an early `Apply` before the library would ("applies
-only a pending proposal, from next_apply on, as the new current value", in
-`off-chain/src/account.test.ts`). I14 has no end-to-end test, since the devnet
-has no stake pool to send rewards to an account.
+Two kinds of gap remain. No test here submits a transaction that L3, L4, L5 or
+L8 must reject, nor one against L1's rule that only `Close` burns the wallet
+NFT, L7's rules that a Settings NFT is unique and never leaves its UTxO, or
+L7's rule that an `Apply` waits for `next_apply`: these library guarantees are
+exercised only with transactions the library accepts. The quorum action signed
+by one member, under L4, fails at the quorum's native script before the wallet
+runs, and the builders refuse an early `Apply` before the library would
+("applies only a pending proposal, from next_apply on, as the new current
+value", in `off-chain/src/account.test.ts`). And no `Sweep` of a balance above
+0 reaches the devnet, which has no stake pool to send rewards to an account.
+I14's attack does not need one: a forged `Sweep` that spends the wallet
+withdraws a balance of 0.
 
 For L1–L9, the tests run the library contracts the way Imprest uses them: a
 native quorum as admin, authorizer and locker, and scripts run by reference.
@@ -880,11 +902,15 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
   party", "rejects depositing an unbudgeted token". `attacks`: "funded_deposit
   rejects a deposit signed by someone who is not a funder".
 - **I14** — `budget`: `sweep_without_wallet_input`; `budget_attacks`:
-  `attack_sweep_with_wallet_input`. The unit tests "buildPay refuses while
-  rewards are pending and buildSweep clears them" and "buildSwapPolicy
-  proceeds once a sweep through the published new instance empties its
-  pre-registered credential", in `off-chain/src/account.test.ts`, cover the
-  builders' side, the second for an instance not swapped in yet (§6.7, §6.8).
+  `attack_sweep_with_wallet_input`. `attacks`: "budget_policy rejects a Sweep
+  forged by the hot key that also spends the wallet, through a zero-balance
+  withdrawal", whose honest twins are a `Sweep` that leaves the wallet alone
+  and a `Pay`, for the wallet's execution units. The unit tests "buildPay
+  refuses while rewards are pending and buildSweep clears them" and
+  "buildSwapPolicy proceeds once a sweep through the published new instance
+  empties its pre-registered credential", in `off-chain/src/account.test.ts`,
+  cover the builders' side, the second for an instance not swapped in yet
+  (§6.7, §6.8).
 
 The fee arithmetic of §8 is tested in `accounting`: the `accrue_*`,
 `fee_for_cap_*`, `settlement_due_*` and `split_owed_*` tests and the properties
@@ -1063,7 +1089,9 @@ refuses to unregister an account with a balance.
   I5 charges. Anyone can `Sweep` it (I14).
 - `funded_deposit`: only a transaction that spends and recreates the wallet
   with a funder's signature can withdraw it (I13), in practice a `Deposit`.
-- The quorum: its own transactions withdraw the balance.
+- The quorum: its own transactions withdraw the balance, and the builders pay
+  it to the quorum's address (§6.9), or into the new wallet at a migration
+  (§6.10).
 
 While a balance is pending, the builders stop with `RewardsPendingError`: for
 `budget_policy`'s account before a `Pay`, an instance change, a `Close` or a
