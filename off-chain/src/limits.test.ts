@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Payment } from "./accounting.js";
 import {
   assertConfigWithinLimits,
+  assertFeeWithinMax,
   assertPayWithinLimits,
   assertSettleThresholdsWithinLimits,
   assertTxWithinLimits,
@@ -208,26 +209,53 @@ describe("payLimitErrorOf", () => {
     expect((error as PayLimitError).allowed).toBe(HEADROOM);
   });
 
-  it("turns a transaction over the ledger's size into a PayLimitError, whatever the headroom", () => {
-    for (const cause of ["selection", "parts"] as const) {
-      const tooLarge = new TxBuildError("TX_TOO_LARGE", "the transaction is too large", {
-        details: { size: 20_480, maxTxSize: 16_384, cause },
-      });
-      const error = payLimitErrorOf(tooLarge) as PayLimitError;
-      expect(error).toBeInstanceOf(PayLimitError);
-      expect(error.bound).toBe("size");
-      expect(error.share).toBeCloseTo(1.25, 9);
-      expect(error.allowed).toBe(HEADROOM);
-      expect(error.message).toMatch(/125\.0% of the size a transaction may have.*split it/);
-      expect((payLimitErrorOf(tooLarge, 0.5) as PayLimitError).allowed).toBe(0.5);
-    }
+  it("turns parts that do not fit in a transaction into a PayLimitError, whatever the headroom", () => {
+    const tooLarge = new TxBuildError("TX_TOO_LARGE", "the transaction is too large", {
+      details: { size: 20_480, maxTxSize: 16_384, cause: "parts" },
+    });
+    const error = payLimitErrorOf(tooLarge) as PayLimitError;
+    expect(error).toBeInstanceOf(PayLimitError);
+    expect(error.bound).toBe("size");
+    expect(error.share).toBeCloseTo(1.25, 9);
+    expect(error.allowed).toBe(HEADROOM);
+    expect(error.message).toMatch(/125\.0% of the size a transaction may use.*split it/);
+    expect((payLimitErrorOf(tooLarge, 0.5) as PayLimitError).allowed).toBe(0.5);
   });
 
-  it("leaves a transaction that is too large for its reference scripts as it was", () => {
+  it("leaves a transaction that is too large for its selection or its reference scripts as it was", () => {
+    const selection = new TxBuildError("TX_TOO_LARGE", "the selected inputs are too many", {
+      details: { size: 20_480, maxTxSize: 16_384, cause: "selection" },
+    });
+    expect(payLimitErrorOf(selection)).toBe(selection);
     const scripts = new TxBuildError("TX_TOO_LARGE", "the reference scripts are too large", {
       details: { size: 250_000, maxTxSize: 204_800, cause: "referenceScripts" },
     });
     expect(payLimitErrorOf(scripts)).toBe(scripts);
+  });
+
+  it("words the three limits the same way", () => {
+    const exceeded = new TxBuildError("EXUNITS_EXCEEDED", "the scripts need too much", {
+      details: { mem: 33_000_000n, steps: 1n },
+    });
+    const parts = new TxBuildError("TX_TOO_LARGE", "the transaction is too large", {
+      details: { size: 20_480, maxTxSize: 16_384, cause: "parts" },
+    });
+    const messages = [
+      (payLimitErrorOf(exceeded) as PayLimitError).message,
+      (payLimitErrorOf(parts) as PayLimitError).message,
+      ...[{ size: 14_000 }, { mem: 14_000_000n }, { steps: 9_000_000_000n }].map((used) => {
+        try {
+          assertTxWithinLimits({ size: 1, mem: 1n, steps: 1n, ...used });
+        } catch (error) {
+          return (error as PayLimitError).message;
+        }
+        throw new Error("The transaction was accepted");
+      }),
+    ];
+    for (const message of messages) {
+      expect(message).toMatch(/a transaction may use/);
+      expect(message).not.toMatch(/may have/);
+    }
   });
 
   it("leaves every other error as it was", () => {
@@ -261,6 +289,34 @@ describe("maxTxFeeErrorOf", () => {
     expect(maxTxFeeErrorOf(covered, 900_000n)).toBe(covered);
     const other = new Error("something else");
     expect(maxTxFeeErrorOf(other, 1n)).toBe(other);
+  });
+
+  it("reports the fee that makes the Pay build, with the margin the builder adds", () => {
+    const margin = 2_000n;
+    const error = maxTxFeeErrorOf(tooLow(1_000_000n, 1_894_893n), 1_000_000n, margin);
+    expect(error).toBeInstanceOf(MaxTxFeeError);
+    expect((error as MaxTxFeeError).needed).toBe(1_896_893n);
+
+    const inTheMargin = tooLow(1_899_000n, 1_900_000n);
+    expect((maxTxFeeErrorOf(inTheMargin, 1_901_000n, margin) as MaxTxFeeError).needed).toBe(
+      1_902_000n,
+    );
+    expect(maxTxFeeErrorOf(inTheMargin, 1_902_000n, margin)).toBe(inTheMargin);
+  });
+});
+
+describe("assertFeeWithinMax", () => {
+  it("refuses a fee above maxTxFee with the two amounts, and accepts one that equals it", () => {
+    expect(() => assertFeeWithinMax(1_000_000n, 1_000_000n)).not.toThrow();
+    expect(() => assertFeeWithinMax(1_000_001n, 1_000_000n)).toThrow(MaxTxFeeError);
+    try {
+      assertFeeWithinMax(1_002_000n, 1_000_000n);
+    } catch (error) {
+      expect((error as MaxTxFeeError).needed).toBe(1_002_000n);
+      expect((error as MaxTxFeeError).max).toBe(1_000_000n);
+      return;
+    }
+    throw new Error("The fee was accepted");
   });
 });
 

@@ -185,8 +185,8 @@ export function assertTxWithinLimits(used: TxUsage, headroom: number = HEADROOM)
   );
 }
 
-// Mesh stops at the ledger's limits before it reports what a Pay needs. The reference scripts
-// it reads do not change with the payments, so that cause of TX_TOO_LARGE stays as it is.
+// Mesh stops at the ledger's limits before it reports what a Pay needs. Splitting the payments
+// only helps when the parts do not fit; a failed selection or the reference scripts do not change.
 export function payLimitErrorOf(error: unknown, headroom: number = HEADROOM): unknown {
   if (TxBuildError.is(error, "EXUNITS_EXCEEDED")) {
     const { mem, steps } = error.details as { mem: bigint; steps: bigint };
@@ -208,21 +208,26 @@ export function payLimitErrorOf(error: unknown, headroom: number = HEADROOM): un
       maxTxSize: number;
       cause: string;
     };
-    if (cause === "referenceScripts") return error;
+    if (cause !== "parts") return error;
     const share = size / maxTxSize;
     return new PayLimitError(
       "size",
-      `The Pay needs ${percent(share)} of the size a transaction may have: ${SPLIT}`,
+      `The Pay needs ${percent(share)} of the size a transaction may use: ${SPLIT}`,
       { share, allowed: headroom },
     );
   }
   return error;
 }
 
-export function maxTxFeeErrorOf(error: unknown, maxTxFee: bigint): unknown {
+export function assertFeeWithinMax(needed: bigint, maxTxFee: bigint): void {
+  if (needed > maxTxFee) throw new MaxTxFeeError(needed, maxTxFee);
+}
+
+export function maxTxFeeErrorOf(error: unknown, maxTxFee: bigint, margin = 0n): unknown {
   if (!TxBuildError.is(error, "FEE_TOO_LOW")) return error;
   const { minFee } = error.details as { fee: bigint; minFee: bigint };
-  return minFee > maxTxFee ? new MaxTxFeeError(minFee, maxTxFee) : error;
+  const needed = minFee + margin;
+  return needed > maxTxFee ? new MaxTxFeeError(needed, maxTxFee) : error;
 }
 
 export function assertConfigWithinLimits(

@@ -60,12 +60,12 @@ import {
 } from "./data.js";
 import {
   assertConfigWithinLimits,
+  assertFeeWithinMax,
   assertPayWithinLimits,
   assertSettleThresholdsWithinLimits,
   assertTxWithinLimits,
   CONFIG_LIMITS,
   type ConfigLimits,
-  MaxTxFeeError,
   maxTxFeeErrorOf,
   PAY_LIMITS,
   type PayLimits,
@@ -697,14 +697,14 @@ export async function buildPay(
       assertTxWithinLimits({ size: tx.size, ...tx.exUnits }, limits.headroom);
       return tx;
     } catch (error) {
-      throw maxTxFeeErrorOf(payLimitErrorOf(error, limits.headroom), config.maxTxFee);
+      throw maxTxFeeErrorOf(payLimitErrorOf(error, limits.headroom), config.maxTxFee, FEE_MARGIN);
     }
   };
 
   const draft = await build(plan(config.maxTxFee, settleLovelace), config.maxTxFee);
   let fee = minFee(params, draft.size, draft.exUnits, draft.refScriptBytes) + FEE_MARGIN;
   for (let pass = 0; pass < 2; pass++, fee += FEE_MARGIN) {
-    if (fee > config.maxTxFee) throw new MaxTxFeeError(fee, config.maxTxFee);
+    assertFeeWithinMax(fee, config.maxTxFee);
     const p = plan(fee, settleLovelace);
     const tx = await build(p, fee);
     if (minFee(params, tx.size, tx.exUnits, tx.refScriptBytes) <= fee) {

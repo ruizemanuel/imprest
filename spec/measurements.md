@@ -211,9 +211,10 @@ for 36 token payments with a settlement (W1), 1_941_547 for W3. The builders
 refuse a `Pay` whose fee is over the policy's `max_tx_fee`, so a policy that
 expects `Pay` transactions near the pinned counts needs a `max_tx_fee` of at
 least 2 ADA (the measurements use 5 ADA). The refusal is a `MaxTxFeeError` that
-holds the fee the `Pay` needs and the `max_tx_fee`: 35 vendor payments with a
-token and a settlement, on a policy of 20 payees whose `max_tx_fee` is 1 ADA,
-need at least 1_394_893 lovelace.
+holds the fee the `Pay` needs, with the 2_000 lovelace margin that `buildPay` adds,
+and the `max_tx_fee`. 35 vendor payments with a token and a settlement, on a
+policy of 20 payees whose `max_tx_fee` is 1 ADA, have a minimum fee of
+1_394_893 lovelace, and the error asks for that plus the margin.
 
 ## Account creation
 
@@ -267,10 +268,10 @@ launch of 6_398 bytes followed by a `Propose` of 11_180; for the full policy the
 estimate is 12_678 and the `Propose` measured 12_764, so it is 86 bytes short.
 The sizes of the launch below are signed with the payer and two quorum members.
 For the last row the creation table further down shows 7_477 bytes for the same
-policy, 330 more. The gap matches the change of that launch carrying the seven
-tokens its payer holds, which the payer of the grid does not: a launch built
-offline for this policy, with and without the seven tokens in the payer's UTxO,
-differs by 334 bytes.
+policy, 330 more. The gap is within 4 bytes of the 334 that a launch built offline
+for this policy gains when the payer's UTxO holds the seven tokens and the change
+carries them; the payer of that account holds them, and the payer of the grid
+does not.
 
 | Payees | Employees | Funders | Budgets | Thresholds | Launch bytes | Launch memory | Launch steps | `Propose` bytes |
 |---|---|---|---|---|---|---|---|---|
