@@ -1266,6 +1266,33 @@ describe("instance changes and sweeps built offline", () => {
     expect(ledger.submitted).toEqual([]);
   }, 120_000);
 
+  it("buildSwapPolicy proceeds once a sweep through the published new instance empties its pre-registered credential", async () => {
+    const { ledger, ctx, d, oldHash } = await liveAccount({ published: { interval: WEEK } });
+    const budgetParams = { ...d.budgetParams, interval: WEEK };
+    const replacement = budgetPolicyScript(budgetParams);
+    const newHash = scriptHash(replacement);
+    const rewardAddress = scriptRewardAddress(replacement, 0);
+    ledger.registered.add(rewardAddress);
+    ledger.rewards.set(rewardAddress, STRAY);
+    await expect(buildSwapPolicy(ctx, d, { interval: WEEK })).rejects.toBeInstanceOf(
+      RewardsPendingError,
+    );
+
+    const throughNew = { ...d, budgetParams, refs: { ...d.refs, budgetPolicy: PUBLISHED } };
+    const swept = await buildSweep(ctx, throughNew, ADDRESSES.contractor);
+    expect(withdrawalsFrom(swept.tx, rewardAddress)).toEqual([STRAY]);
+    const references = core.deserializeTx(swept.tx).body().referenceInputs()?.values() ?? [];
+    expect(references.map((input) => input.transactionId())).toEqual([PUBLISHED.txHash]);
+
+    ledger.rewards.delete(rewardAddress);
+    const swap = await buildSwapPolicy(ctx, d, { interval: WEEK });
+    expect(certificatesOf(swap.unsignedTx)).toEqual([
+      ["UnRegistrationCertificate", oldHash],
+      ["UnRegistrationCertificate", newHash],
+      ["RegistrationCertificate", newHash],
+    ]);
+  }, 120_000);
+
   it("buildSwapPolicy reuses a published instance, runs every script by reference, and unregisters a pre-registered credential before it registers it", async () => {
     const live = await liveAccount({ published: { interval: WEEK } });
     const { ledger, ctx, d, scripts, oldHash } = live;
