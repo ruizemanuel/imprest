@@ -359,12 +359,13 @@ rewards (§9.7).
 
 The ledger sets no count of payments; a transaction's size, memory and steps do.
 A `Pay` carries up to `MAX_VENDOR_PAYMENTS` vendor payments or
-`MAX_PAYROLL_VESTINGS` payroll vestings (a mix takes a share of each): the most
-that fit within 80% of the ledger's limits in the worst case measured, with
-payments of at most one token on a policy that budgets ADA and one token. The
-builders refuse more than that, and they check the built transaction against the
-same 80%, which decides for payments of more tokens, or an account with more
-assets, than were measured. The values and the figures behind them are in
+`MAX_PAYROLL_VESTINGS` payroll vestings (a mix takes a share of each). Each is
+one less than the most that fit within 80% of the ledger's limits in the worst
+case measured, because the cost of a `Pay` moves by about a point between runs.
+The cases are payments of at most one token on a policy that budgets ADA and one
+token. The builders refuse more than that, and they check the built transaction
+against the same 80%, which decides for payments of more tokens, or an account
+with more assets, than were measured. The values and the figures behind them are in
 [`measurements.md`](./measurements.md) (§11). On-chain, only the ledger's own
 limits apply.
 
@@ -932,9 +933,11 @@ builders check that the wallet UTxO is unspent before they submit.
   payroll to the vesting script.
 - **Script employees** escape the member checks (§9.2).
 - **One UTxO per account**: its payments and deposits are sequential (§9.9).
-- **Bounded policy.** The builders refuse a policy of more than 50 payees, 30
-  employees, 10 funders or 8 budgeted assets, and an instance of more than 8
-  settle thresholds. `config_valid` compares every entry with all the others, so
+- **Bounded policy.** The account builder (`planAccount`) refuses a policy of
+  more than 50 payees, 30 employees, 10 funders or 8 budgeted assets, and an
+  instance of more than 8 settle thresholds; the builder that proposes a policy
+  change has to apply the same bounds, and does not yet.
+  `config_valid` compares every entry with all the others, so
   creating or changing a policy costs more than linearly in its lists; `Propose`
   carries two copies of the policy; and every `Pay` reads all of it. With the
   five lists full at once, the launch, `Propose` and `Apply` stay within 80% of

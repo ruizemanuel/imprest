@@ -12,8 +12,11 @@ devnet's protocol parameters). The builders keep a `Pay` within 80% of each
 (`HEADROOM`). A `Pay` has one input, the wallet UTxO, so what moves its cost
 from one `Pay` to the next is the account's state: its counters and the assets
 it holds. The count found for each scenario is measured on an account whose
-state is empty, or what the earlier measurements left, and it fits in 80%; the
-20% left is what absorbs a state that costs more.
+state is empty, or what the earlier measurements left, and it fits in 80%. A
+state that costs more can take the same count past 80%: `buildPay` then refuses
+the `Pay` and asks for it to be split, as it does for any `Pay` over the line.
+The 20% above the line is the margin to the ledger's limits, not a reserve that
+absorbs the state.
 
 ## What the pinned counts assume
 
@@ -25,6 +28,15 @@ with 80% of the ledger's limits and throws a `PayLimitError` that names the
 limit that binds and its share, and suggests splitting the payments. Scenario
 W3 below is a payment of three tokens: it fits fewer payments than the pinned
 count, and the check refuses it.
+
+A `Pay` over the ledger's own limits does not reach the check: Mesh stops it with
+its own error, and `buildPay` turns that into the same `PayLimitError`, with a
+share above 100%. On the full policy, 35 payments of seven tokens each need about
+132% of the memory (Mesh's `EXUNITS_EXCEEDED`), and 50 of them about 122% of the
+size (`TX_TOO_LARGE`). The error carries what a caller needs to offer a split
+without parsing the message: for the count of payments, what the `Pay` carries
+and what one transaction fits (`carries` and `fits`); for size, memory and steps,
+the `share` of the limit the `Pay` takes and the `allowed` one.
 
 ## How the numbers were taken
 
@@ -198,7 +210,10 @@ A `Pay` at the headroom pays about 1.9 ADA of network fee: 1_896_633 lovelace
 for 36 token payments with a settlement (W1), 1_941_547 for W3. The builders
 refuse a `Pay` whose fee is over the policy's `max_tx_fee`, so a policy that
 expects `Pay` transactions near the pinned counts needs a `max_tx_fee` of at
-least 2 ADA (the measurements use 5 ADA).
+least 2 ADA (the measurements use 5 ADA). The refusal is a `MaxTxFeeError` that
+holds the fee the `Pay` needs and the `max_tx_fee`: 35 vendor payments with a
+token and a settlement, on a policy of 20 payees whose `max_tx_fee` is 1 ADA,
+need at least 1_394_893 lovelace.
 
 ## Account creation
 
@@ -250,9 +265,12 @@ column is the size of the `Propose` that would follow, estimated as twice the
 launch size less 1_616 bytes. The constant comes from one measured pair, a
 launch of 6_398 bytes followed by a `Propose` of 11_180; for the full policy the
 estimate is 12_678 and the `Propose` measured 12_764, so it is 86 bytes short.
-The sizes of the launch below are signed with the payer and two quorum members;
-for the last row the creation table further down shows 7_477 for the same
-policy, 330 bytes more, which this grid does not explain.
+The sizes of the launch below are signed with the payer and two quorum members.
+For the last row the creation table further down shows 7_477 bytes for the same
+policy, 330 more. The gap matches the change of that launch carrying the seven
+tokens its payer holds, which the payer of the grid does not: a launch built
+offline for this policy, with and without the seven tokens in the payer's UTxO,
+differs by 334 bytes.
 
 | Payees | Employees | Funders | Budgets | Thresholds | Launch bytes | Launch memory | Launch steps | `Propose` bytes |
 |---|---|---|---|---|---|---|---|---|
@@ -294,6 +312,12 @@ With every list full, and the 8 assets paid once:
 | `Apply` | 6_835 (41.7%) | 10_535_926 (63.9%) | 5_952_102_451 (59.5%) | memory |
 
 The node's evaluation of `Propose` and `Apply` equals Mesh's.
+
+These figures are for a quorum of 2 of 3, whose two signers and the payer sign.
+Each signer the threshold requires beyond two adds about 100 bytes to `Propose`
+and to `Apply`: a verification key of 32 bytes and a signature of 64, with their
+encoding (101 bytes). With three signers `Propose` is about 12_865 bytes
+(78.5%), and each member the quorum lists adds a key hash to its script.
 
 ### Capital locked in the policy Settings
 
