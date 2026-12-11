@@ -8,8 +8,8 @@ export type TxContext = {
   payer: TxWallet;
 };
 
-// The quorum signs a Settings Propose within its validity window, and the Apply
-// is only valid once that window has closed.
+// A longer Propose window gives the quorum more time to sign and delays the Apply
+// by as much, since the Apply is only valid once the window has closed.
 export const PROPOSE_TTL_MS = 600_000;
 export const DEVNET_PROPOSE_TTL_MS = 15_000;
 
@@ -25,11 +25,9 @@ export function proposeTtlMs(ctx: Pick<TxContext, "provider">, ttlMs?: number): 
   return ttlMs;
 }
 
-/**
- * The chain's "now": the latest block's time (POSIX ms). Validity ranges built
- * from it never start ahead of the slot the node checks them against, as the
- * local clock can while the next block is pending.
- */
+// A validity range built from the latest block never starts ahead of the slot the
+// node checks it against, as one built from the local clock can while the next
+// block is pending.
 export async function chainTime(fetcher: IFetcher): Promise<number> {
   const block = await fetcher.get("blocks/latest");
   return Number(block.time) * 1000;

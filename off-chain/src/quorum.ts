@@ -81,8 +81,7 @@ export function quorumRegisterParts(q: Quorum, networkId: 0 | 1): PartEntry[] {
   ];
 }
 
-// A withdrawal must take the account's whole balance, so a quorum whose reward
-// account ever earns rewards withdraws them here.
+// A withdrawal must take the account's whole balance, rewards included.
 export function quorumWitnessParts(
   q: Quorum,
   networkId: 0 | 1,

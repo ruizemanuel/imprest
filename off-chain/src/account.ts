@@ -420,8 +420,7 @@ function publishGroups(
   return groups.map((g) => g.names);
 }
 
-// Propose and Apply copy the Settings value forward, so the launch carries the
-// min-UTxO of a datum that holds the value as both current and next.
+// Propose and Apply carry the Settings' lovelace forward and cannot lower it.
 function settingsLaunchParts(
   label: string,
   policyId: string,
@@ -571,8 +570,7 @@ async function preparedAccount(ctx: TxContext, d: AccountDeployment, i: CreateAc
   }
   if (registrations.length > 0) await build(registrations, seeds);
 
-  // A withdrawal takes the reward account's whole balance, so only the first
-  // quorum transaction withdraws it and the later ones find the account empty.
+  // A withdrawal takes the reward account's whole balance, so the first one empties it.
   let quorumRewards = await rewardBalance(ctx, quorumAccount);
   const quorumWitness = () => {
     const parts = quorumWitnessParts(d.quorum, d.networkId, quorumRewards);
@@ -898,8 +896,7 @@ export async function buildDeposit(
     })),
     depositorScripts: [depositScript],
   });
-  // The ledger makes a withdrawal take the whole balance, so stray rewards (spec §9.7) are
-  // withdrawn here and leave through the funder's change.
+  // The ledger requires a withdrawal to take the whole balance, stray rewards included (spec §9.7).
   const parts = replacingOne(
     replacingOne(
       fromLibrary,

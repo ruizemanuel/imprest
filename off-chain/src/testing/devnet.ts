@@ -40,8 +40,8 @@ if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
 // 10-minute validity range starts this far back to end inside the horizon.
 export const DEVNET_PAY_BACKDATE_MS = 400_000;
 
-// A backdated start before the current period's would plan the previous
-// period, whose end has passed, so it waits until the period is old enough.
+// A start backdated before the current period's would plan the previous period,
+// whose end has passed.
 export async function devnetPayTime(provider: YaciProvider, interval: number): Promise<number> {
   for (;;) {
     const tip = await chainTime(provider);
