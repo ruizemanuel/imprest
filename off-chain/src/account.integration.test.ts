@@ -53,7 +53,13 @@ import {
   totalValue,
 } from "./account.js";
 import { feeForCap, type Payment, periodEnd } from "./accounting.js";
-import { chainTime, DEVNET_PROPOSE_TTL_MS, isRegistered, type TxContext } from "./chain.js";
+import {
+  chainTime,
+  DEVNET_PROPOSE_TTL_MS,
+  isRegistered,
+  SLOT_MS,
+  type TxContext,
+} from "./chain.js";
 import {
   type AssetAmount,
   type AssetClass,
@@ -825,10 +831,10 @@ const settingsNfts = (d: AccountDeployment) =>
       const until = builder.timeAt(Number(body.ttl()));
       const { applyAfter } = freeze.proposal;
       expect(applyAfter).toBeGreaterThanOrEqual(freeze.building + DEVNET_PROPOSE_TTL_MS);
-      const latest = Math.max(freeze.built, from) + DEVNET_PROPOSE_TTL_MS;
+      const latest = Math.max(freeze.built, from) + DEVNET_PROPOSE_TTL_MS + SLOT_MS;
       expect(applyAfter).toBeLessThanOrEqual(latest);
-      expect(applyAfter - until).toBeGreaterThanOrEqual(0);
-      expect(applyAfter - until).toBeLessThan(1_000);
+      expect(applyAfter).toBe(until);
+      expect((applyAfter - from) % SLOT_MS).toBe(0);
       expect(until - from).toBeLessThan(60_000);
 
       const { current, next } = await settingsAt(d.accountSettings.scriptHash);
