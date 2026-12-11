@@ -1233,8 +1233,8 @@ async function proposeSettings(
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const { params } = await builder.chain();
   const validFrom = slotStart(builder, now ?? (await chainTime(ctx.provider)));
-  // The last block can be a block interval old, and that lag would come out of
-  // the quorum's time to sign. An Apply starts on a slot start, so next_apply must be one.
+  // The last block can be a block interval old, and that lag would come out of the
+  // quorum's time to sign. An Apply's lower bound is a slot start, so next_apply must be one.
   const lag = now === undefined ? Math.max(0, Date.now() - validFrom) : 0;
   const windowMs = Math.ceil((ttlMs + lag) / SLOT_MS) * SLOT_MS;
   const timing = { validFrom, applyDelay: 0, ttlMs: windowMs };
