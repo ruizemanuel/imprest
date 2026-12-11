@@ -38,6 +38,7 @@ import {
   policyConfigToData,
 } from "./data.js";
 import {
+  HEADROOM,
   MAX_BUDGETS,
   MAX_EMPLOYEES,
   MAX_FUNDERS,
@@ -45,6 +46,7 @@ import {
   MAX_PAYROLL_VESTINGS,
   MAX_SETTLE_THRESHOLDS,
   MAX_VENDOR_PAYMENTS,
+  MaxTxFeeError,
   NETWORK_LIMITS,
   type PayLimits,
   PayLimitError,
@@ -194,6 +196,15 @@ type Fixture = {
   creation: Figures[];
 };
 
+type Spec = {
+  payees: number;
+  employees: number;
+  funders: number;
+  tokens: number;
+  long: boolean;
+  maxTxFee?: bigint;
+};
+
 const SPECS = {
   base: { payees: 20, employees: 0, funders: 0, tokens: 1, long: false },
   payroll: { payees: 20, employees: 20, funders: 0, tokens: 1, long: false },
@@ -205,7 +216,8 @@ const SPECS = {
     tokens: MAX_BUDGETS - 1,
     long: true,
   },
-} as const;
+  tight: { payees: 20, employees: 0, funders: 0, tokens: 1, long: false, maxTxFee: ONE_ADA },
+} as const satisfies Record<string, Spec>;
 
 type FixtureName = keyof typeof SPECS;
 
@@ -324,19 +336,20 @@ type Scenario = {
   }
 
   async function createFixture(name: FixtureName): Promise<Fixture> {
-    const spec = SPECS[name];
+    const spec: Spec = SPECS[name];
     const payer = await freshWallet(provider, ["10", "10", "10", "10", "10"]);
     const names = Array.from({ length: spec.tokens }, (_, k) =>
       spec.long ? longName(k) : SHORT_NAME,
     );
     const tokens = await mintTo(payer.address, 4_000n * ONE_ADA, names);
     const ctx: TxContext = { provider, network, payer: payer.wallet };
-    const { config, payees, employees } = policyOf(
+    const { config: policy, payees, employees } = policyOf(
       spec.payees,
       spec.employees,
       spec.funders,
       tokens,
     );
+    const config = spec.maxTxFee === undefined ? policy : { ...policy, maxTxFee: spec.maxTxFee };
     const input = accountOf(
       config,
       [
@@ -593,6 +606,52 @@ type Scenario = {
       message: (refused as PayLimitError).message,
     });
     expect((refused as PayLimitError).share ?? 0).toBeGreaterThan(0.8);
+  }, 300_000);
+
+  it("turns what Mesh throws for a Pay over the ledger's limits into a PayLimitError, in memory and in size", async () => {
+    const fx = fixtures.corner;
+    const now = await devnetPayTime(provider, DAY);
+    const refusedAt = async (n: number): Promise<PayLimitError> => {
+      const refused = await buildPay(fx.ctx, fx.d, vendorPayments(fx, n, fx.tokens.length, false), {
+        collateral,
+        now,
+        limits: { vendorPayments: Infinity, payrollVestings: Infinity },
+      }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(PayLimitError);
+      const { bound, share, allowed } = refused as PayLimitError;
+      report(`a Pay of ${n} payments of seven tokens`, { bound, share, allowed });
+      return refused as PayLimitError;
+    };
+
+    const scripts = await refusedAt(MAX_VENDOR_PAYMENTS);
+    expect(scripts.bound).toBe("memory");
+    expect(scripts.share ?? 0).toBeGreaterThan(1);
+    expect(scripts.allowed).toBe(HEADROOM);
+
+    const bytes = await refusedAt(50);
+    expect(bytes.bound).toBe("size");
+    expect(bytes.share ?? 0).toBeGreaterThan(1);
+    expect(bytes.allowed).toBe(HEADROOM);
+  }, 300_000);
+
+  it("refuses a Pay whose fee is above the maxTxFee of the policy with a MaxTxFeeError", async () => {
+    const fx = fixtures.tight;
+    const now = await devnetPayTime(provider, DAY);
+    const payments = vendorPayments(fx, MAX_VENDOR_PAYMENTS, 1, true);
+    const refused = await buildPay(fx.ctx, fx.d, payments, { collateral, now }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    report("a Pay above the maxTxFee", {
+      maxTxFee: fx.config.maxTxFee,
+      error: refused instanceof Error ? { name: refused.name, message: refused.message } : "built",
+    });
+    expect(refused).toBeInstanceOf(MaxTxFeeError);
+    expect((refused as MaxTxFeeError).max).toBe(ONE_ADA);
+    expect((refused as MaxTxFeeError).needed).toBeGreaterThan(ONE_ADA);
   }, 300_000);
 
   it("keeps a mix whose shares of both limits add up to one within the headroom", async () => {

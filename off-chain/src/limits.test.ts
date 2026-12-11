@@ -16,6 +16,8 @@ import {
   MAX_PAYROLL_VESTINGS,
   MAX_SETTLE_THRESHOLDS,
   MAX_VENDOR_PAYMENTS,
+  MaxTxFeeError,
+  maxTxFeeErrorOf,
   NETWORK_LIMITS,
   PAY_LIMITS,
   PayLimitError,
@@ -103,6 +105,34 @@ describe("assertPayWithinLimits", () => {
     expect(() => mix(10, 1)).toThrow(/split it across transactions/);
   });
 
+  it("reports what the Pay carries and what one transaction fits, so a caller can split it", () => {
+    const limits = { vendorPayments: 10, payrollVestings: 4 };
+    const refused = (payments: Payment[]): PayLimitError => {
+      try {
+        assertPayWithinLimits(payments, limits);
+      } catch (error) {
+        if (error instanceof PayLimitError) return error;
+        throw error;
+      }
+      throw new Error("The Pay was accepted");
+    };
+
+    const vendors = refused(some(vendor, 11));
+    expect(vendors.bound).toBe("vendor payments");
+    expect(vendors.carries).toEqual({ vendorPayments: 11, payrollVestings: 0 });
+    expect(vendors.fits).toEqual(limits);
+    expect(vendors.share).toBeUndefined();
+
+    const vestings = refused(some(payroll, 5));
+    expect(vestings.bound).toBe("payroll vestings");
+    expect(vestings.carries).toEqual({ vendorPayments: 0, payrollVestings: 5 });
+
+    const mix = refused([...some(vendor, 6), ...some(payroll, 2)]);
+    expect(mix.bound).toBe("vendor payments and payroll vestings");
+    expect(mix.carries).toEqual({ vendorPayments: 6, payrollVestings: 2 });
+    expect(mix.fits).toEqual(limits);
+  });
+
   it("takes the limits as an argument, so a measurement can go past the pinned ones", () => {
     const unlimited = { vendorPayments: Infinity, payrollVestings: Infinity };
     expect(() =>
@@ -137,6 +167,9 @@ describe("assertTxWithinLimits", () => {
     expect(size.bound).toBe("size");
     expect(size.message).toMatch(/80\.0% of the size a transaction may use.*most allowed is 80\.0%/);
 
+    expect(size.allowed).toBe(HEADROOM);
+    expect(size.carries).toBeUndefined();
+
     const memory = refusal({ ...edge, mem: edge.mem + 1n });
     expect(memory.bound).toBe("memory");
     expect(memory.share).toBeCloseTo(0.8, 6);
@@ -157,6 +190,7 @@ describe("assertTxWithinLimits", () => {
     const used = { size: 10_000, mem: 1n, steps: 1n };
     expect(() => assertTxWithinLimits(used)).not.toThrow();
     expect(refusal(used, 0.5).bound).toBe("size");
+    expect(refusal(used, 0.5).allowed).toBe(0.5);
     expect(() => assertTxWithinLimits({ ...edge, mem: 99_000_000n }, Infinity)).not.toThrow();
   });
 });
@@ -171,6 +205,29 @@ describe("payLimitErrorOf", () => {
     expect((error as PayLimitError).bound).toBe("memory");
     expect((error as PayLimitError).share).toBeCloseTo(2, 9);
     expect((error as PayLimitError).message).toMatch(/200\.0% of the memory/);
+    expect((error as PayLimitError).allowed).toBe(HEADROOM);
+  });
+
+  it("turns a transaction over the ledger's size into a PayLimitError, whatever the headroom", () => {
+    for (const cause of ["selection", "parts"] as const) {
+      const tooLarge = new TxBuildError("TX_TOO_LARGE", "the transaction is too large", {
+        details: { size: 20_480, maxTxSize: 16_384, cause },
+      });
+      const error = payLimitErrorOf(tooLarge) as PayLimitError;
+      expect(error).toBeInstanceOf(PayLimitError);
+      expect(error.bound).toBe("size");
+      expect(error.share).toBeCloseTo(1.25, 9);
+      expect(error.allowed).toBe(HEADROOM);
+      expect(error.message).toMatch(/125\.0% of the size a transaction may have.*split it/);
+      expect((payLimitErrorOf(tooLarge, 0.5) as PayLimitError).allowed).toBe(0.5);
+    }
+  });
+
+  it("leaves a transaction that is too large for its reference scripts as it was", () => {
+    const scripts = new TxBuildError("TX_TOO_LARGE", "the reference scripts are too large", {
+      details: { size: 250_000, maxTxSize: 204_800, cause: "referenceScripts" },
+    });
+    expect(payLimitErrorOf(scripts)).toBe(scripts);
   });
 
   it("leaves every other error as it was", () => {
@@ -180,6 +237,30 @@ describe("payLimitErrorOf", () => {
       details: { coin: 1n, minCoin: 2n },
     });
     expect(payLimitErrorOf(unrelated)).toBe(unrelated);
+  });
+});
+
+describe("maxTxFeeErrorOf", () => {
+  const tooLow = (fee: bigint, minFee: bigint) =>
+    new TxBuildError("FEE_TOO_LOW", "the fee is below the minimum", { details: { fee, minFee } });
+
+  it("turns a fee below what the Pay needs, when it is also above maxTxFee, into a MaxTxFeeError", () => {
+    const error = maxTxFeeErrorOf(tooLow(1_000_000n, 1_896_633n), 1_000_000n);
+    expect(error).toBeInstanceOf(MaxTxFeeError);
+    expect((error as MaxTxFeeError).needed).toBe(1_896_633n);
+    expect((error as MaxTxFeeError).max).toBe(1_000_000n);
+    expect((error as MaxTxFeeError).message).toBe(
+      "The Pay needs a network fee of at least 1896633 lovelace, above the policy's maxTxFee " +
+        "of 1000000: raise maxTxFee with a policy change, or split the payments",
+    );
+  });
+
+  it("leaves a minimum fee that maxTxFee covers, and every other error, as it was", () => {
+    const covered = tooLow(800_000n, 900_000n);
+    expect(maxTxFeeErrorOf(covered, 1_000_000n)).toBe(covered);
+    expect(maxTxFeeErrorOf(covered, 900_000n)).toBe(covered);
+    const other = new Error("something else");
+    expect(maxTxFeeErrorOf(other, 1n)).toBe(other);
   });
 });
 

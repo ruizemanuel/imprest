@@ -52,15 +52,44 @@ export type PayLimitBound =
   | "memory"
   | "steps";
 
+export type PayLimitDetail = {
+  share?: number;
+  allowed?: number;
+  carries?: PayCounts;
+  fits?: PayCounts;
+};
+
 export class PayLimitError extends Error {
   override readonly name = "PayLimitError";
+  readonly share: number | undefined;
+  readonly allowed: number | undefined;
+  readonly carries: PayCounts | undefined;
+  readonly fits: PayCounts | undefined;
 
   constructor(
     readonly bound: PayLimitBound,
     message: string,
-    readonly share?: number,
+    detail: PayLimitDetail = {},
   ) {
     super(message);
+    this.share = detail.share;
+    this.allowed = detail.allowed;
+    this.carries = detail.carries;
+    this.fits = detail.fits;
+  }
+}
+
+export class MaxTxFeeError extends Error {
+  override readonly name = "MaxTxFeeError";
+
+  constructor(
+    readonly needed: bigint,
+    readonly max: bigint,
+  ) {
+    super(
+      `The Pay needs a network fee of at least ${needed} lovelace, above the policy's ` +
+        `maxTxFee of ${max}: raise maxTxFee with a policy change, or split the payments`,
+    );
   }
 }
 
@@ -87,11 +116,16 @@ export function assertPayWithinLimits(
   const room = vendors / limits.vendorPayments + vestings / limits.payrollVestings;
   if (room <= 1 + SHARE_TOLERANCE) return;
 
+  const detail: PayLimitDetail = {
+    carries: { vendorPayments: vendors, payrollVestings: vestings },
+    fits: { vendorPayments: limits.vendorPayments, payrollVestings: limits.payrollVestings },
+  };
   if (vestings === 0) {
     throw new PayLimitError(
       "vendor payments",
       `A Pay carries ${vendors} vendor payments, and one transaction was measured to fit at ` +
         `most ${limits.vendorPayments}: ${SPLIT}`,
+      detail,
     );
   }
   if (vendors === 0) {
@@ -99,6 +133,7 @@ export function assertPayWithinLimits(
       "payroll vestings",
       `A Pay carries ${vestings} payroll vestings, and one transaction was measured to fit at ` +
         `most ${limits.payrollVestings}: ${SPLIT}`,
+      detail,
     );
   }
   throw new PayLimitError(
@@ -107,6 +142,7 @@ export function assertPayWithinLimits(
       `more than one transaction holds: ${limits.vendorPayments} vendor payments, or ` +
       `${limits.payrollVestings} payroll vestings, or a mix whose shares of each add up to ` +
       `one: ${SPLIT}`,
+    detail,
   );
 }
 
@@ -145,23 +181,48 @@ export function assertTxWithinLimits(used: TxUsage, headroom: number = HEADROOM)
     binding.bound,
     `The Pay takes ${percent(binding.share)} of ${binding.what} a transaction may use, and the ` +
       `most allowed is ${percent(headroom)}: ${SPLIT}`,
-    binding.share,
+    { share: binding.share, allowed: headroom },
   );
 }
 
-// Mesh stops at the ledger's limit before it reports what a Pay needs.
-export function payLimitErrorOf(error: unknown): unknown {
-  if (!TxBuildError.is(error, "EXUNITS_EXCEEDED")) return error;
-  const { mem, steps } = error.details as { mem: bigint; steps: bigint };
-  const memory = Number(mem) / Number(NETWORK_LIMITS.maxTxMem);
-  const cpu = Number(steps) / Number(NETWORK_LIMITS.maxTxSteps);
-  const [bound, what, share] =
-    memory >= cpu ? (["memory", "the memory", memory] as const) : (["steps", "the CPU steps", cpu] as const);
-  return new PayLimitError(
-    bound,
-    `The scripts of the Pay need ${percent(share)} of ${what} a transaction may use: ${SPLIT}`,
-    share,
-  );
+// Mesh stops at the ledger's limits before it reports what a Pay needs. The reference scripts
+// it reads do not change with the payments, so that cause of TX_TOO_LARGE stays as it is.
+export function payLimitErrorOf(error: unknown, headroom: number = HEADROOM): unknown {
+  if (TxBuildError.is(error, "EXUNITS_EXCEEDED")) {
+    const { mem, steps } = error.details as { mem: bigint; steps: bigint };
+    const memory = Number(mem) / Number(NETWORK_LIMITS.maxTxMem);
+    const cpu = Number(steps) / Number(NETWORK_LIMITS.maxTxSteps);
+    const [bound, what, share] =
+      memory >= cpu
+        ? (["memory", "the memory", memory] as const)
+        : (["steps", "the CPU steps", cpu] as const);
+    return new PayLimitError(
+      bound,
+      `The scripts of the Pay need ${percent(share)} of ${what} a transaction may use: ${SPLIT}`,
+      { share, allowed: headroom },
+    );
+  }
+  if (TxBuildError.is(error, "TX_TOO_LARGE")) {
+    const { size, maxTxSize, cause } = error.details as {
+      size: number;
+      maxTxSize: number;
+      cause: string;
+    };
+    if (cause === "referenceScripts") return error;
+    const share = size / maxTxSize;
+    return new PayLimitError(
+      "size",
+      `The Pay needs ${percent(share)} of the size a transaction may have: ${SPLIT}`,
+      { share, allowed: headroom },
+    );
+  }
+  return error;
+}
+
+export function maxTxFeeErrorOf(error: unknown, maxTxFee: bigint): unknown {
+  if (!TxBuildError.is(error, "FEE_TOO_LOW")) return error;
+  const { minFee } = error.details as { fee: bigint; minFee: bigint };
+  return minFee > maxTxFee ? new MaxTxFeeError(minFee, maxTxFee) : error;
 }
 
 export function assertConfigWithinLimits(

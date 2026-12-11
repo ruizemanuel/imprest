@@ -29,6 +29,7 @@ import {
   MAX_EMPLOYEES,
   MAX_FUNDERS,
   MAX_PAYEES,
+  MAX_PAYROLL_VESTINGS,
   MAX_SETTLE_THRESHOLDS,
   MAX_VENDOR_PAYMENTS,
   PayLimitError,
@@ -202,6 +203,11 @@ describe("the limits a Pay was measured with", () => {
 
     const refused = buildPay(ctx, d, payments(MAX_VENDOR_PAYMENTS + 1), { collateral });
     await expect(refused).rejects.toBeInstanceOf(PayLimitError);
+    await expect(refused).rejects.toMatchObject({
+      bound: "vendor payments",
+      carries: { vendorPayments: MAX_VENDOR_PAYMENTS + 1, payrollVestings: 0 },
+      fits: { vendorPayments: MAX_VENDOR_PAYMENTS, payrollVestings: MAX_PAYROLL_VESTINGS },
+    });
     await expect(refused).rejects.toThrow(
       new RegExp(`${MAX_VENDOR_PAYMENTS + 1} vendor payments.*at most ${MAX_VENDOR_PAYMENTS}`),
     );
