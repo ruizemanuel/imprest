@@ -32,6 +32,7 @@ import {
   type AccountDeployment,
   buildCancel,
   buildClaim,
+  buildDeposit,
   buildPay,
   createAccountTxs,
   type CreateAccountInput,
@@ -49,10 +50,11 @@ import {
   type PolicyState,
   settingsDatumFromCbor,
   walletConfigFromJson,
+  walletDatumFromCbor,
 } from "./data.js";
 import { waitUntil } from "./node.js";
 import { allQuorumScript, type Quorum, signInTurn } from "./quorum.js";
-import { scriptHash, scriptStoreAddress } from "./scripts.js";
+import { fundedDepositScript, scriptHash, scriptStoreAddress } from "./scripts.js";
 import { fetchReferenceUtxos } from "./store.js";
 import {
   canRunDevnet,
@@ -310,6 +312,7 @@ function spentInputs(txHex: string): TxInput[] {
     let treasury: { wallet: MeshWallet; address: string };
     let paying: TxContext;
     let employee: { wallet: MeshWallet; address: string; keyHash: string };
+    let funder: { wallet: MeshWallet; address: string; keyHash: string };
     let d: AccountDeployment;
     let token: AssetClass;
     let start: number;
@@ -373,6 +376,7 @@ function spentInputs(txHex: string): TxInput[] {
     beforeAll(async () => {
       treasury = await freshWallet(provider, ["10", "10", "10", "10", "10", "1000"]);
       employee = await freshWallet(provider, ["10", "10"]);
+      funder = await freshWallet(provider, ["30", "30"]);
       paying = { provider, network: ctx.network, payer: treasury.wallet };
       token = await mintTokenTo(treasury.address);
 
@@ -388,7 +392,7 @@ function spentInputs(txHex: string): TxInput[] {
           recoveryGrace: 60_000,
         },
         maxTxFee: 2n * ONE_ADA,
-        funders: [],
+        funders: [funder.keyHash],
       };
       d = await createAccount(
         {
@@ -420,6 +424,80 @@ function spentInputs(txHex: string): TxInput[] {
       }) as [typeof claimable, typeof recoverable];
       [claimable, recoverable] = [first, second];
     }, 600_000);
+
+    describe("funded deposits", () => {
+      let outsider: { wallet: MeshWallet; address: string; keyHash: string };
+
+      const fundedDepositHash = () => scriptHash(fundedDepositScript(d.depositParams));
+
+      const rejectedByFundedDeposit = () => ({
+        code: "EVALUATION_FAILED",
+        part: "withdrawal",
+        message: expect.stringContaining(fundedDepositHash()),
+      });
+
+      async function freshAccountState() {
+        CachedFetcher.wrap(provider).clearVolatile();
+        return fetchAccountState(paying, d);
+      }
+
+      beforeAll(async () => {
+        outsider = await freshWallet(provider, ["20"]);
+        const funded = await new TxBuilder({ network: ctx.network, provider }).build(
+          [
+            output({
+              address: funder.address,
+              value: { lovelace: 20n * ONE_ADA, [unitOf(token)]: 10_000n },
+            }),
+          ],
+          { payer: treasury.wallet },
+        );
+        await waitTx(provider, await signAndSubmit(funded));
+        CachedFetcher.wrap(provider).clearVolatile();
+      }, 120_000);
+
+      it("accepts a deposit signed by a funder", async () => {
+        const gift = [...ada(25n * ONE_ADA), { asset: token, amount: 2_000n }];
+        const before = await fetchAccountState(paying, d);
+        const built = await buildDeposit(paying, d, funder.wallet, gift);
+        expect([attachedScripts(built.tx), referenceInputs(built.tx)]).toEqual([0, 3]);
+        expect(spentInputs(built.tx)).toContainEqual(before.walletUtxo.input);
+
+        const txHash = await signAndSubmit(built);
+        await waitTx(provider, txHash);
+        CachedFetcher.wrap(provider).clearVolatile();
+
+        const after = await fetchAccountState(paying, d);
+        expect(after.walletUtxo.input.txHash).toBe(txHash);
+        expect(valueOf(after.walletUtxo)).toEqual({
+          ...valueOf(before.walletUtxo),
+          lovelace: String(amountIn(before.walletUtxo, "lovelace") + 25n * ONE_ADA),
+          [unitOf(token)]: String(amountIn(before.walletUtxo, unitOf(token)) + 2_000n),
+        });
+        expect(after.walletUtxo.output.plutusData).toBe(before.walletUtxo.output.plutusData);
+        expect(after.state).toEqual(before.state);
+        const { depositors } = walletDatumFromCbor(after.walletUtxo.output.plutusData!);
+        expect(depositors).toEqual([{ scriptHash: fundedDepositHash(), data: { int: 0n } }]);
+      }, 120_000);
+
+      it("rejects a zero-value deposit from a third party", async () => {
+        const before = await freshAccountState();
+        await expect(buildDeposit(paying, d, outsider.wallet, [])).rejects.toMatchObject(
+          rejectedByFundedDeposit(),
+        );
+        expect(await freshAccountState()).toEqual(before);
+      }, 120_000);
+
+      it("rejects depositing an unbudgeted token", async () => {
+        const stray = await mintTokenTo(funder.address);
+        const before = await freshAccountState();
+        await buildDeposit(paying, d, funder.wallet, [{ asset: token, amount: 1n }]);
+        await expect(
+          buildDeposit(paying, d, funder.wallet, [{ asset: stray, amount: 100n }]),
+        ).rejects.toMatchObject(rejectedByFundedDeposit());
+        expect(await freshAccountState()).toEqual(before);
+      }, 120_000);
+    });
 
     it("refuses payroll the policy does not allow before it builds a Pay", async () => {
       const options = await payOptions();

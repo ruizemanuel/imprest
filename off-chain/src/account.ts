@@ -19,7 +19,10 @@ import {
   vestingScript,
   vestingScriptAddress,
   walletConfigToData,
+  type WalletDatum,
   walletDatumToData,
+  walletDepositParts,
+  walletDepositRedeemer,
   walletMintRedeemer,
   walletSpendRedeemer,
 } from "@contracts-library/meshjs";
@@ -29,6 +32,7 @@ import {
   core,
   type Data,
   deserializeAddress,
+  guard,
   mConStr0,
   minCoin,
   mint,
@@ -38,10 +42,12 @@ import {
   type PartEntry,
   type PlutusScript,
   type Protocol,
+  referenceInput,
   serializeRewardAddress,
   spend,
   TxBuilder,
   type TxInput,
+  type TxPart,
   type TxWallet,
   type Utxo,
   type UTxO,
@@ -113,7 +119,7 @@ export type RefName =
   | "accountSettings"
   | "vesting";
 
-type OwnRefName = Exclude<RefName, "vesting">;
+export type OwnRefName = Exclude<RefName, "vesting">;
 
 export type PayrollPayment = Extract<Payment, { kind: "payroll" }>;
 
@@ -164,6 +170,7 @@ const SLOT_MS = 1_000;
 const MAX_QUANTITY = 2n ** 64n - 1n;
 const BUDGET_PAY: Data = mConStr0([]);
 const PUBLISH: Data = mConStr0([]);
+const FUND: Data = mConStr0([]);
 const WALLET_OUTPUT = "wallet";
 
 const networkIdOf = (ctx: Pick<TxContext, "network">): 0 | 1 =>
@@ -219,7 +226,7 @@ function walletScript(
   });
 }
 
-function accountScripts(d: AccountDeployment): Record<OwnRefName, PlutusScript> {
+export function accountScripts(d: AccountDeployment): Record<OwnRefName, PlutusScript> {
   const quorum = quorumCredential(d.quorum);
   return {
     wallet: walletScript(d.wallet.seed, d.accountSettings.scriptHash, quorum),
@@ -230,18 +237,24 @@ function accountScripts(d: AccountDeployment): Record<OwnRefName, PlutusScript> 
   };
 }
 
-function delegatedHashes(d: AccountDeployment): { budget: string; deposit: string } {
+type DelegatedHashes = { budget: string; deposit: string };
+
+function delegatedHashes(d: AccountDeployment): DelegatedHashes {
   return {
     budget: scriptHash(budgetPolicyScript(d.budgetParams)),
     deposit: scriptHash(fundedDepositScript(d.depositParams)),
   };
 }
 
-function walletDatum(hashes: { budget: string; deposit: string }, state: PolicyState): Data {
-  return walletDatumToData({
+function walletDatumOf(hashes: DelegatedHashes, state: PolicyState): WalletDatum {
+  return {
     spenders: [{ scriptHash: hashes.budget, data: policyStateToData(state) }],
     depositors: [{ scriptHash: hashes.deposit, data: 0 }],
-  });
+  };
+}
+
+function walletDatum(hashes: DelegatedHashes, state: PolicyState): Data {
+  return walletDatumToData(walletDatumOf(hashes, state));
 }
 
 function deploymentFor(
@@ -768,6 +781,64 @@ export async function buildPay(
   throw new Error(`The payment's minimum fee kept rising past ${fee - FEE_MARGIN} lovelace`);
 }
 
+export async function buildDeposit(
+  ctx: TxContext,
+  d: AccountDeployment,
+  funder: TxWallet,
+  assets: AssetAmount[],
+): Promise<BuiltTx> {
+  const funderKey = paymentKeyOf(await funder.getChangeAddress());
+  if (funderKey === "") {
+    throw new Error("The funder's change address has no payment key to sign with");
+  }
+  const depositScript = fundedDepositScript(d.depositParams);
+  const [{ walletUtxo, state }, policySettings, [walletRef, depositRef], rewards] =
+    await Promise.all([
+      fetchAccountState(ctx, d),
+      settingsUtxo(ctx, d, d.policySettings.scriptHash),
+      referenceUtxos(ctx, d, ["wallet", "fundedDeposit"]),
+      rewardBalance(ctx, scriptRewardAddress(depositScript, d.networkId)),
+    ]);
+
+  const fromLibrary = walletDepositParts({
+    script: walletScript(d.wallet.seed, d.accountSettings.scriptHash, quorumCredential(d.quorum)),
+    walletUtxo,
+    datum: walletDatumOf(delegatedHashes(d), state),
+    deposit: canonicalAmounts(assets).map(({ asset, amount }) => ({
+      unit: unitOf(asset),
+      quantity: String(amount),
+    })),
+    depositorScripts: [depositScript],
+  });
+  // The ledger makes a withdrawal take the whole balance, so stray rewards (spec §9.7) are
+  // withdrawn here and leave through the funder's change.
+  const parts = replacingOne(
+    replacingOne(
+      fromLibrary,
+      "spend",
+      spend.plutus({
+        utxo: walletUtxo,
+        script: { reference: walletRef! },
+        redeemer: { data: (tx) => walletDepositRedeemer(tx.output(WALLET_OUTPUT)) },
+      }),
+    ),
+    "withdrawal",
+    withdrawal.plutus({
+      script: { reference: depositRef! },
+      redeemer: { data: FUND },
+      amount: rewards,
+    }),
+  );
+
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const built = await builder.build(
+    [parts, guard.pubKey({ keyHash: funderKey }), referenceInput({ utxo: policySettings })],
+    { payer: funder },
+  );
+  await assertFresh(ctx, [walletUtxo.input]);
+  return built;
+}
+
 const sameCredential = (a: Credential, b: Credential) => a.kind === b.kind && a.hash === b.hash;
 
 export function assertPayrollPayable(
@@ -878,16 +949,40 @@ function vestingDatumOf(utxo: UTxO): VestingDatum {
   return vestingDatumFromCbor(plutusData);
 }
 
+function flattened(entries: readonly PartEntry[]): TxPart[] {
+  return entries.flatMap((entry) => {
+    if (!entry) return [];
+    return "kind" in entry ? [entry] : flattened(entry);
+  });
+}
+
+export function replacingOne(
+  parts: readonly PartEntry[],
+  kind: TxPart["kind"],
+  replacement: TxPart,
+): TxPart[] {
+  let replaced = 0;
+  const result = flattened(parts).map((part) => {
+    if (part.kind !== kind) return part;
+    replaced += 1;
+    return replacement;
+  });
+  if (replaced !== 1) {
+    throw new Error(`Expected one ${kind} part from the library to replace, found ${replaced}`);
+  }
+  return result;
+}
+
 function throughReference(
   parts: PartEntry[],
   vestingUtxo: UTxO,
   reference: UTxO,
   redeemer: Data,
 ): PartEntry[] {
-  return parts.map((part) =>
-    typeof part === "object" && part !== null && "kind" in part && part.kind === "spend"
-      ? spend.plutus({ utxo: vestingUtxo, script: { reference }, redeemer: { data: redeemer } })
-      : part,
+  return replacingOne(
+    parts,
+    "spend",
+    spend.plutus({ utxo: vestingUtxo, script: { reference }, redeemer: { data: redeemer } }),
   );
 }
 

@@ -1,9 +1,12 @@
 import {
   type Credential,
+  SETTINGS_TOKEN_NAME,
+  settingsDatumToData,
   type VestingDatum,
   vestingDatumToData,
   vestingScript,
   vestingScriptAddress,
+  walletDatumToData,
 } from "@contracts-library/meshjs";
 import {
   core,
@@ -14,18 +17,24 @@ import {
   deserializeAddress,
   type IFetcher,
   MeshWallet,
+  output,
   resolveTxHash,
   serializeData,
   serializeRewardAddress,
+  spend,
+  toMeshUtxo,
+  type TxWallet,
   type UTxO,
   type YaciProvider,
 } from "@meshsdk/core";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  accountScripts,
   assertPayrollPayable,
   buildCancel,
   buildClaim,
+  buildDeposit,
   buildPay,
   configWarnings,
   createAccountTxs,
@@ -33,10 +42,17 @@ import {
   payrollPayment,
   type PayrollPayment,
   planAccount,
+  replacingOne,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
 import type { TxContext } from "./chain.js";
-import type { AssetAmount, PolicyConfig } from "./data.js";
+import {
+  type AssetAmount,
+  EMPTY_STATE,
+  type PolicyConfig,
+  policyConfigToData,
+  policyStateToData,
+} from "./data.js";
 import {
   type ConfigLimits,
   MAX_BUDGETS,
@@ -50,7 +66,7 @@ import {
 } from "./limits.js";
 import type { ChainProvider } from "./node.js";
 import { allQuorumScript, type Quorum, quorumCredential, quorumRewardAddress } from "./quorum.js";
-import { scriptHash, scriptStoreAddress } from "./scripts.js";
+import { scriptHash, scriptRewardAddress, scriptStoreAddress } from "./scripts.js";
 import { DEVNET_PAY_BACKDATE_MS, devnetPayTime } from "./testing/devnet.js";
 import {
   ADA,
@@ -585,4 +601,140 @@ describe("a claim or a cancel refused before it is built", () => {
       ),
     ).rejects.toThrow(/locker .* not the quorum/);
   }, 120_000);
+});
+
+describe("a deposit built offline", () => {
+  const funderKey = keyHash("funder", 0);
+  const funderAddress = core
+    .buildBaseAddress(0, funderKey as never, keyHash("stake", 0) as never)
+    .toAddress()
+    .toBech32();
+  const funder = { getChangeAddress: async () => funderAddress };
+  const WALLET_VALUE = 50n * ONE_ADA;
+  const FUNDER_VALUE = 100n * ONE_ADA;
+  const GIFT = 5n * ONE_ADA;
+
+  async function depositing(rewards: bigint, signer: TxWallet = funder) {
+    const config = { ...fixtureConfig(), funders: [funderKey] };
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n], config);
+    const d = await planAccount(ctx, input);
+    const scripts = accountScripts(d);
+    const hashes = {
+      budget: scriptHash(scripts.budgetPolicy),
+      deposit: scriptHash(scripts.fundedDeposit),
+    };
+
+    const published = (name: "wallet" | "fundedDeposit", txHash: string) => {
+      d.refs[name] = { txHash, outputIndex: 0 };
+      ledger.utxos.push(
+        toMeshUtxo({
+          txHash,
+          outputIndex: 0,
+          address: d.refAddress,
+          value: { lovelace: 30n * ONE_ADA },
+          script: {
+            type: "plutus",
+            version: "V3",
+            code: scripts[name].code,
+            hash: scriptHash(scripts[name]),
+          },
+        }),
+      );
+    };
+    published("wallet", "a1".repeat(32));
+    published("fundedDeposit", "a2".repeat(32));
+
+    const settingsNft = d.policySettings.scriptHash + SETTINGS_TOKEN_NAME;
+    ledger.utxos.push({
+      input: { txHash: "a3".repeat(32), outputIndex: 0 },
+      output: {
+        address: core.scriptHashToBech32(d.policySettings.scriptHash, undefined, 0),
+        amount: [
+          { unit: "lovelace", quantity: String(3n * ONE_ADA) },
+          { unit: settingsNft, quantity: "1" },
+        ],
+        plutusData: serializeData(
+          settingsDatumToData({
+            current: policyConfigToData(config),
+            next: null,
+            nextApply: null,
+          }),
+        ),
+      },
+    });
+    ledger.utxos.push({
+      input: { txHash: "a4".repeat(32), outputIndex: 0 },
+      output: {
+        address: d.wallet.address,
+        amount: [
+          { unit: "lovelace", quantity: String(WALLET_VALUE) },
+          { unit: d.wallet.scriptHash + d.wallet.tokenName, quantity: "1" },
+        ],
+        plutusData: serializeData(
+          walletDatumToData({
+            spenders: [{ scriptHash: hashes.budget, data: policyStateToData(EMPTY_STATE) }],
+            depositors: [{ scriptHash: hashes.deposit, data: 0 }],
+          }),
+        ),
+      },
+    });
+    ledger.utxos.push({
+      input: { txHash: "f1".repeat(32), outputIndex: 0 },
+      output: {
+        address: funderAddress,
+        amount: [{ unit: "lovelace", quantity: String(FUNDER_VALUE) }],
+      },
+    });
+    const rewardAddress = scriptRewardAddress(scripts.fundedDeposit, 0);
+    ledger.rewards.set(rewardAddress, rewards);
+
+    const built = await buildDeposit(ctx, d, signer, [{ asset: ADA, amount: GIFT }]);
+    return { built, d, rewardAddress };
+  }
+
+  it("runs both scripts from references and signs for the funder", async () => {
+    const { built } = await depositing(0n);
+    const tx = core.deserializeTx(built.tx);
+    expect(tx.witnessSet().plutusV3Scripts()?.values().length ?? 0).toBe(0);
+    expect(tx.body().referenceInputs()?.values().length).toBe(3);
+    expect(tx.body().requiredSigners()?.toCore()).toEqual([funderKey]);
+  }, 120_000);
+
+  it("pays the stray rewards of funded_deposit into the funder's change", async () => {
+    const stray = 3n * ONE_ADA;
+    const { built, rewardAddress } = await depositing(stray);
+    expect(withdrawalsFrom(built.tx, rewardAddress)).toEqual([stray]);
+
+    const toFunder = core
+      .deserializeTx(built.tx)
+      .body()
+      .outputs()
+      .filter((out) => out.address().toBech32() === funderAddress)
+      .reduce((sum, out) => sum + out.amount().coin(), 0n);
+    expect(toFunder).toBe(FUNDER_VALUE + stray - GIFT - built.fee);
+  }, 120_000);
+
+  it("refuses a funder whose change address holds no payment key", async () => {
+    await expect(
+      depositing(0n, { getChangeAddress: async () => ADDRESSES.script }),
+    ).rejects.toThrow(/no payment key/);
+  }, 120_000);
+});
+
+describe("replacing the part a library helper attaches a script to", () => {
+  const spending = (outputIndex: number) =>
+    spend.pubKey({ utxo: { txHash: "ab".repeat(32), outputIndex } });
+  const [first, second] = [spending(0), spending(1)];
+  const payment = output({ address: ADDRESSES.vendor, value: { lovelace: 2n * ONE_ADA } });
+
+  it("replaces the one part of its kind, in place, inside nested lists", () => {
+    expect(replacingOne([[false, first], payment], "spend", second)).toEqual([second, payment]);
+  });
+
+  it("refuses a list with no part of the kind or with two", () => {
+    expect(() => replacingOne([payment], "spend", second)).toThrow(/one spend part .* found 0/);
+    expect(() => replacingOne([first, [payment, second]], "spend", first)).toThrow(
+      /one spend part .* found 2/,
+    );
+  });
 });
