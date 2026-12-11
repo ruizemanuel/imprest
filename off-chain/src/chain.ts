@@ -1,4 +1,3 @@
-import { DEFAULT_PROPOSE_TTL_MS } from "@contracts-library/meshjs";
 import { type IFetcher, type NetworkInput, type TxWallet, YaciProvider } from "@meshsdk/core";
 
 import type { ChainProvider } from "./node.js";
@@ -9,11 +8,21 @@ export type TxContext = {
   payer: TxWallet;
 };
 
-// A Settings apply is only valid once the propose validity window has closed.
+// The quorum signs a Settings Propose within its validity window, and the Apply
+// is only valid once that window has closed.
+export const PROPOSE_TTL_MS = 600_000;
 export const DEVNET_PROPOSE_TTL_MS = 15_000;
 
-export function proposeTtlMs(ctx: Pick<TxContext, "provider">): number {
-  return ctx.provider instanceof YaciProvider ? DEVNET_PROPOSE_TTL_MS : DEFAULT_PROPOSE_TTL_MS;
+export function proposeTtlMs(ctx: Pick<TxContext, "provider">, ttlMs?: number): number {
+  if (ttlMs === undefined) {
+    return ctx.provider instanceof YaciProvider ? DEVNET_PROPOSE_TTL_MS : PROPOSE_TTL_MS;
+  }
+  if (!Number.isInteger(ttlMs) || ttlMs <= 0) {
+    throw new Error(
+      `The Propose window ttlMs must be a positive whole number of milliseconds, got ${ttlMs}`,
+    );
+  }
+  return ttlMs;
 }
 
 /**

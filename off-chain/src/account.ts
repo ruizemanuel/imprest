@@ -1152,6 +1152,7 @@ async function proposeSettings(
   d: AccountDeployment,
   name: SettingsName,
   next: Data,
+  ttlMs: number,
   now?: number,
 ): Promise<SettingsProposal> {
   const { utxo, reference, rewards, datum } = await settingsInputs(ctx, d, name);
@@ -1164,11 +1165,11 @@ async function proposeSettings(
   }
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const { params } = await builder.chain();
-  const timing = {
-    validFrom: slotStart(builder, now ?? (await chainTime(ctx.provider))),
-    applyDelay: 0,
-    ttlMs: proposeTtlMs(ctx),
-  };
+  const validFrom = slotStart(builder, now ?? (await chainTime(ctx.provider)));
+  // The last block can be a block interval old, and that lag would come out of
+  // the quorum's time to sign.
+  const lag = now === undefined ? Math.max(0, Date.now() - validFrom) : 0;
+  const timing = { validFrom, applyDelay: 0, ttlMs: ttlMs + lag };
   const { nextApply } = proposalTiming(timing);
   const proposed = settingsDatumToData({ current, next, nextApply });
   const { lovelace: held = 0n, ...tokens } = heldValue(utxo);
@@ -1265,9 +1266,11 @@ export async function proposeAccountConfig(
   d: AccountDeployment,
   config: WalletConfig,
   now?: number,
+  ttlMs?: number,
 ): Promise<SettingsProposal> {
   assertSignable(config);
-  return proposeSettings(ctx, d, "accountSettings", walletConfigToData(config), now);
+  const window = proposeTtlMs(ctx, ttlMs);
+  return proposeSettings(ctx, d, "accountSettings", walletConfigToData(config), window, now);
 }
 
 export async function applyAccountConfig(
@@ -1283,9 +1286,11 @@ export async function proposePolicy(
   d: AccountDeployment,
   config: PolicyConfig,
   now?: number,
+  ttlMs?: number,
 ): Promise<SettingsProposal> {
   assertConfigWithinLimits(config);
-  return proposeSettings(ctx, d, "policySettings", policyConfigToData(config), now);
+  const window = proposeTtlMs(ctx, ttlMs);
+  return proposeSettings(ctx, d, "policySettings", policyConfigToData(config), window, now);
 }
 
 export async function applyPolicy(

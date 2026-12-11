@@ -633,13 +633,15 @@ const referenceInputs = (txHex: string) =>
       propose: () => Promise<SettingsProposal>,
       apply: () => Promise<string>,
     ) {
+      const building = Date.now();
       const proposal = await propose();
+      const built = Date.now();
       await submit(await signInTurn(proposal.unsignedTx, [governor, members[0]!, members[1]!]));
       const proposedAt = Date.now();
       await waitUntil(provider, proposal.applyAfter);
       const applying = await apply();
       await submit(await signInTurn(applying, [governor, members[1]!, members[2]!]));
-      return { proposal, proposedAt, applying, appliedAt: Date.now() };
+      return { proposal, building, built, proposedAt, applying, appliedAt: Date.now() };
     }
 
     beforeAll(async () => {
@@ -696,7 +698,13 @@ const referenceInputs = (txHex: string) =>
       const builder = new TxBuilder({ network: ctx.network, provider });
       const from = builder.timeAt(Number(body.validityStartInterval()));
       const until = builder.timeAt(Number(body.ttl()));
-      expect([until - from, until]).toEqual([DEVNET_PROPOSE_TTL_MS, freeze.proposal.applyAfter]);
+      const { applyAfter } = freeze.proposal;
+      expect(applyAfter).toBeGreaterThanOrEqual(freeze.building + DEVNET_PROPOSE_TTL_MS);
+      const latest = Math.max(freeze.built, from) + DEVNET_PROPOSE_TTL_MS;
+      expect(applyAfter).toBeLessThanOrEqual(latest);
+      expect(applyAfter - until).toBeGreaterThanOrEqual(0);
+      expect(applyAfter - until).toBeLessThan(1_000);
+      expect(until - from).toBeLessThan(60_000);
 
       const { current, next } = await settingsAt(d.accountSettings.scriptHash);
       expect([walletConfigFromJson(current), next]).toEqual([freezeConfig(), null]);
@@ -707,6 +715,8 @@ const referenceInputs = (txHex: string) =>
 
     it("rotates the hot key: the old key is rejected, the new one pays", async () => {
       const d = keys;
+      const frozen = await settingsAt(d.accountSettings.scriptHash);
+      expect(walletConfigFromJson(frozen.current)).toEqual(freezeConfig());
       const config = { members: [rotated.keyHash], threshold: 1 };
       await proposeAndApply(
         () => proposeAccountConfig(governing, d, config),

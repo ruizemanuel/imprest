@@ -1,6 +1,5 @@
 import {
   type Credential,
-  DEFAULT_PROPOSE_TTL_MS,
   SETTINGS_TOKEN_NAME,
   type SettingsDatum,
   settingsDatumToData,
@@ -29,6 +28,7 @@ import {
   serializeRewardAddress,
   spend,
   toMeshUtxo,
+  TxBuilder,
   type TxWallet,
   type UTxO,
   YaciProvider,
@@ -57,7 +57,12 @@ import {
   replacingOne,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
-import { DEVNET_PROPOSE_TTL_MS, proposeTtlMs, type TxContext } from "./chain.js";
+import {
+  DEVNET_PROPOSE_TTL_MS,
+  PROPOSE_TTL_MS,
+  proposeTtlMs,
+  type TxContext,
+} from "./chain.js";
 import {
   type AssetAmount,
   EMPTY_STATE,
@@ -138,6 +143,7 @@ function offlineLedger() {
   const utxos: UTxO[] = [];
   const rewards = new Map<string, bigint>();
   const registered = new Set<string>();
+  const chain = { tip: 0 };
   const fetcher: Partial<IFetcher> = {
     fetchProtocolParameters: async () => ({ ...DEFAULT_PROTOCOL_PARAMETERS }),
     fetchCostModels: async () => [
@@ -159,13 +165,14 @@ function offlineLedger() {
       withdrawals: "0",
     }),
     get: async (url) => {
+      if (url === "blocks/latest") return { time: chain.tip / 1000 };
       const account = /^accounts\/(.+)$/.exec(url)?.[1];
       if (account === undefined) throw new Error(`unexpected GET ${url}`);
       if (!registered.has(account)) throw JSON.stringify({ status: 404 });
       return { active: true };
     },
   };
-  return { provider: fetcher as unknown as ChainProvider, utxos, rewards, registered };
+  return { provider: fetcher as unknown as ChainProvider, utxos, rewards, registered, chain };
 }
 
 async function offlineAccount(payerAda: bigint[], config: PolicyConfig = fixtureConfig()) {
@@ -813,6 +820,7 @@ describe("Settings changes built offline", () => {
       return { address, lovelace };
     };
     return {
+      ledger,
       ctx,
       d,
       config,
@@ -829,18 +837,47 @@ describe("Settings changes built offline", () => {
       .find((o) => o.address().toBech32() === address)!;
     return {
       lovelace: out.amount().coin(),
+      tokens: Object.fromEntries(out.amount().multiasset() ?? []),
       datum: settingsDatumFromCbor(out.datum()!.asInlineData()!.toCbor()),
     };
   }
 
+  function validity(txHex: string): [number, number] {
+    const body = core.deserializeTx(txHex).body();
+    const builder = new TxBuilder({ network: "preprod", provider: offlineLedger().provider });
+    return [
+      builder.timeAt(Number(body.validityStartInterval())),
+      builder.timeAt(Number(body.ttl())),
+    ];
+  }
+
+  const largerThan = (config: PolicyConfig): PolicyConfig => ({
+    ...config,
+    funders: [...config.funders, keyHash("funder", 1), keyHash("funder", 2)],
+  });
+
   it("adds the ADA a larger policy needs, keeps the value of a smaller one, and runs policy_settings by reference", async () => {
     const { ctx, d, config, policy } = await governed();
-    const funders = [...config.funders, keyHash("funder", 1), keyHash("funder", 2)];
-    const larger = { ...config, funders };
+    const larger = largerThan(config);
     const grown = await proposePolicy(ctx, d, larger, START);
     const out = settingsOutput(grown.unsignedTx, policy.address);
-    expect(out.lovelace).toBeGreaterThan(policy.lovelace);
-    expect(grown.applyAfter).toBe(START + DEFAULT_PROPOSE_TTL_MS);
+    const nft = d.policySettings.scriptHash + SETTINGS_TOKEN_NAME;
+    const proposed = settingsDatumToData({
+      current: policyConfigToData(config),
+      next: policyConfigToData(larger),
+      nextApply: grown.applyAfter,
+    });
+    const least = minCoin(
+      output({
+        address: policy.address,
+        value: { [nft]: 1n },
+        datum: { type: "inline", data: proposed },
+      }),
+      DEFAULT_PROTOCOL_PARAMETERS,
+    );
+    expect(least).toBeGreaterThan(policy.lovelace);
+    expect([out.lovelace, out.tokens]).toEqual([least, { [nft]: 1n }]);
+    expect(grown.applyAfter).toBe(START + PROPOSE_TTL_MS);
     expect(out.datum.nextApply).toBe(grown.applyAfter);
     expect(policyConfigFromJson(out.datum.current, 0)).toEqual(config);
     expect(policyConfigFromJson(out.datum.next!, 0)).toEqual(larger);
@@ -848,8 +885,42 @@ describe("Settings changes built offline", () => {
     expect(tx.witnessSet().plutusV3Scripts()?.values().length ?? 0).toBe(0);
     expect(tx.body().referenceInputs()?.values().length).toBe(1);
 
-    const shrunk = await proposePolicy(ctx, d, { ...config, funders: [] }, START);
-    expect(settingsOutput(shrunk.unsignedTx, policy.address).lovelace).toBe(policy.lovelace);
+    const shrunk = settingsOutput(
+      (await proposePolicy(ctx, d, { ...config, funders: [] }, START)).unsignedTx,
+      policy.address,
+    );
+    expect([shrunk.lovelace, shrunk.tokens]).toEqual([policy.lovelace, { [nft]: 1n }]);
+  }, 120_000);
+
+  it("gives the quorum ten minutes to sign a Propose, counted from when it is built, or the window it is given", async () => {
+    const { ledger, ctx, d, config } = await governed();
+    const larger = largerThan(config);
+    const given = await proposePolicy(ctx, d, larger, START, 60_000);
+    expect(given.applyAfter).toBe(START + 60_000);
+    expect(validity(given.unsignedTx)).toEqual([START, START + 60_000]);
+
+    ledger.chain.tip = START;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(START + 12_345);
+      const lagging = await proposePolicy(ctx, d, larger);
+      expect(lagging.applyAfter).toBe(START + 12_345 + PROPOSE_TTL_MS);
+      expect(validity(lagging.unsignedTx)).toEqual([START, START + 12_000 + PROPOSE_TTL_MS]);
+
+      vi.setSystemTime(START - 5_000);
+      const behind = await proposeAccountConfig(ctx, d, freezeConfig());
+      expect(behind.applyAfter).toBe(START + PROPOSE_TTL_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    for (const ttlMs of [0, -1, 1.5, Number.NaN]) {
+      const refused = new RegExp(`ttlMs must be a positive whole number .*, got ${ttlMs}`);
+      await expect(proposePolicy(ctx, d, larger, START, ttlMs)).rejects.toThrow(refused);
+      await expect(proposeAccountConfig(ctx, d, freezeConfig(), START, ttlMs)).rejects.toThrow(
+        refused,
+      );
+    }
   }, 120_000);
 
   it("refuses a proposal equal to the current value of either Settings", async () => {
@@ -898,7 +969,7 @@ describe("Settings changes built offline", () => {
     await expect(applyPolicy(idle.ctx, idle.d, START)).rejects.toThrow(/no proposal to apply/);
 
     const rotation: WalletConfig = { members: [HOT_KEY], threshold: 1 };
-    const nextApply = START + DEFAULT_PROPOSE_TTL_MS;
+    const nextApply = START + PROPOSE_TTL_MS;
     const { ctx, d, account } = await governed({
       pending: { name: "accountSettings", next: walletConfigToData(rotation), nextApply },
     });
@@ -909,9 +980,15 @@ describe("Settings changes built offline", () => {
     expect([applied.datum.next, applied.datum.nextApply]).toEqual([null, null]);
   }, 120_000);
 
-  it("takes the devnet's propose window with a Yaci provider and the library's elsewhere", () => {
-    const yaci = new YaciProvider("http://localhost:8080/api/v1");
-    expect(proposeTtlMs({ provider: yaci })).toBe(DEVNET_PROPOSE_TTL_MS);
-    expect(proposeTtlMs({ provider: offlineLedger().provider })).toBe(DEFAULT_PROPOSE_TTL_MS);
+  it("takes 15 seconds to propose on the devnet, ten minutes elsewhere, or the window it is given", () => {
+    const yaci = { provider: new YaciProvider("http://localhost:8080/api/v1") };
+    const other = { provider: offlineLedger().provider };
+    expect([PROPOSE_TTL_MS, DEVNET_PROPOSE_TTL_MS]).toEqual([600_000, 15_000]);
+    expect(proposeTtlMs(yaci)).toBe(DEVNET_PROPOSE_TTL_MS);
+    expect(proposeTtlMs(other)).toBe(PROPOSE_TTL_MS);
+    expect([proposeTtlMs(yaci, 120_000), proposeTtlMs(other, 1)]).toEqual([120_000, 1]);
+    for (const ttlMs of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => proposeTtlMs(other, ttlMs)).toThrow(/ttlMs must be a positive whole number/);
+    }
   });
 });
