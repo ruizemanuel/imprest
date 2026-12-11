@@ -23,7 +23,16 @@ import {
 import type { Payment } from "./accounting.js";
 import type { TxContext } from "./chain.js";
 import type { PolicyConfig } from "./data.js";
-import { type ConfigLimits, MAX_EMPLOYEES, MAX_PAYEES, MAX_VENDOR_PAYMENTS } from "./limits.js";
+import {
+  type ConfigLimits,
+  MAX_BUDGETS,
+  MAX_EMPLOYEES,
+  MAX_FUNDERS,
+  MAX_PAYEES,
+  MAX_SETTLE_THRESHOLDS,
+  MAX_VENDOR_PAYMENTS,
+  PayLimitError,
+} from "./limits.js";
 import type { ChainProvider } from "./node.js";
 import { allQuorumScript, type Quorum, quorumRewardAddress } from "./quorum.js";
 import { DEVNET_PAY_BACKDATE_MS, devnetPayTime } from "./testing/devnet.js";
@@ -191,7 +200,9 @@ describe("the limits a Pay was measured with", () => {
     const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
     const d = await planAccount(ctx, input);
 
-    await expect(buildPay(ctx, d, payments(MAX_VENDOR_PAYMENTS + 1), { collateral })).rejects.toThrow(
+    const refused = buildPay(ctx, d, payments(MAX_VENDOR_PAYMENTS + 1), { collateral });
+    await expect(refused).rejects.toBeInstanceOf(PayLimitError);
+    await expect(refused).rejects.toThrow(
       new RegExp(`${MAX_VENDOR_PAYMENTS + 1} vendor payments.*at most ${MAX_VENDOR_PAYMENTS}`),
     );
     await expect(buildPay(ctx, d, payments(MAX_VENDOR_PAYMENTS), { collateral })).rejects.toThrow(
@@ -205,7 +216,7 @@ describe("the limits a Pay was measured with", () => {
     ).rejects.toThrow(/holds the wallet NFT/);
   }, 120_000);
 
-  it("planAccount refuses a policy with more payees or employees than a Pay was measured with", async () => {
+  it("planAccount refuses a policy or an instance with more entries than were measured", async () => {
     const config = fixtureConfig();
     const withPayees = (count: number): PolicyConfig => ({
       ...config,
@@ -221,20 +232,52 @@ describe("the limits a Pay was measured with", () => {
         })),
       },
     });
-    const plan = async (policy: PolicyConfig, limits?: ConfigLimits) => {
+    const withFunders = (count: number): PolicyConfig => ({
+      ...config,
+      funders: Array.from({ length: count }, (_, k) => keyHash("funder", k)),
+    });
+    const withBudgets = (count: number): PolicyConfig => ({
+      ...config,
+      budgets: Array.from({ length: count }, (_, k) => ({
+        asset: k === 0 ? ADA : { policyId: keyHash("funder", 0), assetName: `0${k}` },
+        amount: 100n * ONE_ADA,
+      })),
+    });
+    const plan = async (
+      policy: PolicyConfig,
+      limits?: Partial<ConfigLimits>,
+      thresholds?: number,
+    ) => {
       const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n], policy);
-      return planAccount(ctx, input, { limits });
+      const settleThresholds = Array.from({ length: thresholds ?? 1 }, (_, k) => ({
+        asset: k === 0 ? ADA : { policyId: keyHash("funder", 0), assetName: `0${k}` },
+        amount: 100n * ONE_ADA,
+      }));
+      return planAccount(ctx, { ...input, settleThresholds }, { limits });
     };
+    const refusal = (count: number, name: string, max: number) =>
+      new RegExp(`${count} ${name}.*at most ${max}`);
 
     const unlimited = { payees: Infinity, employees: Infinity };
     await expect(plan(withPayees(MAX_PAYEES + 1), unlimited)).resolves.toBeDefined();
     await expect(plan(withPayees(MAX_PAYEES))).resolves.toBeDefined();
     await expect(plan(withEmployees(MAX_EMPLOYEES))).resolves.toBeDefined();
+    await expect(plan(withFunders(MAX_FUNDERS))).resolves.toBeDefined();
+    await expect(plan(withBudgets(MAX_BUDGETS), undefined, MAX_SETTLE_THRESHOLDS)).resolves.toBeDefined();
     await expect(plan(withPayees(MAX_PAYEES + 1))).rejects.toThrow(
-      new RegExp(`${MAX_PAYEES + 1} payees.*at most ${MAX_PAYEES}`),
+      refusal(MAX_PAYEES + 1, "payees", MAX_PAYEES),
     );
     await expect(plan(withEmployees(MAX_EMPLOYEES + 1))).rejects.toThrow(
-      new RegExp(`${MAX_EMPLOYEES + 1} employees.*at most ${MAX_EMPLOYEES}`),
+      refusal(MAX_EMPLOYEES + 1, "employees", MAX_EMPLOYEES),
+    );
+    await expect(plan(withFunders(MAX_FUNDERS + 1))).rejects.toThrow(
+      refusal(MAX_FUNDERS + 1, "funders", MAX_FUNDERS),
+    );
+    await expect(plan(withBudgets(MAX_BUDGETS + 1))).rejects.toThrow(
+      refusal(MAX_BUDGETS + 1, "budgets", MAX_BUDGETS),
+    );
+    await expect(plan(config, undefined, MAX_SETTLE_THRESHOLDS + 1)).rejects.toThrow(
+      refusal(MAX_SETTLE_THRESHOLDS + 1, "settle thresholds", MAX_SETTLE_THRESHOLDS),
     );
   }, 120_000);
 });

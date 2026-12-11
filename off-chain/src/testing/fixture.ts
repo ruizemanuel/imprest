@@ -4,7 +4,7 @@ import type { AssetClass, BudgetParams, DepositParams, PolicyConfig, PolicyState
 
 export const ADA: AssetClass = { policyId: "", assetName: "" };
 
-const ROLE_PREFIX = { payee: "b0", stake: "b1", employee: "b2" } as const;
+const ROLE_PREFIX = { payee: "b0", stake: "b1", employee: "b2", funder: "b3" } as const;
 
 export function keyHash(role: keyof typeof ROLE_PREFIX, k: number): string {
   return ROLE_PREFIX[role] + k.toString(16).padStart(54, "0");

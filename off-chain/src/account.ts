@@ -61,8 +61,13 @@ import {
 import {
   assertConfigWithinLimits,
   assertPayWithinLimits,
+  assertSettleThresholdsWithinLimits,
+  assertTxWithinLimits,
+  CONFIG_LIMITS,
   type ConfigLimits,
+  PAY_LIMITS,
   type PayLimits,
+  payLimitErrorOf,
 } from "./limits.js";
 import {
   allQuorumScript,
@@ -283,9 +288,11 @@ const byLovelace = (a: Utxo, b: Utxo) => {
 export async function planAccount(
   ctx: TxContext,
   i: CreateAccountInput,
-  o: { limits?: ConfigLimits } = {},
+  o: { limits?: Partial<ConfigLimits> } = {},
 ): Promise<AccountDeployment> {
-  assertConfigWithinLimits(i.config, o.limits);
+  const limits = { ...CONFIG_LIMITS, ...o.limits };
+  assertConfigWithinLimits(i.config, limits);
+  assertSettleThresholdsWithinLimits(i.settleThresholds, limits);
   const networkId = networkIdOf(ctx);
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const { params } = await builder.chain();
@@ -568,9 +575,10 @@ export async function buildPay(
   ctx: TxContext,
   d: AccountDeployment,
   payments: Payment[],
-  o: { collateral: UTxO; now?: number; limits?: PayLimits },
+  o: { collateral: UTxO; now?: number; limits?: Partial<PayLimits> },
 ): Promise<WalletOnlyTx & { plan: SpendPlan }> {
-  assertPayWithinLimits(payments, o.limits);
+  const limits = { ...PAY_LIMITS, ...o.limits };
+  assertPayWithinLimits(payments, limits);
   const budget = budgetPolicyScript(d.budgetParams);
   const pending = await rewardBalance(ctx, scriptRewardAddress(budget, d.networkId));
   if (pending > 0n) {
@@ -676,13 +684,20 @@ export async function buildPay(
     ];
   };
 
-  const build = (p: SpendPlan, fee: bigint) =>
-    buildWalletOnlyTx(ctx, parts(p, fee), {
-      fee,
-      collateral: o.collateral,
-      requiredSigners: [d.hotKey],
-      referenceInputs: [accountSettings, policySettings, walletRef!, budgetRef!],
-    });
+  const build = async (p: SpendPlan, fee: bigint) => {
+    try {
+      const tx = await buildWalletOnlyTx(ctx, parts(p, fee), {
+        fee,
+        collateral: o.collateral,
+        requiredSigners: [d.hotKey],
+        referenceInputs: [accountSettings, policySettings, walletRef!, budgetRef!],
+      });
+      assertTxWithinLimits({ size: tx.size, ...tx.exUnits }, limits.headroom);
+      return tx;
+    } catch (error) {
+      throw payLimitErrorOf(error);
+    }
+  };
 
   const draft = await build(plan(config.maxTxFee, settleLovelace), config.maxTxFee);
   let fee = minFee(params, draft.size, draft.exUnits, draft.refScriptBytes) + FEE_MARGIN;
