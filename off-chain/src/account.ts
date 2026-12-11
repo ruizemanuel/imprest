@@ -1639,10 +1639,9 @@ async function closingTx(
     burned.push(d.wallet.scriptHash + d.wallet.tokenName);
   }
   const returned = totalValue(spent, burned);
-  if (walletUtxo !== undefined) {
-    // The ledger refunds to this transaction the deposit of each credential it unregisters.
-    returned.lovelace = (returned.lovelace ?? 0n) + 2n * BigInt(params.keyDeposit);
-  }
+  // The ledger refunds to this transaction the deposit of each credential it unregisters.
+  const refunds = walletUtxo === undefined ? 0n : 2n * BigInt(params.keyDeposit);
+  returned.lovelace = (returned.lovelace ?? 0n) + quorumRewards + refunds;
   return builder.build(
     [
       quorumWitnessParts(d.quorum, d.networkId, quorumRewards),
@@ -1685,21 +1684,32 @@ async function reclaimingReferences(
   );
 }
 
-export async function buildClose(ctx: TxContext, d: AccountDeployment): Promise<string[]> {
+export async function buildClose(
+  ctx: TxContext,
+  d: AccountDeployment,
+  options: { walletGone?: boolean } = {},
+): Promise<string[]> {
   const [walletUtxo, ...found] = await Promise.all([
     findWalletUtxo(ctx, d),
     ...SETTINGS_NAMES.map((name) => findSettingsUtxo(ctx, d, d[name].scriptHash)),
   ]);
-  const depositAccount = scriptRewardAddress(fundedDepositScript(d.depositParams), d.networkId);
   if (walletUtxo !== undefined) {
+    if (options.walletGone === true) {
+      throw new Error(
+        `The caller asserts that the wallet is gone, yet ${walletUtxo.input.txHash}#` +
+          `${walletUtxo.input.outputIndex} still holds the wallet NFT: close the account ` +
+          "without walletGone",
+      );
+    }
     await assertNoDelegatedRewards(ctx, d);
-  } else if (await isRegistered(ctx, depositAccount)) {
-    // funded_deposit stays registered from the wallet's Mint to its Close or migration,
-    // and closing the Settings of a live wallet would stop every Pay.
+  } else if (options.walletGone !== true) {
+    // Closing the Settings of a live wallet that the indexer hides would stop every Pay,
+    // and no on-chain signal can rule that out: anyone can register funded_deposit again
+    // once no wallet holds it (spec §9.8).
     throw new Error(
-      `No UTxO at ${d.wallet.address} holds the wallet NFT, yet its funded_deposit ` +
-        "credential is still registered, as it is while the wallet exists: the account may " +
-        "still be open, so its Settings and reference scripts stay",
+      `No UTxO at ${d.wallet.address} holds the wallet NFT. If the wallet was closed, ` +
+        "migrated or never minted, call buildClose with { walletGone: true } to close its " +
+        "Settings and reference scripts",
     );
   }
   const settings = SETTINGS_NAMES.flatMap((name, k) =>
@@ -1747,6 +1757,16 @@ export async function buildMigrate(
         "wallet was minted: plan the new account again with another wallet seed",
     );
   }
+  const launched = await Promise.all(
+    SETTINGS_NAMES.map((name) => findSettingsUtxo(ctx, next, next[name].scriptHash)),
+  );
+  const unlaunched = SETTINGS_NAMES.filter((_, k) => launched[k] === undefined);
+  if (unlaunched.length > 0) {
+    throw new Error(
+      `The new account has no ${unlaunched.join(" or ")} UTxO: the transactions of ` +
+        "prepareMigrationTxs launch both Settings, and they land before the migration",
+    );
+  }
   const names: OwnRefName[] = ["wallet", "budgetPolicy", "fundedDeposit"];
   const [{ walletUtxo }, oldRefs, newRefs, oldRewards, newRewards] = await Promise.all([
     fetchAccountState(ctx, d),
@@ -1761,6 +1781,7 @@ export async function buildMigrate(
     fundedDeposit: fundedDeposit!,
   });
   const value = totalValue([walletUtxo], [d.wallet.scriptHash + d.wallet.tokenName]);
+  value.lovelace = (value.lovelace ?? 0n) + oldRewards + newRewards;
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const built = await builder.build(
     [
@@ -1775,11 +1796,7 @@ export async function buildMigrate(
   return built.tx;
 }
 
-export async function submitAccountTx(
-  ctx: TxContext,
-  d: AccountDeployment,
-  signedTx: string,
-): Promise<string> {
+export async function submitAccountTx(ctx: TxContext, signedTx: string): Promise<string> {
   const inputs = core
     .deserializeTx(signedTx)
     .body()
@@ -1789,12 +1806,7 @@ export async function submitAccountTx(
       txHash: String(input.transactionId()),
       outputIndex: Number(input.index()),
     }));
-  const atWallet: TxInput[] = [];
-  for (const input of inputs) {
-    const [created] = await ctx.provider.fetchUTxOs(input.txHash, input.outputIndex);
-    if (created?.output.address === d.wallet.address) atWallet.push(input);
-  }
-  await assertFresh(ctx, atWallet);
+  await assertFresh(ctx, inputs);
   return ctx.provider.submitTx(signedTx);
 }
 

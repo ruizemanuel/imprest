@@ -1213,6 +1213,8 @@ describe("closing and migrating built offline", () => {
   const HELD_USDM = 7_000n;
   const REF_ADA = 30n * ONE_ADA;
   const SETTINGS_ADA = 3n * ONE_ADA;
+  const QUORUM_REWARDS = 4n * ONE_ADA;
+  const NEXT_QUORUM_REWARDS = ONE_ADA;
   const KEY_DEPOSIT = BigInt(DEFAULT_PROTOCOL_PARAMETERS.keyDeposit);
   const NEXT_QUORUM: Quorum = {
     members: ["a2", "a3", "a4"].map((b) => b.repeat(28)),
@@ -1261,24 +1263,15 @@ describe("closing and migrating built offline", () => {
     deposit: scriptRewardAddress(fundedDepositScript(d.depositParams), 0),
   });
 
-  async function openAccount() {
-    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
-    const d = await planAccount(ctx, input);
-    publishOwn(ledger, d, OWN_REFS, "e");
-    const retired = budgetPolicyScript({ ...d.budgetParams, interval: 7 * DAY });
-    d.retiredRefs = [publish(ledger, d.refAddress, retired, outRef("e7"))];
-    const otherAccount = budgetPolicyScript({ ...d.budgetParams, feeBps: 30 });
-    const foreign = publish(ledger, d.refAddress, otherAccount, outRef("e8"));
-    d.refs.vesting = publish(ledger, scriptStoreAddress(0), vestingScript(), outRef("e9"));
-
-    const settings = (["accountSettings", "policySettings"] as const).map((name, k) => {
+  function launchSettings(ledger: Ledger, d: AccountDeployment, config: PolicyConfig, at: string) {
+    return (["accountSettings", "policySettings"] as const).map((name, k) => {
       const policyId = d[name].scriptHash;
       const current =
         name === "accountSettings"
           ? walletConfigToData({ members: [OTHER_KEY], threshold: 1 })
-          : policyConfigToData(input.config);
+          : policyConfigToData(config);
       const utxo: UTxO = {
-        input: outRef(`f${k + 2}`),
+        input: outRef(`${at}${k + 2}`),
         output: {
           address: core.scriptHashToBech32(policyId, undefined, 0),
           amount: [
@@ -1291,7 +1284,19 @@ describe("closing and migrating built offline", () => {
       ledger.utxos.push(utxo);
       return utxo;
     });
+  }
 
+  async function openAccount() {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    publishOwn(ledger, d, OWN_REFS, "e");
+    const retired = budgetPolicyScript({ ...d.budgetParams, interval: 7 * DAY });
+    d.retiredRefs = [publish(ledger, d.refAddress, retired, outRef("e7"))];
+    const otherAccount = budgetPolicyScript({ ...d.budgetParams, feeBps: 30 });
+    const foreign = publish(ledger, d.refAddress, otherAccount, outRef("e8"));
+    d.refs.vesting = publish(ledger, scriptStoreAddress(0), vestingScript(), outRef("e9"));
+
+    const settings = launchSettings(ledger, d, input.config, "f");
     const hashes = delegatedOf(d);
     const wallet: UTxO = {
       input: outRef("f4"),
@@ -1355,6 +1360,7 @@ describe("closing and migrating built offline", () => {
 
   it("buildClose returns every asset to the quorum in one transaction run by reference, then reclaims only this account's reference scripts", async () => {
     const { ledger, ctx, d, foreign, settings, wallet, hashes } = await openAccount();
+    ledger.rewards.set(quorumRewardAddress(QUORUM, 0), QUORUM_REWARDS);
     const txs = await buildClose(ctx, d);
     expect(txs).toHaveLength(2);
     const [close, reclaim] = txs as [string, string];
@@ -1372,9 +1378,10 @@ describe("closing and migrating built offline", () => {
       [d.accountSettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
       [d.policySettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
     });
+    expect(withdrawalsFrom(close, quorumRewardAddress(QUORUM, 0))).toEqual([QUORUM_REWARDS]);
     expect(paidTo(close, home)).toEqual([
       {
-        lovelace: WALLET_ADA + 2n * SETTINGS_ADA + 2n * KEY_DEPOSIT,
+        lovelace: WALLET_ADA + 2n * SETTINGS_ADA + 2n * KEY_DEPOSIT + QUORUM_REWARDS,
         tokens: { [usdm]: HELD_USDM },
         datum: undefined,
       },
@@ -1393,12 +1400,19 @@ describe("closing and migrating built offline", () => {
     ]);
 
     ledger.spent.add(key(wallet.input));
-    const stale = await refusal(submitAccountTx(ctx, d, close));
+    const stale = await refusal(submitAccountTx(ctx, close));
     expect(stale).toBeInstanceOf(StaleAccountError);
     expect((stale as StaleAccountError).spent).toEqual([wallet.input]);
     expect(ledger.submitted).toEqual([]);
     ledger.spent.clear();
-    await expect(submitAccountTx(ctx, d, close)).resolves.toBe(resolveTxHash(close));
+    await expect(submitAccountTx(ctx, close)).resolves.toBe(resolveTxHash(close));
+    expect(ledger.submitted).toEqual([close]);
+
+    const unresolved = await refusal(submitAccountTx(ctx, reclaim));
+    expect(unresolved).toBeInstanceOf(StaleAccountError);
+    expect((unresolved as StaleAccountError).spent).toEqual(
+      spent.filter((i) => i.txHash === resolveTxHash(close)),
+    );
     expect(ledger.submitted).toEqual([close]);
   }, 120_000);
 
@@ -1417,14 +1431,16 @@ describe("closing and migrating built offline", () => {
     expect(deposit.message).toMatch(/funded_deposit .* 2000000 lovelace.*Deposit/);
   }, 120_000);
 
-  it("buildClose closes what a migration leaves behind, and never the Settings of a wallet it cannot see whose funded_deposit is still registered", async () => {
+  it("buildClose closes what a migration leaves behind only on the caller's word that the wallet is gone, whatever the registration of funded_deposit", async () => {
     const { ledger, ctx, d, settings, wallet } = await openAccount();
+    const gone = { walletGone: true };
+    await expect(buildClose(ctx, d, gone)).rejects.toThrow(/still holds the wallet NFT/);
     ledger.spent.add(key(wallet.input));
-    ledger.registered.add(rewardAccountsOf(d).deposit);
-    await expect(buildClose(ctx, d)).rejects.toThrow(/still registered/);
+    await expect(buildClose(ctx, d)).rejects.toThrow(/\{ walletGone: true \}/);
 
-    ledger.registered.clear();
-    const [close, reclaim, ...rest] = await buildClose(ctx, d);
+    ledger.registered.add(rewardAccountsOf(d).deposit);
+    ledger.rewards.set(quorumRewardAddress(QUORUM, 0), QUORUM_REWARDS);
+    const [close, reclaim, ...rest] = await buildClose(ctx, d, gone);
     expect(rest).toEqual([]);
     expect([attached(close!), referenced(close!), certificatesOf(close!)]).toEqual([0, 2, []]);
     expect(inputsOf(close!)).toEqual(expect.arrayContaining(settings.map((u) => u.input)));
@@ -1433,13 +1449,14 @@ describe("closing and migrating built offline", () => {
       [d.accountSettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
       [d.policySettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
     });
+    expect(withdrawalsFrom(close!, quorumRewardAddress(QUORUM, 0))).toEqual([QUORUM_REWARDS]);
     expect(paidTo(close!, home)).toEqual([
-      { lovelace: 2n * SETTINGS_ADA, tokens: {}, datum: undefined },
+      { lovelace: 2n * SETTINGS_ADA + QUORUM_REWARDS, tokens: {}, datum: undefined },
     ]);
     expect(inputsOf(reclaim!).filter((i) => i.txHash === resolveTxHash(close!))).toHaveLength(1);
 
     settings.forEach((u) => ledger.spent.add(key(u.input)));
-    const [alone, ...none] = await buildClose(ctx, d);
+    const [alone, ...none] = await buildClose(ctx, d, gone);
     expect(none).toEqual([]);
     expect(paidTo(alone!, home)).toEqual([
       { lovelace: 6n * REF_ADA, tokens: {}, datum: undefined },
@@ -1448,7 +1465,7 @@ describe("closing and migrating built offline", () => {
     [...OWN_REFS.map((name) => d.refs[name]!), ...d.retiredRefs].forEach((ref) =>
       ledger.spent.add(key(ref)),
     );
-    await expect(buildClose(ctx, d)).rejects.toThrow(/Nothing of the account is left/);
+    await expect(buildClose(ctx, d, gone)).rejects.toThrow(/Nothing of the account is left/);
   }, 120_000);
 
   async function migrating() {
@@ -1459,11 +1476,14 @@ describe("closing and migrating built offline", () => {
       initialFunds: [],
     });
     publishOwn(open.ledger, next, ["wallet", "budgetPolicy", "fundedDeposit"], "d");
-    return { ...open, next };
+    const nextSettings = launchSettings(open.ledger, next, open.input.config, "c");
+    return { ...open, next, nextSettings };
   }
 
   it("buildMigrate moves the whole value to the new wallet in one transaction both quorums authorize, every script by reference", async () => {
-    const { ctx, d, next, wallet, hashes } = await migrating();
+    const { ledger, ctx, d, next, wallet, hashes } = await migrating();
+    ledger.rewards.set(quorumRewardAddress(QUORUM, 0), QUORUM_REWARDS);
+    ledger.rewards.set(quorumRewardAddress(NEXT_QUORUM, 0), NEXT_QUORUM_REWARDS);
     const original = structuredClone(d);
     const tx = await buildMigrate(ctx, d, next);
 
@@ -1478,16 +1498,17 @@ describe("closing and migrating built offline", () => {
     ]);
     const newNft = next.wallet.scriptHash + next.wallet.tokenName;
     expect(minted(tx)).toEqual({ [d.wallet.scriptHash + d.wallet.tokenName]: -1n, [newNft]: 1n });
-    for (const quorum of [QUORUM, NEXT_QUORUM]) {
-      expect(withdrawalsFrom(tx, quorumRewardAddress(quorum, 0))).toEqual([0n]);
-    }
+    expect(withdrawalsFrom(tx, quorumRewardAddress(QUORUM, 0))).toEqual([QUORUM_REWARDS]);
+    expect(withdrawalsFrom(tx, quorumRewardAddress(NEXT_QUORUM, 0))).toEqual([
+      NEXT_QUORUM_REWARDS,
+    ]);
     const initial = walletDatumToData({
       spenders: [{ scriptHash: fresh.budget, data: policyStateToData(EMPTY_STATE) }],
       depositors: [{ scriptHash: fresh.deposit, data: 0 }],
     });
     expect(paidTo(tx, next.wallet.address)).toEqual([
       {
-        lovelace: WALLET_ADA,
+        lovelace: WALLET_ADA + QUORUM_REWARDS + NEXT_QUORUM_REWARDS,
         tokens: { [usdm]: HELD_USDM, [newNft]: 1n },
         datum: serializeData(initial),
       },
@@ -1496,8 +1517,8 @@ describe("closing and migrating built offline", () => {
     expect(d).toEqual(original);
   }, 120_000);
 
-  it("buildMigrate refuses while rewards are pending, when a new credential is already registered, or to the same quorum", async () => {
-    const { ledger, ctx, d, next } = await migrating();
+  it("buildMigrate refuses while rewards are pending, when a new credential is already registered, before the new Settings are launched, or to the same quorum", async () => {
+    const { ledger, ctx, d, next, nextSettings } = await migrating();
     const old = rewardAccountsOf(d);
     for (const account of [old.budget, old.deposit]) {
       ledger.rewards.set(account, ONE_ADA);
@@ -1507,6 +1528,12 @@ describe("closing and migrating built offline", () => {
     ledger.registered.add(rewardAccountsOf(next).budget);
     expect(await refusal(buildMigrate(ctx, d, next))).toBeInstanceOf(PreregisteredError);
     ledger.registered.clear();
+    ledger.spent.add(key(nextSettings[1]!.input));
+    await expect(buildMigrate(ctx, d, next)).rejects.toThrow(/no policySettings UTxO/);
+    ledger.spent.add(key(nextSettings[0]!.input));
+    await expect(buildMigrate(ctx, d, next)).rejects.toThrow(
+      /no accountSettings or policySettings UTxO/,
+    );
     await expect(buildMigrate(ctx, d, { ...next, quorum: QUORUM })).rejects.toThrow(
       /same quorum/,
     );

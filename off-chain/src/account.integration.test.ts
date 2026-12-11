@@ -203,8 +203,8 @@ const settingsNfts = (d: AccountDeployment) =>
     return (scripts?.values().length ?? 0) > 0 ? [paying, ...quorumSigners] : [paying];
   }
 
-  async function submitToAccount(d: AccountDeployment, signedTx: string): Promise<string> {
-    const txHash = await submitAccountTx(ctx, d, signedTx);
+  async function submitToAccount(signedTx: string): Promise<string> {
+    const txHash = await submitAccountTx(ctx, signedTx);
     await waitTx(provider, txHash);
     CachedFetcher.wrap(provider).clearVolatile();
     return txHash;
@@ -718,7 +718,7 @@ const settingsNfts = (d: AccountDeployment) =>
       for (const other of stored.others) expect(reclaiming).not.toContainEqual(other.input);
 
       for (const tx of txs) {
-        await submitToAccount(d, await signInTurn(tx, signersOf(tx, treasury.wallet)));
+        await submitToAccount(await signInTurn(tx, signersOf(tx, treasury.wallet)));
       }
 
       const nft = d.wallet.scriptHash + d.wallet.tokenName;
@@ -1085,7 +1085,7 @@ const settingsNfts = (d: AccountDeployment) =>
       const signed = await signInTurn(close!, signersOf(close!, owner.wallet));
 
       await pay(d, [vendorPayment(vendors[0]!, ONE_ADA)]);
-      const error = await submitAccountTx(owning, d, signed).catch((e: unknown) => e);
+      const error = await submitAccountTx(owning, signed).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(StaleAccountError);
       expect((error as StaleAccountError).spent).toEqual([walletUtxo.input]);
 
@@ -1127,7 +1127,7 @@ const settingsNfts = (d: AccountDeployment) =>
       ]);
       const bothQuorums = [members[0]!, ...newSigners];
       const signers = signersOf(migration, mover.wallet, bothQuorums);
-      await submitToAccount(d, await signInTurn(migration, signers));
+      await submitToAccount(await signInTurn(migration, signers));
 
       const oldNft = d.wallet.scriptHash + d.wallet.tokenName;
       const newNft = next.wallet.scriptHash + next.wallet.tokenName;
@@ -1157,14 +1157,26 @@ const settingsNfts = (d: AccountDeployment) =>
       const settings = await settingsUtxosOf(d);
       const stored = await storedReferences(d);
       expect([settings.length, stored.own.length]).toEqual([2, 7]);
+      await expect(buildClose(owning, d)).rejects.toThrow(/\{ walletGone: true \}/);
+      const squat = await new TxBuilder({ network: ctx.network, provider }).build(
+        [
+          certificate.legacyStakeRegistration({
+            stake: serializeRewardAddress(oldDeposit!, true, 0),
+          }),
+        ],
+        { payer: outsider },
+      );
+      await submit(await signInTurn(squat.tx, [outsider]));
+      expect(await registeredHash(oldDeposit!)).toBe(true);
+
       const home = quorumAddress(quorum, 0);
       const before = await holdings(home);
-      const leftovers = await buildClose(owning, d);
+      const leftovers = await buildClose(owning, d, { walletGone: true });
       expect(leftovers).toHaveLength(2);
       expect(leftovers.map(attachedScripts)).toEqual([0, 0]);
       expect(certificatesOf(leftovers[0]!)).toEqual([]);
       for (const tx of leftovers) {
-        await submitToAccount(d, await signInTurn(tx, signersOf(tx, owner.wallet)));
+        await submitToAccount(await signInTurn(tx, signersOf(tx, owner.wallet)));
       }
       expect(await gainedBy(home, before)).toEqual(
         heldBy([...settings, ...stored.own], settingsNfts(d)),
