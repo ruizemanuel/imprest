@@ -12,14 +12,16 @@ export type TxContext = {
 // by as much, since the Apply is only valid once the window has closed.
 export const PROPOSE_TTL_MS = 600_000;
 export const DEVNET_PROPOSE_TTL_MS = 15_000;
+export const SLOT_MS = 1_000;
 
 export function proposeTtlMs(ctx: Pick<TxContext, "provider">, ttlMs?: number): number {
   if (ttlMs === undefined) {
     return ctx.provider instanceof YaciProvider ? DEVNET_PROPOSE_TTL_MS : PROPOSE_TTL_MS;
   }
-  if (!Number.isInteger(ttlMs) || ttlMs <= 0) {
+  if (!Number.isInteger(ttlMs) || ttlMs < SLOT_MS) {
     throw new Error(
-      `The Propose window ttlMs must be a positive whole number of milliseconds, got ${ttlMs}`,
+      `The Propose window ttlMs must be a positive whole number of milliseconds, at least one ` +
+        `slot (${SLOT_MS} ms), got ${ttlMs}`,
     );
   }
   return ttlMs;

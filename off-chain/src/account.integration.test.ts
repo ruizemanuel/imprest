@@ -1005,7 +1005,6 @@ const settingsNfts = (d: AccountDeployment) =>
       const original = structuredClone(d);
 
       const { unsignedTx, next } = await buildSwapPolicy(owning, d, { interval: WEEK });
-      CachedFetcher.wrap(provider).clearVolatile();
       expect(d).toEqual(original);
       expect(next.budgetParams).toEqual({ ...d.budgetParams, interval: WEEK });
       expect([attachedScripts(unsignedTx), referenceInputs(unsignedTx)]).toEqual([0, 3]);
@@ -1042,7 +1041,6 @@ const settingsNfts = (d: AccountDeployment) =>
       expect(await registered(target)).toBe(true);
 
       const { unsignedTx, next } = await buildSwapPolicy(owning, d, changes);
-      CachedFetcher.wrap(provider).clearVolatile();
       expect(budgetHash(next)).toBe(target);
       expect(attachedScripts(unsignedTx)).toBe(0);
       expect(certificatesOf(unsignedTx)).toEqual([

@@ -42,6 +42,7 @@ import {
 } from "@contracts-library/meshjs";
 import {
   type BuiltTx,
+  CachedFetcher,
   certificate,
   core,
   type Data,
@@ -73,7 +74,14 @@ import {
 } from "@meshsdk/core";
 
 import { type Payment, planSpend, type SpendPlan } from "./accounting.js";
-import { chainTime, isRegistered, proposeTtlMs, rewardBalance, type TxContext } from "./chain.js";
+import {
+  chainTime,
+  isRegistered,
+  proposeTtlMs,
+  rewardBalance,
+  SLOT_MS,
+  type TxContext,
+} from "./chain.js";
 import {
   type AssetAmount,
   type AssetClass,
@@ -193,7 +201,6 @@ const ADA: AssetClass = { policyId: "", assetName: "" };
 const SEED_ATTEMPTS = 3;
 const FEE_MARGIN = 2_000n;
 const PUBLISH_OVERHEAD_BYTES = 2_000;
-const SLOT_MS = 1_000;
 const MAX_QUANTITY = 2n ** 64n - 1n;
 const BUDGET_PAY: Data = mConStr0([]);
 const SWEEP: Data = mConStr1([]);
@@ -1113,6 +1120,9 @@ export async function buildCancel(
   now?: number,
 ): Promise<string> {
   const datum = vestingDatumOf(vestingUtxo);
+  if (vestingUtxo.output.address !== vestingScriptAddress(d.networkId)) {
+    throw new Error(`${vestingUtxo.output.address} is not the linear_vesting address`);
+  }
   const { quorum } = d.budgetParams;
   if (!sameCredential(datum.locker, quorum)) {
     throw new Error(
@@ -1221,9 +1231,10 @@ async function proposeSettings(
   const { params } = await builder.chain();
   const validFrom = slotStart(builder, now ?? (await chainTime(ctx.provider)));
   // The last block can be a block interval old, and that lag would come out of
-  // the quorum's time to sign.
+  // the quorum's time to sign. An Apply starts on a slot start, so next_apply must be one.
   const lag = now === undefined ? Math.max(0, Date.now() - validFrom) : 0;
-  const timing = { validFrom, applyDelay: 0, ttlMs: ttlMs + lag };
+  const windowMs = Math.ceil((ttlMs + lag) / SLOT_MS) * SLOT_MS;
+  const timing = { validFrom, applyDelay: 0, ttlMs: windowMs };
   const { nextApply } = proposalTiming(timing);
   const proposed = settingsDatumToData({ current, next, nextApply });
   const { lovelace: held = 0n, ...tokens } = totalValue([utxo]);
@@ -1389,6 +1400,7 @@ async function instanceReference(
   await built.sign();
   await built.submit();
   await built.awaitInclusion({ pollMs: INCLUSION_POLL_MS });
+  CachedFetcher.wrap(ctx.provider).clearVolatile();
   const [published] = await fetchReferenceUtxos(ctx, refs);
   return { reference: published!, after: [built] };
 }
@@ -1417,13 +1429,21 @@ export async function buildSwapPolicy(
         "unregister a credential with a balance: sweep it first",
     );
   }
-  const [{ walletUtxo }, [walletRef, currentRef], preregistered, quorumRewards] =
+  const [{ walletUtxo }, [walletRef, currentRef], preregistered, squatted, quorumRewards] =
     await Promise.all([
       fetchAccountState(ctx, d),
       referenceUtxos(ctx, d, ["wallet", "budgetPolicy"]),
       isRegistered(ctx, scriptRewardAddress(replacement, d.networkId)),
+      rewardBalance(ctx, scriptRewardAddress(replacement, d.networkId)),
       rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId)),
     ]);
+  if (preregistered && squatted > 0n) {
+    throw new RewardsPendingError(
+      `The new budget_policy credential ${scriptHash(replacement)} is already registered and its ` +
+        `reward account holds ${squatted} lovelace, and the ledger refuses to unregister a ` +
+        "credential with a balance, so the swap cannot take it over: withdraw that balance first",
+    );
+  }
   const { reference, after } = await instanceReference(ctx, d, replacement);
 
   const quorum = quorumCredential(d.quorum);

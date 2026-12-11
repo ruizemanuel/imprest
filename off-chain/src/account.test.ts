@@ -605,11 +605,11 @@ describe("a claim or a cancel refused before it is built", () => {
   const schedule = { startTime: START, endTime: START + DAY, recoveryTime: START + 2 * DAY };
   const beneficiary: Credential = { kind: "key", hash: "d1".repeat(28) };
 
-  function locked(datum: VestingDatum): UTxO {
+  function locked(datum: VestingDatum, address = vestingScriptAddress(0)): UTxO {
     return {
       input: { txHash: "ab".repeat(32), outputIndex: 0 },
       output: {
-        address: vestingScriptAddress(0),
+        address,
         amount: [{ unit: "lovelace", quantity: String(lovelace.total) }],
         plutusData: serializeData(vestingDatumToData(datum)),
       },
@@ -656,6 +656,20 @@ describe("a claim or a cancel refused before it is built", () => {
     await expect(cancelling({}, recoveryTime + 999)).rejects.toThrow(/after recovery_time/);
     await expect(cancelling({}, recoveryTime + 1_000)).rejects.toThrow(
       /no vesting reference script/,
+    );
+  }, 120_000);
+
+  it("buildClaim and buildCancel refuse a UTxO that is not at the linear_vesting address", async () => {
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    const locker = d.budgetParams.quorum;
+    const datum = { beneficiary, locker, vesting: [lovelace], ...schedule };
+    const elsewhere = locked(datum, ADDRESSES.script);
+    await expect(buildClaim(ctx, elsewhere, ctx.payer, START + DAY / 2)).rejects.toThrow(
+      /is not the linear_vesting address/,
+    );
+    await expect(buildCancel(ctx, d, elsewhere, schedule.recoveryTime + DAY)).rejects.toThrow(
+      /is not the linear_vesting address/,
     );
   }, 120_000);
 
@@ -925,13 +939,21 @@ describe("Settings changes built offline", () => {
     expect(given.applyAfter).toBe(START + 60_000);
     expect(validity(given.unsignedTx)).toEqual([START, START + 60_000]);
 
+    const partial = await proposePolicy(ctx, d, larger, START, 60_500);
+    expect(partial.applyAfter).toBe(START + 61_000);
+    expect(validity(partial.unsignedTx)).toEqual([START, START + 61_000]);
+
     ledger.chain.tip = START;
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(START + 12_345);
       const lagging = await proposePolicy(ctx, d, larger);
-      expect(lagging.applyAfter).toBe(START + 12_345 + PROPOSE_TTL_MS);
-      expect(validity(lagging.unsignedTx)).toEqual([START, START + 12_000 + PROPOSE_TTL_MS]);
+      expect(lagging.applyAfter).toBe(START + 13_000 + PROPOSE_TTL_MS);
+      expect(validity(lagging.unsignedTx)).toEqual([START, START + 13_000 + PROPOSE_TTL_MS]);
+
+      const oneSlot = await proposePolicy(ctx, d, larger, undefined, 1_000);
+      expect(oneSlot.applyAfter).toBe(START + 14_000);
+      expect(validity(oneSlot.unsignedTx)).toEqual([START, START + 14_000]);
 
       vi.setSystemTime(START - 5_000);
       const behind = await proposeAccountConfig(ctx, d, freezeConfig());
@@ -940,7 +962,7 @@ describe("Settings changes built offline", () => {
       vi.useRealTimers();
     }
 
-    for (const ttlMs of [0, -1, 1.5, Number.NaN]) {
+    for (const ttlMs of [0, -1, 999, 1.5, Number.NaN]) {
       const refused = new RegExp(`ttlMs must be a positive whole number .*, got ${ttlMs}`);
       await expect(proposePolicy(ctx, d, larger, START, ttlMs)).rejects.toThrow(refused);
       await expect(proposeAccountConfig(ctx, d, freezeConfig(), START, ttlMs)).rejects.toThrow(
@@ -1012,8 +1034,8 @@ describe("Settings changes built offline", () => {
     expect([PROPOSE_TTL_MS, DEVNET_PROPOSE_TTL_MS]).toEqual([600_000, 15_000]);
     expect(proposeTtlMs(yaci)).toBe(DEVNET_PROPOSE_TTL_MS);
     expect(proposeTtlMs(other)).toBe(PROPOSE_TTL_MS);
-    expect([proposeTtlMs(yaci, 120_000), proposeTtlMs(other, 1)]).toEqual([120_000, 1]);
-    for (const ttlMs of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect([proposeTtlMs(yaci, 120_000), proposeTtlMs(other, 1_000)]).toEqual([120_000, 1_000]);
+    for (const ttlMs of [0, -1, 999, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => proposeTtlMs(other, ttlMs)).toThrow(/ttlMs must be a positive whole number/);
     }
   });
@@ -1145,6 +1167,19 @@ describe("instance changes and sweeps built offline", () => {
     await expect(buildSwapPolicy(ctx, d, { interval: WEEK })).rejects.toBeInstanceOf(
       RewardsPendingError,
     );
+  }, 120_000);
+
+  it("buildSwapPolicy refuses a pre-registered new credential with rewards, before it publishes the new instance", async () => {
+    const { ledger, ctx, d } = await liveAccount();
+    const replacement = budgetPolicyScript({ ...d.budgetParams, interval: WEEK });
+    const rewardAddress = scriptRewardAddress(replacement, 0);
+    ledger.registered.add(rewardAddress);
+    ledger.rewards.set(rewardAddress, STRAY);
+    const refused = await buildSwapPolicy(ctx, d, { interval: WEEK }).catch((error) => error);
+    expect(refused).toBeInstanceOf(RewardsPendingError);
+    expect(refused.message).toContain(scriptHash(replacement));
+    expect(refused.message).toContain(`${STRAY} lovelace`);
+    expect(ledger.submitted).toEqual([]);
   }, 120_000);
 
   it("buildSwapPolicy reuses a published instance, runs every script by reference, and unregisters a pre-registered credential before it registers it", async () => {
@@ -1384,6 +1419,8 @@ describe("closing and migrating built offline", () => {
     const stale = await refusal(submitAccountTx(ctx, close));
     expect(stale).toBeInstanceOf(StaleAccountError);
     expect((stale as StaleAccountError).spent).toEqual([wallet.input]);
+    expect(stale.message).toMatch(/Spent or not yet visible on chain: .*wait for the indexer/);
+    expect(stale.message).toMatch(/otherwise rebuild it against the current UTxO/);
     expect(ledger.submitted).toEqual([]);
     ledger.spent.clear();
     await expect(submitAccountTx(ctx, close)).resolves.toBe(resolveTxHash(close));

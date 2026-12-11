@@ -31,8 +31,9 @@ const outRef = ({ txHash, outputIndex }: TxInput) => `${txHash}#${outputIndex}`;
 export class StaleAccountError extends Error {
   constructor(readonly spent: TxInput[]) {
     super(
-      `Already spent on chain: ${spent.map(outRef).join(", ")}. ` +
-        "Rebuild the transaction against the current UTxO.",
+      `Spent or not yet visible on chain: ${spent.map(outRef).join(", ")}. If the transaction ` +
+        "builds on one just submitted, wait for the indexer to show its outputs; otherwise " +
+        "rebuild it against the current UTxO.",
     );
     this.name = "StaleAccountError";
   }
