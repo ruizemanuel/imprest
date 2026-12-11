@@ -88,8 +88,6 @@ function assetName(label: string, value: string): string {
   return value;
 }
 
-export { assetName as checkedAssetName, hash as checkedHash };
-
 function whole(label: string, value: number | bigint): number | bigint {
   if (typeof value === "number" && !Number.isSafeInteger(value)) {
     throw new Error(`${label} must be a whole number, got ${value}`);
@@ -436,3 +434,5 @@ export function vestingDatumFromCbor(cbor: string): VestingDatum {
     recoveryTime: numberOf("recovery_time", recoveryTime),
   };
 }
+
+export { assetName as checkedAssetName, hash as checkedHash };
