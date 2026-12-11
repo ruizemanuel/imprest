@@ -61,6 +61,7 @@ import {
   quorumWitnessParts,
   signInTurn,
 } from "./quorum.js";
+import { scriptStoreAddress } from "./scripts.js";
 import {
   canRunDevnet,
   devnetNetwork,
@@ -71,7 +72,7 @@ import {
   signAndSubmit,
   waitTx,
 } from "./testing/devnet.js";
-import { ADA, keyAddress, keyHash } from "./testing/fixture.js";
+import { ADA, certificatesOf, keyAddress, keyHash } from "./testing/fixture.js";
 
 const ONE_ADA = 1_000_000n;
 const DAY = 86_400_000;
@@ -353,12 +354,21 @@ type Scenario = {
 
     const d = await planAccount(ctx, input);
     const txs = await createAccountTxs(ctx, d, input);
-    const labels = ["publication A", "publication B", "registration", "launch", "mint"];
+    let publications = 0;
+    const labelOf = (tx: string, k: number) => {
+      if (k === txs.length - 1) return "mint";
+      if (k === txs.length - 2) return "launch";
+      if (certificatesOf(tx).length > 0) return "registration";
+      const outputs = core.deserializeTx(tx).body().outputs();
+      if (outputs.some((out) => out.address().toBech32() === scriptStoreAddress(0))) {
+        return "publication vesting";
+      }
+      return `publication ${String.fromCharCode(65 + publications++)}`;
+    };
     const creation: Figures[] = [];
     for (const [k, tx] of txs.entries()) {
-      const label = k >= txs.length - 2 ? labels[labels.length - (txs.length - k)]! : labels[k]!;
       const signed = await signInTurn(tx, signersOf(tx, payer.wallet));
-      creation.push(await figuresOf(label, signed));
+      creation.push(await figuresOf(labelOf(tx, k), signed));
       await submit(signed);
     }
     report(`creation ${name}`, creation);

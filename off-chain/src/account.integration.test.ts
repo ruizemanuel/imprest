@@ -214,13 +214,23 @@ const settingsNfts = (d: AccountDeployment) =>
     );
   }
 
+  async function findSettingsUtxo(policyId: string): Promise<UTxO | undefined> {
+    const address = core.scriptHashToBech32(policyId, undefined, 0);
+    const [utxo] = await provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME);
+    return utxo;
+  }
+
+  async function settingsUtxoOf(policyId: string): Promise<UTxO> {
+    const utxo = await findSettingsUtxo(policyId);
+    if (utxo === undefined) throw new Error(`No Settings UTxO holds the NFT of ${policyId}`);
+    return utxo;
+  }
+
   async function settingsUtxosOf(d: AccountDeployment): Promise<UTxO[]> {
-    const found: UTxO[] = [];
-    for (const policyId of [d.accountSettings.scriptHash, d.policySettings.scriptHash]) {
-      const address = core.scriptHashToBech32(policyId, undefined, 0);
-      found.push(...(await provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME)));
-    }
-    return found;
+    const found = await Promise.all(
+      [d.accountSettings.scriptHash, d.policySettings.scriptHash].map(findSettingsUtxo),
+    );
+    return found.filter((utxo) => utxo !== undefined);
   }
 
   async function storedReferences(d: AccountDeployment) {
@@ -262,9 +272,7 @@ const settingsNfts = (d: AccountDeployment) =>
   }
 
   async function settingsAt(policyId: string) {
-    const address = core.scriptHashToBech32(policyId, undefined, 0);
-    const [utxo] = await provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME);
-    return settingsDatumFromCbor(utxo!.output.plutusData!);
+    return settingsDatumFromCbor((await settingsUtxoOf(policyId)).output.plutusData!);
   }
 
   async function proposeAndApply(
@@ -500,14 +508,18 @@ const settingsNfts = (d: AccountDeployment) =>
       const locked = (await provider.fetchUTxOs(txHash)).filter(
         (u) => u.output.address === vestingAddress,
       );
-      const [first, second] = payments.map((payment) => {
+      const vestingOf = (payment: (typeof payments)[number]) => {
         if (payment.kind !== "payroll") throw new Error("expected a payroll payment");
         const utxo = locked.find(
           (u) => amountIn(u, "lovelace") === payment.datum.vesting[0]!.total,
         );
-        return { datum: payment.datum, utxo: utxo! };
-      }) as [typeof claimable, typeof recoverable];
-      [claimable, recoverable] = [first, second];
+        if (utxo === undefined) {
+          throw new Error(`No vesting of ${payment.datum.vesting[0]!.total} lovelace was locked`);
+        }
+        return { datum: payment.datum, utxo };
+      };
+      claimable = vestingOf(payments[0]!);
+      recoverable = vestingOf(payments[1]!);
     }, 600_000);
 
     describe("funded deposits", () => {
@@ -576,7 +588,9 @@ const settingsNfts = (d: AccountDeployment) =>
       it("rejects depositing an unbudgeted token", async () => {
         const stray = await mintTokenTo(funder.address);
         const before = await freshAccountState();
-        await buildDeposit(paying, d, funder.wallet, [{ asset: token, amount: 1n }]);
+        await expect(
+          buildDeposit(paying, d, funder.wallet, [{ asset: token, amount: 1n }]),
+        ).resolves.toBeDefined();
         await expect(
           buildDeposit(paying, d, funder.wallet, [{ asset: stray, amount: 100n }]),
         ).rejects.toMatchObject(rejectedByFundedDeposit());
@@ -744,12 +758,6 @@ const settingsNfts = (d: AccountDeployment) =>
     let policies: AccountDeployment;
 
     const order = (to: string, lovelace: bigint) => [vendorPayment(to, lovelace)];
-
-    async function settingsUtxoOf(policyId: string): Promise<UTxO> {
-      const address = core.scriptHashToBech32(policyId, undefined, 0);
-      const [utxo] = await provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME);
-      return utxo!;
-    }
 
     async function addressesSpentBy(txHex: string): Promise<string[]> {
       return Promise.all(

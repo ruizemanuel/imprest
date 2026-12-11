@@ -266,13 +266,9 @@ describe("account creation, built offline", () => {
 
     const d = await planAccount(ctx, input);
     const txs = await createAccountTxs(ctx, d, input);
-    expect(txs.map((tx) => withdrawalsFrom(tx, quorumAccount))).toEqual([
-      [],
-      [],
-      [],
-      [3n * ONE_ADA],
-      [0n],
-    ]);
+    const withdrawn = txs.map((tx) => withdrawalsFrom(tx, quorumAccount));
+    expect(withdrawn.slice(0, -2).flat()).toEqual([]);
+    expect(withdrawn.slice(-2)).toEqual([[3n * ONE_ADA], [0n]]);
   }, 120_000);
 
   it("publishes linear_vesting at script_store when no output there holds it", async () => {
@@ -322,6 +318,30 @@ describe("account creation, built offline", () => {
       /has 3 UTxOs and needs at least four: .* seed .* and one more to pay/,
     );
   });
+
+  it("planAccount moves to the next three seeds while a credential of the plan is registered, and refuses when every choice is", async () => {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 8n, 10_000n]);
+    const registerAll = (d: AccountDeployment) =>
+      [budgetPolicyScript(d.budgetParams), fundedDepositScript(d.depositParams)].forEach((script) =>
+        ledger.registered.add(scriptRewardAddress(script, 0)),
+      );
+    const seedsOf = (d: AccountDeployment) =>
+      [d.wallet.seed, d.accountSettings.seed, d.policySettings.seed].map((s) => s.outputIndex);
+
+    const first = await planAccount(ctx, input);
+    expect(seedsOf(first)).toEqual([0, 1, 2]);
+    ledger.registered.add(scriptRewardAddress(budgetPolicyScript(first.budgetParams), 0));
+    const second = await planAccount(ctx, input);
+    expect(seedsOf(second)).toEqual([1, 2, 3]);
+    expect(scriptHash(budgetPolicyScript(second.budgetParams))).not.toBe(
+      scriptHash(budgetPolicyScript(first.budgetParams)),
+    );
+
+    registerAll(second);
+    const refused = await planAccount(ctx, input).catch((error) => error);
+    expect(refused).toBeInstanceOf(PreregisteredError);
+    expect(refused.message).toMatch(/for each of 2 choices of seeds tried/);
+  }, 120_000);
 
   it("leaves the deployment without refs when a later transaction cannot be built", async () => {
     const refusedByPolicySettings = { ...fixtureConfig(), maxTxFee: 0n };
@@ -1052,7 +1072,7 @@ describe("instance changes and sweeps built offline", () => {
     output: { address: ADDRESSES.vendor, amount: [{ unit: "lovelace", quantity: "10000000" }] },
   };
 
-  async function liveAccount(o: { published?: { interval: number } } = {}) {
+  async function liveAccount(o: { published?: { interval: number }; members?: string[] } = {}) {
     const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
     const d = await planAccount(ctx, input);
     const scripts = accountScripts(d);
@@ -1074,20 +1094,24 @@ describe("instance changes and sweeps built offline", () => {
       publish(budgetPolicyScript({ ...d.budgetParams, ...o.published }), PUBLISHED);
     }
 
-    const settingsNft = d.accountSettings.scriptHash + SETTINGS_TOKEN_NAME;
-    const frozen = walletConfigToData(freezeConfig());
-    const settingsDatum = { current: frozen, next: null, nextApply: null };
-    ledger.utxos.push({
-      input: { txHash: "d4".repeat(32), outputIndex: 0 },
-      output: {
-        address: core.scriptHashToBech32(d.accountSettings.scriptHash, undefined, 0),
-        amount: [
-          { unit: "lovelace", quantity: String(3n * ONE_ADA) },
-          { unit: settingsNft, quantity: "1" },
-        ],
-        plutusData: serializeData(settingsDatumToData(settingsDatum)),
-      },
-    });
+    const launch = (name: "accountSettings" | "policySettings", current: Data, byte: string) => {
+      const policyId = d[name].scriptHash;
+      ledger.utxos.push({
+        input: { txHash: byte.repeat(32), outputIndex: 0 },
+        output: {
+          address: core.scriptHashToBech32(policyId, undefined, 0),
+          amount: [
+            { unit: "lovelace", quantity: String(3n * ONE_ADA) },
+            { unit: policyId + SETTINGS_TOKEN_NAME, quantity: "1" },
+          ],
+          plutusData: serializeData(settingsDatumToData({ current, next: null, nextApply: null })),
+        },
+      });
+    };
+    const walletConfig =
+      o.members === undefined ? freezeConfig() : { members: o.members, threshold: 1 };
+    launch("accountSettings", walletConfigToData(walletConfig), "d4");
+    launch("policySettings", policyConfigToData(input.config), "d6");
     ledger.utxos.push({
       input: { txHash: "d5".repeat(32), outputIndex: 0 },
       output: {
@@ -1154,6 +1178,56 @@ describe("instance changes and sweeps built offline", () => {
     const spentFrom = swept.inputs.map((input) => input.address);
     expect(spentFrom).not.toContain(d.wallet.address);
     expect(spentFrom.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  it("buildPay refuses a payment to a vendor whose key is a member of the WalletConfig", async () => {
+    const payment: Payment = {
+      kind: "vendor",
+      address: ADDRESSES.vendor,
+      assets: ada(2n * ONE_ADA),
+    };
+    const member = await liveAccount({ members: [OTHER_KEY, HOT_KEY] });
+    await expect(buildPay(member.ctx, member.d, [payment], { collateral })).rejects.toThrow(
+      /whose key signs for the account, and the validator never pays a member of its WalletConfig/,
+    );
+
+    const alone = await liveAccount({ members: [OTHER_KEY] });
+    const paid = await buildPay(alone.ctx, alone.d, [payment], { collateral, now: START });
+    expect(paid.plan).toBeDefined();
+  }, 120_000);
+
+  it("buildSweep raises a balance below the min-UTxO to it, and the payer supplies the difference", async () => {
+    const { ledger, ctx, d, scripts } = await liveAccount();
+    const dust = 100_000n;
+    ledger.rewards.set(scriptRewardAddress(scripts.budgetPolicy, 0), dust);
+    const least = minCoin(
+      output({ address: ADDRESSES.contractor, value: {} }),
+      DEFAULT_PROTOCOL_PARAMETERS,
+    );
+    expect(least).toBeGreaterThan(dust);
+
+    const swept = await buildSweep(ctx, d, ADDRESSES.contractor);
+    const toSweeper = core
+      .deserializeTx(swept.tx)
+      .body()
+      .outputs()
+      .filter((out) => out.address().toBech32() === ADDRESSES.contractor)
+      .map((out) => out.amount().coin());
+    expect(toSweeper).toEqual([least]);
+    expect(withdrawalsFrom(swept.tx, scriptRewardAddress(scripts.budgetPolicy, 0))).toEqual([dust]);
+    const lovelace = (utxos: readonly { value: { lovelace: bigint } }[]) =>
+      utxos.reduce((sum, utxo) => sum + utxo.value.lovelace, 0n);
+    expect(lovelace(swept.inputs) - lovelace(swept.change)).toBe(least - dust + swept.fee);
+  }, 120_000);
+
+  it("buildSwapPolicy returning to a retired instance reuses its reference and retires only the one it leaves", async () => {
+    const { ctx, d } = await liveAccount({ published: { interval: WEEK } });
+    const unrelated = outRef("d9");
+    d.retiredRefs = [unrelated, PUBLISHED];
+    const { next } = await buildSwapPolicy(ctx, d, { interval: WEEK });
+    expect(next.refs.budgetPolicy).toEqual(PUBLISHED);
+    expect(next.retiredRefs).toEqual([unrelated, outRef("d2")]);
+    expect(next.retiredRefs).not.toContainEqual(next.refs.budgetPolicy);
   }, 120_000);
 
   it("buildSwapPolicy refuses a swap that changes nothing, fee terms that cannot settle, or one while the old instance holds rewards", async () => {
