@@ -421,11 +421,16 @@ that asset until the next period.
 | **Certificates** | Unregistration of the old `budget_policy` (its `publish` handler approves: the script leaves the wallet, L6); registration of the new one with its `Publish` redeemer (I11). If someone registered the new credential beforehand, the builder puts an unregistration and a registration of it in this same transaction (§9.8). |
 | **Authorization** | Quorum. |
 
-The new instance's reference script is published at the reference address
-before this transaction, which runs it by reference. The builders refuse the
-transaction unless the account is frozen, since the new instance starts with
-an empty `spent`, or while the old instance's reward account holds rewards
-(§9.7). The fee owed under the old instance is not paid.
+The builder first publishes the new instance's reference script at the
+reference address, in a transaction its payer signs alone, unless an output
+there already holds that script; the `UpdatePermissions` then runs the wallet
+and both instances from reference inputs. Before it publishes, the builder
+refuses the change unless the account is frozen (the account Settings'
+`current` is `{ members: [FROZEN_KEY], threshold: 1 }`), since the new instance
+starts with an empty `spent`; while the old instance's reward account holds
+rewards (§9.7); when the new parameters give the same instance; and for fee
+terms it would refuse at account creation (§8.3). The fee owed under the old
+instance is not paid.
 
 ### 6.8 Sweep stray rewards (anyone)
 
@@ -435,7 +440,9 @@ an empty `spent`, or while the old instance's reward account holds rewards
 | **Withdrawals** | `budget_policy`, redeemer `Sweep`, its full balance. |
 | **Outputs** | Anywhere. |
 
-The balance swept is never the account's money (§9.7).
+The balance swept is never the account's money (§9.7). The builder spends only
+its payer's UTxOs and sends the balance to an address it is given, in one
+output, topped up to the output's min-UTxO when the balance is smaller.
 
 ### 6.9 Close (the quorum)
 
@@ -752,9 +759,9 @@ ADA above `whole_ada` covers its min-UTxO and counts against the ADA budget
 (I5). When the budget has no room for it, a payment that would make a
 settlement due waits for a period whose ADA budget has room; if the cap is too
 small for any, the quorum raises it (§6.6). The account does not lock: I9 keeps
-the fee owed in the wallet. The builders refuse to create an account whose
-`settle_min_lovelace` is below the min-UTxO of a settlement carrying every
-token that has a threshold.
+the fee owed in the wallet. The builders refuse to create an account, or to
+swap in an instance (§6.7), whose `settle_min_lovelace` is below the min-UTxO
+of a settlement carrying every token that has a threshold.
 
 ## 9. Threat model
 
@@ -948,7 +955,8 @@ builders check that the wallet UTxO is unspent before they submit.
 - **Bounded policy.** The account builder (`planAccount`) refuses a policy of
   more than 50 payees, 30 employees, 10 funders or 8 budgeted assets, and an
   instance of more than 8 settle thresholds; the builder that proposes a policy
-  change applies the same bounds.
+  change applies the same bounds, and the one that swaps an instance (§6.7) the
+  bound on settle thresholds.
   `config_valid` compares every entry with all the others, so
   creating or changing a policy costs more than linearly in its lists; `Propose`
   carries two copies of the policy; and every `Pay` reads all of it. With the
