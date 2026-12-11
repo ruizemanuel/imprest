@@ -34,8 +34,9 @@ each new period that starts before the freeze lands), paid to the team's own
 payees and employees, to network fees and to the protocol fee. Nothing goes to
 any other address.
 
-The protocol operator earns `fee_bps` basis points of every payment, 20
-(0.2%) by default and at most 100. The fee accrues exactly in the account's
+The protocol operator earns `fee_bps` basis points of every payment. Each
+deployment sets it, at most 100 (1%); the planned preprod deployment uses 20
+(0.2%). The fee accrues exactly in the account's
 state and is paid to the operator's address, inside the hot key's own
 transaction, once it reaches a threshold. It is a parameter of each account's
 `budget_policy` instance, which only that account's quorum can replace.
@@ -50,9 +51,10 @@ team of one.
 An account is one UTxO of the library's smart wallet. The wallet's datum
 delegates every spend to `budget_policy`, a withdraw-zero script that Imprest
 adds, and every deposit to `funded_deposit`. The wallet reads the hot key from
-one library Settings instance (the account Settings); `budget_policy` reads the
-rules (budgets, payees, payroll rules, funders, the network fee cap) from a
-second one (the policy Settings, validated by `policy_settings`). Only the
+one library Settings instance (the account Settings). A second one, the policy
+Settings, validated by `policy_settings`, holds the rules (budgets, payees,
+payroll rules, funders, the network fee cap), which `budget_policy` and
+`funded_deposit` read. Only the
 quorum changes either Settings, through their own UTxOs, so a freeze never
 competes with the hot key for the wallet UTxO.
 
@@ -121,18 +123,26 @@ the hackathon.
 ### Pre-existing or open source
 
 - **The cardano-init 0.6.1 scaffold**, the first commit (`8526a71`): the root
-  and component Justfiles, `devnet/` (the Yaci DevKit lifecycle script and its
-  smoke test), `off-chain/scripts/bundle-blueprint.mjs`,
-  `off-chain/tsconfig.json`, `.env`, `.gitignore`, `AGENTS.md`, `CLAUDE.md`
-  and `spec/README.md`. Its `off-chain/src/node.ts`, `cli.ts` and `index.ts`
-  were since extended or rewritten, and its gift card example was removed.
+  and component Justfiles; all of `devnet/` (the Yaci DevKit lifecycle script,
+  the script that writes the devnet's details into `.env`, the smoke test and
+  its README); `on-chain/aiken.toml`; `off-chain/package.json`,
+  `off-chain/tsconfig.json`, `off-chain/.env.example` and
+  `off-chain/scripts/bundle-blueprint.mjs`; `.env`, `.gitignore`,
+  `blueprint/.gitkeep`, `AGENTS.md`, `CLAUDE.md` and `spec/README.md`; and
+  this README, since rewritten. Its `off-chain/src/node.ts`, `cli.ts` and
+  `index.ts` were since extended or rewritten, and its gift card example (a
+  validator, two on-chain modules, two off-chain modules, their tests and a
+  spec) was removed. The lockfiles (`on-chain/aiken.lock`,
+  `off-chain/package-lock.json`) pin the scaffold's dependencies and the
+  library version below.
 - **contracts-library v0.2.0**, used unmodified through its packages
   `input-output-hk/contracts-library-aiken` and `@contracts-library/meshjs`:
   - the smart wallet, the Settings and the linear vesting contracts, whose
     compiled scripts ship in `@contracts-library/meshjs`;
   - the Aiken functions and types that Imprest's validators call:
     `settings/reference.reference_spend` and `reference_mint` (all of
-    `policy_settings` except `config_valid`), `settings/utils.get_settings_datum`,
+    `policy_settings` except `config_valid`),
+    `settings/utils.get_settings_datum`,
     `smart_wallet/utils.get_wallet_config`, `smart_wallet/withdrawal`
     (`reference_publish`, `reference_withdraw`, `own_withdrawal_data`,
     `own_withdrawal_data_in`, `stateless_data_valid`),
@@ -141,11 +151,13 @@ the hackathon.
     `vesting/linear.bundle_well_formed`, and the Settings, wallet and vesting
     types;
   - the MeshJS helpers the builders start from: the scripts and their
-    addresses, the datum and redeemer encoders, and the transaction parts for
-    the wallet (`walletDepositParts`, `walletUpdatePermissionsParts`,
-    `walletCloseParts`), the Settings (`proposeParts`, `applyParts`,
-    `closeParts`, `proposalTiming`) and the vesting (`claimParts`,
-    `cancelParts`, `vestedQuantity`, `requiredRemainder`).
+    addresses, the datum, redeemer and parameter encoders (among them
+    `paramsToData`, `addressToData` and `credentialToData`), and the
+    transaction parts and checks for the wallet (`walletDepositParts`,
+    `walletUpdatePermissionsParts`, `walletCloseParts`), the Settings
+    (`proposeParts`, `applyParts`, `closeParts`, `proposalTiming`) and the
+    vesting (`claimParts`, `cancelParts`, `vestedQuantity`,
+    `requiredRemainder`, `sortVestingBundle`, `assertValidBundle`).
 - **Tools and libraries:** Aiken v1.1.24 with `aiken-lang/stdlib` v4.0.0 and
   `aiken-lang/fuzz` v3.0.0, MeshJS (`@meshsdk/core` 2.0.1), Yaci DevKit,
   TypeScript, Vitest, tsx and dotenv.
@@ -199,12 +211,19 @@ fail instead. The components also run alone: `just test-on-chain`,
 `just test-off-chain` (the end-to-end suites skip without a devnet) and
 `just test-integration`.
 
-To run one end-to-end suite against a devnet that stays up:
+To run one end-to-end suite against a devnet that stays up, start the devnet
+in one terminal. It writes `INDEXER_URL` into `.env`, starts Yaci DevKit and
+keeps running until Ctrl-C:
 
 ```bash
-just -f devnet/Justfile dev                          # starts a devnet and writes INDEXER_URL into .env
+just -f devnet/Justfile dev
+```
+
+Once the devnet is up, from another terminal:
+
+```bash
 cd off-chain && npx vitest run src/attacks.integration.test.ts
-just -f devnet/Justfile clean                        # stops it and clears .env
+just -f devnet/Justfile clean    # from the root: stops the devnet and clears .env
 ```
 
 ### Reading an account
@@ -215,7 +234,8 @@ just -f off-chain/Justfile dev
 
 runs the CLI's `status` command. It prints the `script_store` hash from the
 bundled blueprint and, given an account file (`account.json` in `off-chain/`
-by default, or a path: `npm run start -- status <file>`), reads that account
+by default, or a path: `npm run start -- status <file>`, run from
+`off-chain/`), reads that account
 from the chain: its balance, each budget's cap and what was spent in the
 current period, the protocol fee owed, and any pending Settings change. It
 only reads the chain and never signs.
@@ -243,9 +263,9 @@ invariants are in [§7](spec/imprest.md#7-invariants), and
   an unlisted address, move an asset that has no budget, spend the fee already
   owed on anything but its settlement (the wallet always keeps it), skip a
   settlement that is due, charge a period that has ended, add its own inputs,
-  or touch either Settings. It can spend what is left
-  of the budgets until the freeze lands, and a full budget for each period
-  that starts before then ([§9.2](spec/imprest.md#92-a-leaked-hot-key)).
+  or touch either Settings. It can spend what is left of the budgets until
+  the freeze lands, and a full budget for each period that starts before then
+  ([§9.2](spec/imprest.md#92-a-leaked-hot-key)).
 - **The quorum** is fully trusted: M of its N keys can close the account and
   take everything. It freezes or rotates the hot key through the account
   Settings, which does not spend the wallet UTxO, so a leaked key cannot race
@@ -261,16 +281,20 @@ invariants are in [§7](spec/imprest.md#7-invariants), and
 - **Griefing by third parties.** Anyone can register a script's stake
   credential before the account does, and a stake pool operator can send
   rewards to it. Neither reaches the account's funds. A pre-registration at
-  account creation makes the wallet's `Mint` fail without a fee, and the
-  account is planned again with new seeds, at the cost of a delay and the
-  network fees of redoing its setup. At an instance change, the builder
-  unregisters and registers the credential in the same transaction. Anyone
-  can sweep stray rewards from `budget_policy`'s reward account, and those at
-  `funded_deposit`'s leave with the next deposit
-  ([§9.7](spec/imprest.md#97-rewards-directed-by-a-stake-pool-operator),
+  account creation, or in a migration, makes the wallet's `Mint` fail without
+  a fee. The quorum then closes the failed attempt's Settings and takes back
+  its reference scripts, in two transactions, and the account is planned
+  again with new seeds; the cost is a delay and the network fees of those
+  transactions and of redoing the setup. At an instance change, the builder
+  unregisters and registers the new credential in the same transaction; if
+  rewards also reached that credential, the swap waits for a `Sweep` through
+  the new instance. Anyone can sweep stray rewards from `budget_policy`'s
+  reward account, and those at `funded_deposit`'s leave with the next deposit
+  ([§6.7](spec/imprest.md#67-change-instance-parameters-the-quorum),
+  [§9.7](spec/imprest.md#97-rewards-directed-by-a-stake-pool-operator),
   [§9.8](spec/imprest.md#98-credential-pre-registration)).
 
-The attacks are tested twice: against the validators' logic in Aiken
+The attacks are tested at two levels: against the validators' logic in Aiken
 ([`budget_attacks.test.ak`](on-chain/lib/imprest/budget_attacks.test.ak)), and
 against a node, where a hot key treated as public signs forged transactions
 that the node must reject in the expected script

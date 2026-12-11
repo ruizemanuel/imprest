@@ -36,10 +36,15 @@ YACI_ADMIN_URL=http://localhost:10000
 
 Off-chain components read `INDEXER_URL` and, when it is set, talk to this local
 devnet (MeshJS uses its `YaciProvider`); when it is absent they fall back to a
-public provider (Demeter's Blockfrost-compatible API). Nothing about the off-chain code is
-Yaci-specific — it just reacts to the presence of `INDEXER_URL`. This is the
-interface contract's connection seam, owned by whichever component provisions a
-local endpoint.
+public provider (Demeter's Blockfrost-compatible API). This is the interface
+contract's connection seam, owned by whichever component provisions a local
+endpoint. On a `YaciProvider` the off-chain code adapts to the devnet in a few
+places (`off-chain/src/chain.ts` and `node.ts`): a shorter default `Propose`
+window, because of the devnet's short time horizon; a registration check that
+reads the certificates Yaci Store indexed, because its account endpoint does
+not say whether a stake credential is registered; slot timing taken from the
+latest block, because Yaci Store serves no genesis endpoint; and faucet
+top-ups.
 
 ## Installing Yaci DevKit
 

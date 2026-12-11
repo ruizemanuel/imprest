@@ -7,10 +7,11 @@
 # private Cardano devnet (a local node + the Yaci Store indexer, which serves a
 # Blockfrost-compatible API at http://localhost:8080/api/v1/). Two entry points:
 #
-#   just test   SELF-CONTAINED: starts a throwaway devnet, runs the integration
-#               test against it, then tears it down — all in one command, no
-#               `just dev` needed first. If yaci-devkit isn't installed it skips
-#               and passes, so CI without it stays green.
+#   just test   SELF-CONTAINED: starts a throwaway devnet, runs the smoke test
+#               and the off-chain test suite against it, then tears it down —
+#               all in one command, no `just dev` needed first. If yaci-devkit
+#               isn't installed it skips and passes, so CI without it stays
+#               green.
 #   just dev    start a PERSISTENT devnet (for running one off-chain
 #               end-to-end suite, or the off-chain status, against it) and
 #               write its connection details into ../.env
@@ -21,10 +22,10 @@ build:
     @echo "Nothing to build — Yaci DevKit is a runtime devnet."
     @echo "Run 'just test' for an integration test or 'just dev' for a persistent devnet."
 
-# Spin up an ephemeral devnet, run the integration test, tear it down (always).
-# The lifecycle lives in a script so teardown is guaranteed even on failure;
-# the assertions live in integration.test.mjs (standalone, Node built-in fetch,
-# reads ../blueprint/plutus.json if present).
+# Spin up an ephemeral devnet, run the smoke test and the off-chain test suite,
+# tear it down (always). The lifecycle lives in a script so teardown is
+# guaranteed even on failure; the smoke test lives in integration.test.mjs
+# (standalone, Node built-in fetch, reads ../blueprint/plutus.json if present).
 test:
     @sh scripts/devnet-test.sh
 

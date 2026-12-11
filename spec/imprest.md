@@ -741,15 +741,25 @@ refund, but it cannot end up in the wallet (L3).
 Each invariant is listed with the tests that cover it. `accounting`, `budget`,
 `budget_attacks`, `config`, `deposit`, `encoding` and `outputs` are the Aiken
 tests in [`on-chain/lib/imprest/`](../on-chain/lib/imprest/)
-(`<name>.test.ak`), which run the validators' logic on transactions that the
-test builds; a test named `attack_*`, `*_rejects_*` or `*_fails_*` passes only
-if the code refuses its input. `attacks`, `account` and `assumptions` are the
+(`<name>.test.ak`). Those in `budget`, `budget_attacks` and `deposit`, and the
+`mint_*` test in `config`, run a validator's logic on a transaction that the
+test builds; the rest call the functions it uses directly. A test named
+`attack_*`, `*_rejects_*` or `*_fails_*` passes only if the code refuses its
+input. `attacks`, `account` and `assumptions` are the
 end-to-end tests in [`off-chain/src/`](../off-chain/src/)
 (`<name>.integration.test.ts`), which submit transactions to a Yaci devnet. In
 `attacks` the hot key is treated as public: each test forges a transaction with
 it, checks that an honest twin of the forgery passes the node's evaluation, and
 requires the node to reject the forgery in the script that the test names.
 `just test` runs all of them.
+
+Two kinds of gap remain. No test here submits a transaction that L3, L5 or L8,
+or L7's rule that an `Apply` waits for `next_apply`, must reject: these
+library guarantees are exercised only with transactions the library accepts,
+and the builders refuse an early `Apply` before the library would ("applies
+only a pending proposal, from next_apply on, as the new current value", in
+`off-chain/src/account.test.ts`). I14 has no end-to-end test, since the devnet
+has no stake pool to send rewards to an account.
 
 For L1–L9, the tests run the library contracts the way Imprest uses them: a
 native quorum as admin, authorizer and locker, and scripts run by reference.
@@ -772,7 +782,13 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
 - **L6** — `budget`: `publish_accepts_valid_params_and_initial_state`;
   `budget_attacks`: `publish_rejects_nonzero_initial_period`,
   `publish_rejects_zero_entry_in_initial_state`; `deposit`:
-  `publish_accepts_canonical_data`, `publish_rejects_rewritten_data`.
+  `publish_accepts_canonical_data`, `publish_rejects_rewritten_data`. In both
+  `budget_attacks` and `deposit`:
+  `publish_accepts_unregistration_as_the_wallet_drops_it`,
+  `publish_fails_unregistration_without_wallet_input`,
+  `publish_accepts_reregistration_with_wallet_input`,
+  `publish_fails_reregistration_without_wallet_input` (the case of a `Mint`
+  after a pre-registration, §9.8) and `publish_fails_delegation`.
   `account`: "changes the interval by swapping policy instances while frozen"
   (the old instance leaves), "recovers when someone pre-registers the new
   policy credential" (unregistered and registered again in one transaction),
@@ -835,7 +851,8 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
   rejects a spend that pays nothing and only burns a fee".
 - **I8** — `budget_attacks`: `attack_proposal_procedure`,
   `attack_treasury_donation`, `attack_register_certificate`,
-  `attack_register_and_delegate_certificate`.
+  `attack_register_and_delegate_certificate`,
+  `attack_register_drep_certificate`, `attack_register_stake_pool_certificate`.
 - **I9** — `budget_attacks`: `pay_continuation_at_reserve`,
   `attack_reserve_violated`, `pay_token_continuation_at_reserve`,
   `attack_reserve_violated_token`.
@@ -847,19 +864,27 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
   `serialises_busy_state_as_the_off_chain_package_pins_it` and
   `serialises_initial_state_as_the_off_chain_package_pins_it`, which pin the
   state's encoding to the one the off-chain builders write.
-- **I11** — Registration: the `publish_*` tests of `budget` and
-  `budget_attacks`. Unregistration: `account`, "changes the interval by
-  swapping policy instances while frozen", "recovers when someone pre-registers
-  the new policy credential", "closes the account and returns every asset to
-  the quorum".
-- **I12** — `config`: every test. `account`: "rejects an invalid policy config
-  at propose time".
+- **I11** — Registration: the `publish_accepts_valid_*` and `publish_rejects_*`
+  tests of `budget` and `budget_attacks`. Unregistration and other
+  certificates: the `publish_*_unregistration_*`, `publish_*_reregistration_*`
+  and `publish_fails_delegation` tests of `budget_attacks`; `account`, "changes
+  the interval by swapping policy instances while frozen", "recovers when
+  someone pre-registers the new policy credential", "closes the account and
+  returns every asset to the quorum".
+- **I12** — `config`: every test, among them
+  `mint_rejects_invalid_initial_config`, which runs the policy Settings' `Mint`
+  logic (`reference_mint` with `config_valid`) and refuses to launch an invalid
+  policy. `account`: "rejects an invalid policy config at propose time".
 - **I13** — `deposit`: the `fund_*` and `publish_*` tests. `account`: "accepts a
   deposit signed by a funder", "rejects a zero-value deposit from a third
   party", "rejects depositing an unbudgeted token". `attacks`: "funded_deposit
   rejects a deposit signed by someone who is not a funder".
 - **I14** — `budget`: `sweep_without_wallet_input`; `budget_attacks`:
-  `attack_sweep_with_wallet_input`.
+  `attack_sweep_with_wallet_input`. The unit tests "buildPay refuses while
+  rewards are pending and buildSweep clears them" and "buildSwapPolicy
+  proceeds once a sweep through the published new instance empties its
+  pre-registered credential", in `off-chain/src/account.test.ts`, cover the
+  builders' side, the second for an instance not swapped in yet (§6.7, §6.8).
 
 The fee arithmetic of §8 is tested in `accounting`: the `accrue_*`,
 `fee_for_cap_*`, `settlement_due_*` and `split_owed_*` tests and the properties
@@ -871,7 +896,8 @@ The fee arithmetic of §8 is tested in `accounting`: the `accrue_*`,
 The fee terms are `fee_bps`, `fee_address`, `settle_thresholds` and
 `settle_min_lovelace`, parameters of the `budget_policy` instance (§5.4).
 `fee_bps` is in units of 1/`fee_scale`, with `fee_scale = 10_000`; it is at
-most 100 (1 %), and 20 (0.2 %) by default, a deployment choice.
+most 100 (1 %). Each deployment chooses it, with no default in the builders;
+the planned deployment uses 20 (0.2 %).
 
 ### 8.1 Accrual
 
