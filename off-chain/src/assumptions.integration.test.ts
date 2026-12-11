@@ -370,7 +370,7 @@ function reasonOf(error: unknown): string {
       address,
     );
 
-    await waitUntil(provider, datum.recoveryTime);
+    await waitUntil(provider, datum.recoveryTime + 1_000);
     const cancelled = await submitSignedBy(
       [
         cancelParts({
