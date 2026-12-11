@@ -210,7 +210,7 @@ function valueOf(amounts: readonly AssetAmount[]): Record<string, bigint> {
   );
 }
 
-function amountsOf(utxo: UTxO): AssetAmount[] {
+export function amountsOf(utxo: UTxO): AssetAmount[] {
   return utxo.output.amount.map(({ unit, quantity }) => ({
     asset:
       unit === "lovelace" ? ADA : { policyId: unit.slice(0, 56), assetName: unit.slice(56) },
@@ -618,7 +618,10 @@ async function preparedAccount(ctx: TxContext, d: AccountDeployment, i: CreateAc
   };
 }
 
-async function findWalletUtxo(ctx: TxContext, d: AccountDeployment): Promise<UTxO | undefined> {
+async function findWalletUtxo(
+  ctx: Pick<TxContext, "provider">,
+  d: AccountDeployment,
+): Promise<UTxO | undefined> {
   const nft = d.wallet.scriptHash + d.wallet.tokenName;
   return (await ctx.provider.fetchAddressUTxOs(d.wallet.address, nft)).find((u) =>
     u.output.amount.some((a) => a.unit === nft && a.quantity === "1"),
@@ -626,7 +629,7 @@ async function findWalletUtxo(ctx: TxContext, d: AccountDeployment): Promise<UTx
 }
 
 export async function fetchAccountState(
-  ctx: TxContext,
+  ctx: Pick<TxContext, "provider">,
   d: AccountDeployment,
 ): Promise<{ walletUtxo: UTxO; state: PolicyState }> {
   const walletUtxo = await findWalletUtxo(ctx, d);
@@ -643,7 +646,7 @@ export async function fetchAccountState(
 }
 
 async function findSettingsUtxo(
-  ctx: TxContext,
+  ctx: Pick<TxContext, "provider">,
   d: AccountDeployment,
   policyId: string,
 ): Promise<UTxO | undefined> {
@@ -652,7 +655,11 @@ async function findSettingsUtxo(
   return utxo;
 }
 
-async function settingsUtxo(ctx: TxContext, d: AccountDeployment, policyId: string): Promise<UTxO> {
+export async function settingsUtxo(
+  ctx: Pick<TxContext, "provider">,
+  d: AccountDeployment,
+  policyId: string,
+): Promise<UTxO> {
   const utxo = await findSettingsUtxo(ctx, d, policyId);
   if (utxo === undefined) {
     const address = enterpriseScriptAddress(policyId, d.networkId);

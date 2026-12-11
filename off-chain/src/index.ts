@@ -1,3 +1,4 @@
+export * from "./account.js";
 export * from "./accounting.js";
 export * from "./blueprint.js";
 export * from "./chain.js";
@@ -6,5 +7,6 @@ export * from "./deployment.js";
 export * from "./limits.js";
 export * from "./quorum.js";
 export * from "./scripts.js";
+export * from "./status.js";
 export * from "./store.js";
 export * from "./txbuild.js";

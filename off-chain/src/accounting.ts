@@ -63,7 +63,8 @@ function find(amounts: readonly AssetAmount[], asset: AssetClass): bigint | unde
   return amounts.find((entry) => sameAsset(entry.asset, asset))?.amount;
 }
 
-const amountOf = (amounts: readonly AssetAmount[], asset: AssetClass) => find(amounts, asset) ?? 0n;
+export const amountOf = (amounts: readonly AssetAmount[], asset: AssetClass) =>
+  find(amounts, asset) ?? 0n;
 
 const bundleValue = (datum: VestingDatum): AssetAmount[] =>
   datum.vesting.map(({ policyId, assetName, total }) => ({

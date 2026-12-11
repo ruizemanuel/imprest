@@ -1,8 +1,34 @@
+import type { AccountDeployment } from "./account.js";
 import { findValidator, hasBundledBlueprint } from "./blueprint.js";
-import { loadEnv } from "./node.js";
+import {
+  createProvider,
+  DEPLOYMENT_FILE,
+  type ImprestEnv,
+  loadDeployment,
+  loadEnv,
+  resolveNetwork,
+} from "./node.js";
 import { scriptStoreAddress } from "./scripts.js";
+import { formatStatus, readAccount } from "./status.js";
 
-async function printStatus(): Promise<void> {
+async function printAccount(env: ImprestEnv, deployment: AccountDeployment): Promise<void> {
+  if (deployment.networkId !== env.networkId) {
+    throw new Error(
+      `The account is on network ${deployment.networkId}, but CARDANO_NETWORK ${env.network} ` +
+        `is on network ${env.networkId}`,
+    );
+  }
+  const provider = createProvider(env.provider);
+  const network = await resolveNetwork(env, provider);
+  const now = Date.now();
+  const status = await readAccount({ provider, network }, deployment, now);
+  console.log("");
+  console.log(formatStatus(status, deployment, now));
+}
+
+async function printStatus(path: string): Promise<void> {
+  const deployment = loadDeployment(path);
+
   if (!hasBundledBlueprint()) {
     console.log("No blueprint bundled.");
     console.log(
@@ -19,21 +45,29 @@ async function printStatus(): Promise<void> {
   if (!env.ok) {
     console.log("To submit transactions, set the following (see .env.example):");
     for (const key of env.missing) console.log(`  - ${key}`);
-    return;
+  } else {
+    console.log(`Script store address: ${scriptStoreAddress(env.env.networkId)}`);
   }
-  console.log(`Script store address: ${scriptStoreAddress(env.env.networkId)}`);
+
+  if (deployment === null) {
+    console.log(`No account file found at ${path}: pass the path of one to read its account.`);
+  } else if (env.ok) {
+    await printAccount(env.env, deployment);
+  } else {
+    console.log(`Reading the account in ${path} needs the same settings.`);
+  }
 }
 
 async function main(): Promise<void> {
-  const [command] = process.argv.slice(2);
+  const [command, file = DEPLOYMENT_FILE] = process.argv.slice(2);
 
   switch (command) {
     case undefined:
     case "status":
-      await printStatus();
+      await printStatus(file);
       break;
     default:
-      throw new Error(`Unknown command "${command}". Use: status`);
+      throw new Error(`Unknown command "${command}". Use: status [account.json]`);
   }
 }
 

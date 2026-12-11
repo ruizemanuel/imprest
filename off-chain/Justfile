@@ -15,7 +15,7 @@ test: _install
     @npm run --silent test
 
 dev: _install
-    npm run start
+    npm run start -- status
 
 clean:
     @rm -rf node_modules dist
