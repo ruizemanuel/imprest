@@ -132,9 +132,7 @@ the hackathon.
   this README, since rewritten. Its `off-chain/src/node.ts`, `cli.ts` and
   `index.ts` were since extended or rewritten, and its gift card example (a
   validator, two on-chain modules, two off-chain modules, their tests and a
-  spec) was removed. The lockfiles (`on-chain/aiken.lock`,
-  `off-chain/package-lock.json`) pin the scaffold's dependencies and the
-  library version below.
+  spec) was removed.
 - **contracts-library v0.2.0**, used unmodified through its packages
   `input-output-hk/contracts-library-aiken` and `@contracts-library/meshjs`:
   - the smart wallet, the Settings and the linear vesting contracts, whose
@@ -182,6 +180,9 @@ the hackathon.
   [`attacks.integration.test.ts`](off-chain/src/attacks.integration.test.ts).
 - The specification, [`spec/imprest.md`](spec/imprest.md), and the
   measurements, [`spec/measurements.md`](spec/measurements.md).
+- The lockfiles, which pin the dependencies and the library version above:
+  `on-chain/aiken.lock`, added in `7b96eb6` and changed in `a0726cd`, and
+  `off-chain/package-lock.json`, added in `6be1e0c`.
 - The changes to scaffold files after `8526a71`, which `git log` shows.
 
 ## Running it
@@ -222,8 +223,8 @@ just -f devnet/Justfile dev
 Once the devnet is up, from another terminal:
 
 ```bash
-cd off-chain && npx vitest run src/attacks.integration.test.ts
-just -f devnet/Justfile clean    # from the root: stops the devnet and clears .env
+(cd off-chain && npx vitest run src/attacks.integration.test.ts)
+just -f devnet/Justfile clean    # stops the devnet and clears .env
 ```
 
 ### Reading an account

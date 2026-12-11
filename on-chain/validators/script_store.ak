@@ -1,4 +1,4 @@
-// Reference scripts live at this address. Every spend fails, so nobody can consume them.
+// Every account's payroll reads linear_vesting's reference script here, so no one may spend it.
 validator script_store {
   else(_) {
     fail
