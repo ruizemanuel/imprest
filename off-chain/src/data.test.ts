@@ -12,6 +12,7 @@ import {
   type AssetAmount,
   budgetParamsToData,
   canonicalAmounts,
+  dataFromJson,
   depositParamsToData,
   EMPTY_STATE,
   type PlutusJson,
@@ -370,6 +371,16 @@ describe("settingsDatumFromCbor", () => {
 
   it("rejects a datum that is not a settings datum", () => {
     expect(() => settingsDatumFromCbor(AIKEN_CBOR.state)).toThrow(/settings datum/);
+  });
+});
+
+describe("dataFromJson", () => {
+  it("gives back the data a datum was read from, whatever its type", () => {
+    for (const hex of Object.values(AIKEN_CBOR)) {
+      expect(cbor(dataFromJson(json(hex)))).toBe(hex);
+    }
+    const large = { constructor: 9n, fields: [{ int: 2n ** 70n }, { bytes: "" }, { list: [] }] };
+    expect(json(cbor(dataFromJson(large)))).toEqual(large);
   });
 });
 

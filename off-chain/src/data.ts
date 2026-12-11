@@ -4,7 +4,7 @@ import {
   credentialToData,
   type VestingDatum,
 } from "@contracts-library/meshjs";
-import { core, type Data, deserializeDatum, mConStr0 } from "@meshsdk/core";
+import { core, type Data, deserializeDatum, mConStr, mConStr0 } from "@meshsdk/core";
 
 export type AssetClass = { policyId: string; assetName: string };
 export type AssetAmount = { asset: AssetClass; amount: bigint };
@@ -214,6 +214,14 @@ export function depositParamsToData(p: DepositParams): Data {
     assetName("walletTokenName", p.walletTokenName),
     hash("policySettingsPolicy", p.policySettingsPolicy),
   ]);
+}
+
+export function dataFromJson(j: PlutusJson): Data {
+  if ("fields" in j) return mConStr(Number(j.constructor), j.fields.map(dataFromJson));
+  if ("int" in j) return BigInt(j.int);
+  if ("bytes" in j) return j.bytes;
+  if ("list" in j) return j.list.map(dataFromJson);
+  return new Map(j.map.map(({ k, v }): [Data, Data] => [dataFromJson(k), dataFromJson(v)]));
 }
 
 function describeJson(j: PlutusJson): string {

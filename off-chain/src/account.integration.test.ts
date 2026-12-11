@@ -30,6 +30,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   type AccountDeployment,
+  applyAccountConfig,
+  applyPolicy,
   buildCancel,
   buildClaim,
   buildDeposit,
@@ -37,11 +39,15 @@ import {
   createAccountTxs,
   type CreateAccountInput,
   fetchAccountState,
+  freezeConfig,
   payrollPayment,
   planAccount,
+  proposeAccountConfig,
+  proposePolicy,
+  type SettingsProposal,
 } from "./account.js";
 import { feeForCap, type Payment } from "./accounting.js";
-import { chainTime, isRegistered, type TxContext } from "./chain.js";
+import { chainTime, DEVNET_PROPOSE_TTL_MS, isRegistered, type TxContext } from "./chain.js";
 import {
   type AssetAmount,
   type AssetClass,
@@ -98,6 +104,12 @@ function spentInputs(txHex: string): TxInput[] {
     .values()
     .map((input) => ({ txHash: input.transactionId(), outputIndex: Number(input.index()) }));
 }
+
+const attachedScripts = (txHex: string) =>
+  core.deserializeTx(txHex).witnessSet().plutusV3Scripts()?.values().length ?? 0;
+
+const referenceInputs = (txHex: string) =>
+  core.deserializeTx(txHex).body().referenceInputs()?.values().length ?? 0;
 
 (canRunDevnet ? describe : describe.skip)("an Imprest account on a Yaci devnet", () => {
   let provider: YaciProvider;
@@ -165,14 +177,14 @@ function spentInputs(txHex: string): TxInput[] {
     return d;
   }
 
-  async function payOptions() {
-    const [collateral] = await provider.fetchAddressUTxOs(hot.address);
+  async function payOptions(signer = hot) {
+    const [collateral] = await provider.fetchAddressUTxOs(signer.address);
     return { collateral: collateral!, now: await devnetPayTime(provider, DAY) };
   }
 
-  async function pay(d: AccountDeployment, payments: Payment[]) {
-    const tx = await buildPay(ctx, d, payments, await payOptions());
-    const txHash = await submit(await signInTurn(tx.unsignedTx, [hot.wallet]));
+  async function pay(d: AccountDeployment, payments: Payment[], signer = hot) {
+    const tx = await buildPay(ctx, d, payments, await payOptions(signer));
+    const txHash = await submit(await signInTurn(tx.unsignedTx, [signer.wallet]));
     return { tx, txHash };
   }
 
@@ -324,12 +336,6 @@ function spentInputs(txHex: string): TxInput[] {
 
     const amountIn = (utxo: UTxO, unit: string) =>
       BigInt(utxo.output.amount.find((a) => a.unit === unit)?.quantity ?? "0");
-
-    const attachedScripts = (txHex: string) =>
-      core.deserializeTx(txHex).witnessSet().plutusV3Scripts()?.values().length ?? 0;
-
-    const referenceInputs = (txHex: string) =>
-      core.deserializeTx(txHex).body().referenceInputs()?.values().length ?? 0;
 
     async function holdings(address: string): Promise<Record<string, bigint>> {
       const total: Record<string, bigint> = {};
@@ -595,5 +601,200 @@ function spentInputs(txHex: string): TxInput[] {
         expect(gained).toBe(unit === "lovelace" ? total - fee : total);
       }
     }, 600_000);
+  });
+
+  describe("governance through the Settings", () => {
+    let governor: MeshWallet;
+    let governing: TxContext;
+    let rotated: { wallet: MeshWallet; address: string; keyHash: string };
+    let newPayees: string[];
+    let original: PolicyConfig;
+    let keys: AccountDeployment;
+    let policies: AccountDeployment;
+
+    const order = (to: string, lovelace: bigint) => [vendorPayment(to, lovelace)];
+
+    async function settingsUtxoOf(policyId: string): Promise<UTxO> {
+      const address = core.scriptHashToBech32(policyId, undefined, 0);
+      const [utxo] = await provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME);
+      return utxo!;
+    }
+
+    async function addressesSpentBy(txHex: string): Promise<string[]> {
+      return Promise.all(
+        spentInputs(txHex).map(async ({ txHash, outputIndex }) => {
+          const [created] = await provider.fetchUTxOs(txHash, outputIndex);
+          return created!.output.address;
+        }),
+      );
+    }
+
+    async function proposeAndApply(
+      propose: () => Promise<SettingsProposal>,
+      apply: () => Promise<string>,
+    ) {
+      const proposal = await propose();
+      await submit(await signInTurn(proposal.unsignedTx, [governor, members[0]!, members[1]!]));
+      const proposedAt = Date.now();
+      await waitUntil(provider, proposal.applyAfter);
+      const applying = await apply();
+      await submit(await signInTurn(applying, [governor, members[1]!, members[2]!]));
+      return { proposal, proposedAt, applying, appliedAt: Date.now() };
+    }
+
+    beforeAll(async () => {
+      const funded = await freshWallet(provider, ["10", "10", "10", "10", "10", "10", "10", "1000"]);
+      governor = funded.wallet;
+      governing = { provider, network: ctx.network, payer: governor };
+      rotated = await freshWallet(provider, ["10"]);
+      newPayees = [];
+      for (let i = 0; i < 3; i++) newPayees.push((await freshWallet(provider, [])).address);
+      original = policy(1_000n * ONE_ADA, vendors);
+      keys = await createAccount(account(original, ada(60n * ONE_ADA)), governing);
+      policies = await createAccount(account(original, ada(60n * ONE_ADA)), governing);
+    }, 600_000);
+
+    it("freezes the account through account settings while the hot key keeps the wallet UTxO busy", async () => {
+      const d = keys;
+      const landed: number[] = [];
+      const failures: unknown[] = [];
+      let stop = false;
+      const busy = (async () => {
+        while (!stop) {
+          try {
+            await pay(d, order(vendors[0]!, ONE_ADA));
+            landed.push(Date.now());
+          } catch (error) {
+            failures.push(error);
+            await new Promise((r) => setTimeout(r, 1_000));
+          }
+        }
+      })();
+
+      let freeze: Awaited<ReturnType<typeof proposeAndApply>>;
+      try {
+        freeze = await proposeAndApply(
+          () => proposeAccountConfig(governing, d, freezeConfig()),
+          () => applyAccountConfig(governing, d),
+        );
+      } finally {
+        stop = true;
+        await busy;
+      }
+
+      const duringFreeze = landed.filter((at) => at > freeze.proposedAt && at < freeze.appliedAt);
+      expect(duringFreeze.length, failures.map(String).join("\n")).toBeGreaterThan(0);
+      const accountSettings = core.scriptHashToBech32(d.accountSettings.scriptHash, undefined, 0);
+      for (const tx of [freeze.proposal.unsignedTx, freeze.applying]) {
+        expect([attachedScripts(tx), referenceInputs(tx)]).toEqual([0, 1]);
+        const spent = await addressesSpentBy(tx);
+        expect(spent).toContain(accountSettings);
+        expect(spent).not.toContain(d.wallet.address);
+      }
+
+      const body = core.deserializeTx(freeze.proposal.unsignedTx).body();
+      const builder = new TxBuilder({ network: ctx.network, provider });
+      const from = builder.timeAt(Number(body.validityStartInterval()));
+      const until = builder.timeAt(Number(body.ttl()));
+      expect([until - from, until]).toEqual([DEVNET_PROPOSE_TTL_MS, freeze.proposal.applyAfter]);
+
+      const { current, next } = await settingsAt(d.accountSettings.scriptHash);
+      expect([walletConfigFromJson(current), next]).toEqual([freezeConfig(), null]);
+      await expect(
+        buildPay(ctx, d, order(vendors[0]!, ONE_ADA), await payOptions()),
+      ).rejects.toThrow(/cannot sign for the account alone/);
+    }, 300_000);
+
+    it("rotates the hot key: the old key is rejected, the new one pays", async () => {
+      const d = keys;
+      const config = { members: [rotated.keyHash], threshold: 1 };
+      await proposeAndApply(
+        () => proposeAccountConfig(governing, d, config),
+        () => applyAccountConfig(governing, d),
+      );
+      const { current, next } = await settingsAt(d.accountSettings.scriptHash);
+      expect([walletConfigFromJson(current), next]).toEqual([config, null]);
+
+      const payment = order(vendors[1]!, 2n * ONE_ADA);
+      await expect(buildPay(ctx, d, payment, await payOptions())).rejects.toThrow(
+        /cannot sign for the account alone/,
+      );
+      const { walletUtxo } = await fetchAccountState(ctx, d);
+      const { tx, txHash } = await pay({ ...d, hotKey: rotated.keyHash }, payment, rotated);
+      expect(spentInputs(tx.unsignedTx)).toEqual([walletUtxo.input]);
+      const outputs = await provider.fetchUTxOs(txHash);
+      expect(outputs.map((u) => [u.output.address, lovelaceOf(u)])).toContainEqual([
+        vendors[1],
+        2n * ONE_ADA,
+      ]);
+    }, 300_000);
+
+    it("applies a new policy config: a removed payee is rejected, spent is kept", async () => {
+      const d = policies;
+      const policyId = d.policySettings.scriptHash;
+      await pay(d, order(vendors[1]!, 5n * ONE_ADA));
+      const before = await fetchAccountState(ctx, d);
+      expect(spentAda(before.state)).toBeGreaterThan(0n);
+      const launched = await settingsUtxoOf(policyId);
+
+      const changed: PolicyConfig = {
+        ...original,
+        budgets: ada(900n * ONE_ADA),
+        payees: [vendors[0]!, ...newPayees],
+      };
+      const change = await proposeAndApply(
+        async () => {
+          const proposal = await proposePolicy(governing, d, changed);
+          const tx = proposal.unsignedTx;
+          expect([attachedScripts(tx), referenceInputs(tx)]).toEqual([0, 1]);
+          return proposal;
+        },
+        async () => {
+          const pending = await settingsUtxoOf(policyId);
+          expect(lovelaceOf(pending)).toBeGreaterThan(lovelaceOf(launched));
+          const { current, next } = settingsDatumFromCbor(pending.output.plutusData!);
+          expect([current, policyConfigFromJson(next!, 0)]).toEqual([
+            settingsDatumFromCbor(launched.output.plutusData!).current,
+            changed,
+          ]);
+          return applyPolicy(governing, d);
+        },
+      );
+      expect([attachedScripts(change.applying), referenceInputs(change.applying)]).toEqual([0, 1]);
+      const { current, next } = await settingsAt(policyId);
+      expect([policyConfigFromJson(current, 0), next]).toEqual([changed, null]);
+
+      const after = await fetchAccountState(ctx, d);
+      expect(after.walletUtxo.input).toEqual(before.walletUtxo.input);
+      expect(after.state).toEqual(before.state);
+      await expect(
+        buildPay(ctx, d, order(vendors[1]!, ONE_ADA), await payOptions()),
+      ).rejects.toThrow(/not one of the policy's payees/);
+
+      const paid = 3n * ONE_ADA;
+      const { tx } = await pay(d, order(newPayees[0]!, paid));
+      const { state } = await fetchAccountState(ctx, d);
+      expect(spentAda(state)).toBe(
+        spentAda(before.state) + paid + feeForCap(paid, FEE_BPS) + tx.fee,
+      );
+    }, 300_000);
+
+    it("rejects an invalid policy config at propose time", async () => {
+      const d = policies;
+      const policyId = d.policySettings.scriptHash;
+      const before = await settingsAt(policyId);
+      const current = policyConfigFromJson(before.current, 0);
+      const duplicatedPayee = { ...current, payees: [current.payees[0]!, current.payees[0]!] };
+      const capBelowFee = { ...current, budgets: ada(current.maxTxFee - 1n) };
+
+      for (const config of [duplicatedPayee, capBelowFee]) {
+        await expect(proposePolicy(governing, d, config)).rejects.toMatchObject({
+          code: "EVALUATION_FAILED",
+          part: "spend",
+          message: expect.stringContaining(policyId),
+        });
+      }
+      expect(await settingsAt(policyId)).toEqual(before);
+    }, 120_000);
   });
 });

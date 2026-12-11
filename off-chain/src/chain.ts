@@ -1,3 +1,4 @@
+import { DEFAULT_PROPOSE_TTL_MS } from "@contracts-library/meshjs";
 import { type IFetcher, type NetworkInput, type TxWallet, YaciProvider } from "@meshsdk/core";
 
 import type { ChainProvider } from "./node.js";
@@ -10,6 +11,10 @@ export type TxContext = {
 
 // A Settings apply is only valid once the propose validity window has closed.
 export const DEVNET_PROPOSE_TTL_MS = 15_000;
+
+export function proposeTtlMs(ctx: Pick<TxContext, "provider">): number {
+  return ctx.provider instanceof YaciProvider ? DEVNET_PROPOSE_TTL_MS : DEFAULT_PROPOSE_TTL_MS;
+}
 
 /**
  * The chain's "now": the latest block's time (POSIX ms). Validity ranges built

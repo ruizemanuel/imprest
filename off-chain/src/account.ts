@@ -1,4 +1,6 @@
 import {
+  applyParts,
+  applyRedeemer,
   assertValidBundle,
   cancelParts,
   cancelRedeemer,
@@ -6,6 +8,9 @@ import {
   claimRedeemer,
   type Credential,
   mintRedeemer,
+  proposalTiming,
+  proposeParts,
+  proposeRedeemer,
   requiredRemainder,
   SETTINGS_TOKEN_NAME,
   type SettingsParams,
@@ -18,6 +23,7 @@ import {
   vestingDatumToData,
   vestingScript,
   vestingScriptAddress,
+  type WalletConfig,
   walletConfigToData,
   type WalletDatum,
   walletDatumToData,
@@ -43,6 +49,7 @@ import {
   type PlutusScript,
   type Protocol,
   referenceInput,
+  serializeData,
   serializeRewardAddress,
   spend,
   TxBuilder,
@@ -56,12 +63,13 @@ import {
 } from "@meshsdk/core";
 
 import { type Payment, planSpend, type SpendPlan } from "./accounting.js";
-import { chainTime, isRegistered, rewardBalance, type TxContext } from "./chain.js";
+import { chainTime, isRegistered, proposeTtlMs, rewardBalance, type TxContext } from "./chain.js";
 import {
   type AssetAmount,
   type AssetClass,
   type BudgetParams,
   canonicalAmounts,
+  dataFromJson,
   type DepositParams,
   EMPTY_STATE,
   type PayrollRules,
@@ -1076,6 +1084,216 @@ export async function buildCancel(
     { payer: ctx.payer },
   );
   return built.tx;
+}
+
+export const FROZEN_KEY = "00".repeat(28);
+
+export function freezeConfig(): WalletConfig {
+  return { members: [FROZEN_KEY], threshold: 1 };
+}
+
+export type SettingsProposal = { unsignedTx: string; applyAfter: number };
+
+type SettingsName = "accountSettings" | "policySettings";
+
+const SETTINGS_LABEL: Record<SettingsName, string> = {
+  accountSettings: "account Settings",
+  policySettings: "policy Settings",
+};
+
+const SETTINGS_OUTPUT = "settings";
+const KEY_HASH = /^[0-9a-f]{56}$/;
+
+function settingsScriptOf(d: AccountDeployment, name: SettingsName): PlutusScript {
+  const params = settingsParams(quorumCredential(d.quorum), d[name].seed);
+  return name === "accountSettings" ? settingsScript(params) : policySettingsScript(params);
+}
+
+const heldValue = (utxo: UTxO): Record<string, bigint> =>
+  Object.fromEntries(utxo.output.amount.map(({ unit, quantity }) => [unit, BigInt(quantity)]));
+
+async function settingsInputs(ctx: TxContext, d: AccountDeployment, name: SettingsName) {
+  const [utxo, [reference], rewards] = await Promise.all([
+    settingsUtxo(ctx, d, d[name].scriptHash),
+    referenceUtxos(ctx, d, [name]),
+    rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId)),
+  ]);
+  const { plutusData } = utxo.output;
+  if (plutusData === undefined) {
+    throw new Error(`The ${SETTINGS_LABEL[name]} UTxO holds no inline datum`);
+  }
+  return { utxo, reference: reference!, rewards, datum: settingsDatumFromCbor(plutusData) };
+}
+
+function throughSettingsReference(
+  parts: PartEntry[],
+  utxo: UTxO,
+  reference: UTxO,
+  redeemer: (outIx: number) => Data,
+  datum: Data,
+  value: Record<string, bigint>,
+): TxPart[] {
+  const spending = spend.plutus({
+    utxo,
+    script: { reference },
+    redeemer: { data: (tx) => redeemer(tx.output(SETTINGS_OUTPUT)) },
+  });
+  const continuation = output({
+    label: SETTINGS_OUTPUT,
+    address: utxo.output.address,
+    value,
+    datum: { type: "inline", data: datum },
+  });
+  return replacingOne(replacingOne(parts, "spend", spending), "output", continuation);
+}
+
+async function proposeSettings(
+  ctx: TxContext,
+  d: AccountDeployment,
+  name: SettingsName,
+  next: Data,
+  now?: number,
+): Promise<SettingsProposal> {
+  const { utxo, reference, rewards, datum } = await settingsInputs(ctx, d, name);
+  const current = dataFromJson(datum.current);
+  if (serializeData(current) === serializeData(next)) {
+    throw new Error(
+      `The ${SETTINGS_LABEL[name]} already holds this value as current, and the Settings ` +
+        "validator rejects a proposal that changes nothing",
+    );
+  }
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const { params } = await builder.chain();
+  const timing = {
+    validFrom: slotStart(builder, now ?? (await chainTime(ctx.provider))),
+    applyDelay: 0,
+    ttlMs: proposeTtlMs(ctx),
+  };
+  const { nextApply } = proposalTiming(timing);
+  const proposed = settingsDatumToData({ current, next, nextApply });
+  const { lovelace: held = 0n, ...tokens } = heldValue(utxo);
+  // The Settings accept a continuation with more lovelace than the input (`value >=`).
+  const least = minCoin(
+    output({
+      address: utxo.output.address,
+      value: tokens,
+      datum: { type: "inline", data: proposed },
+    }),
+    params,
+  );
+  const quorum = quorumCredential(d.quorum);
+  const parts = throughSettingsReference(
+    proposeParts({
+      script: settingsScriptOf(d, name),
+      settingsUtxo: utxo,
+      datum: {
+        current,
+        next: datum.next === null ? null : dataFromJson(datum.next),
+        nextApply: datum.nextApply,
+      },
+      newValue: next,
+      proposeAuth: quorum,
+      authorizer: QUORUM_AUTHORIZER,
+      ...timing,
+    }),
+    utxo,
+    reference,
+    proposeRedeemer,
+    proposed,
+    { lovelace: held > least ? held : least, ...tokens },
+  );
+  const built = await builder.build(
+    [parts, quorumWitnessParts(d.quorum, d.networkId, rewards)],
+    { payer: ctx.payer },
+  );
+  return { unsignedTx: built.tx, applyAfter: nextApply };
+}
+
+async function applySettings(
+  ctx: TxContext,
+  d: AccountDeployment,
+  name: SettingsName,
+  now?: number,
+): Promise<string> {
+  const { utxo, reference, rewards, datum } = await settingsInputs(ctx, d, name);
+  if (datum.next === null || datum.nextApply === null) {
+    throw new Error(`The ${SETTINGS_LABEL[name]} UTxO holds no proposal to apply`);
+  }
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const next = dataFromJson(datum.next);
+  const quorum = quorumCredential(d.quorum);
+  const parts = throughSettingsReference(
+    applyParts({
+      script: settingsScriptOf(d, name),
+      settingsUtxo: utxo,
+      datum: { current: dataFromJson(datum.current), next, nextApply: datum.nextApply },
+      validFrom: slotStart(builder, now ?? (await chainTime(ctx.provider))),
+      applyAuth: quorum,
+      authorizer: QUORUM_AUTHORIZER,
+    }),
+    utxo,
+    reference,
+    applyRedeemer,
+    settingsDatumToData({ current: next, next: null, nextApply: null }),
+    heldValue(utxo),
+  );
+  const built = await builder.build(
+    [parts, quorumWitnessParts(d.quorum, d.networkId, rewards)],
+    { payer: ctx.payer },
+  );
+  return built.tx;
+}
+
+function assertSignable({ members, threshold }: WalletConfig): void {
+  const malformed = members.find((member) => !KEY_HASH.test(member));
+  if (malformed !== undefined) {
+    throw new Error(
+      `WalletConfig member ${malformed} is not a payment key hash (56 lowercase hex)`,
+    );
+  }
+  const distinct = new Set(members).size;
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > distinct) {
+    throw new Error(
+      `The WalletConfig threshold must be a whole number from 1 to ${distinct}, the number of ` +
+        `distinct members, got ${threshold}, or the wallet refuses every Spend`,
+    );
+  }
+}
+
+export async function proposeAccountConfig(
+  ctx: TxContext,
+  d: AccountDeployment,
+  config: WalletConfig,
+  now?: number,
+): Promise<SettingsProposal> {
+  assertSignable(config);
+  return proposeSettings(ctx, d, "accountSettings", walletConfigToData(config), now);
+}
+
+export async function applyAccountConfig(
+  ctx: TxContext,
+  d: AccountDeployment,
+  now?: number,
+): Promise<string> {
+  return applySettings(ctx, d, "accountSettings", now);
+}
+
+export async function proposePolicy(
+  ctx: TxContext,
+  d: AccountDeployment,
+  config: PolicyConfig,
+  now?: number,
+): Promise<SettingsProposal> {
+  assertConfigWithinLimits(config);
+  return proposeSettings(ctx, d, "policySettings", policyConfigToData(config), now);
+}
+
+export async function applyPolicy(
+  ctx: TxContext,
+  d: AccountDeployment,
+  now?: number,
+): Promise<string> {
+  return applySettings(ctx, d, "policySettings", now);
 }
 
 function paymentKeyOf(address: string): string {

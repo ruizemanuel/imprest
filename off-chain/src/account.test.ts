@@ -1,15 +1,20 @@
 import {
   type Credential,
+  DEFAULT_PROPOSE_TTL_MS,
   SETTINGS_TOKEN_NAME,
+  type SettingsDatum,
   settingsDatumToData,
   type VestingDatum,
   vestingDatumToData,
   vestingScript,
   vestingScriptAddress,
+  type WalletConfig,
+  walletConfigToData,
   walletDatumToData,
 } from "@contracts-library/meshjs";
 import {
   core,
+  type Data,
   DEFAULT_PROTOCOL_PARAMETERS,
   DEFAULT_V1_COST_MODEL_LIST,
   DEFAULT_V2_COST_MODEL_LIST,
@@ -17,6 +22,7 @@ import {
   deserializeAddress,
   type IFetcher,
   MeshWallet,
+  minCoin,
   output,
   resolveTxHash,
   serializeData,
@@ -25,12 +31,14 @@ import {
   toMeshUtxo,
   type TxWallet,
   type UTxO,
-  type YaciProvider,
+  YaciProvider,
 } from "@meshsdk/core";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   accountScripts,
+  applyAccountConfig,
+  applyPolicy,
   assertPayrollPayable,
   buildCancel,
   buildClaim,
@@ -39,19 +47,26 @@ import {
   configWarnings,
   createAccountTxs,
   type CreateAccountInput,
+  freezeConfig,
+  FROZEN_KEY,
   payrollPayment,
   type PayrollPayment,
   planAccount,
+  proposeAccountConfig,
+  proposePolicy,
   replacingOne,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
-import type { TxContext } from "./chain.js";
+import { DEVNET_PROPOSE_TTL_MS, proposeTtlMs, type TxContext } from "./chain.js";
 import {
   type AssetAmount,
   EMPTY_STATE,
   type PolicyConfig,
+  policyConfigFromJson,
   policyConfigToData,
   policyStateToData,
+  settingsDatumFromCbor,
+  walletConfigFromJson,
 } from "./data.js";
 import {
   type ConfigLimits,
@@ -736,5 +751,167 @@ describe("replacing the part a library helper attaches a script to", () => {
     expect(() => replacingOne([first, [payment, second]], "spend", first)).toThrow(
       /one spend part .* found 2/,
     );
+  });
+});
+
+describe("Settings changes built offline", () => {
+  type SettingsName = "accountSettings" | "policySettings";
+  type Pending = { name: SettingsName; next: Data; nextApply: number };
+  const ACTIVE: WalletConfig = { members: [OTHER_KEY], threshold: 1 };
+
+  async function governed(o: { pending?: Pending } = {}) {
+    const config = fixtureConfig();
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n], config);
+    const d = await planAccount(ctx, input);
+    const scripts = accountScripts(d);
+    const launched = (name: SettingsName, current: Data, k: number) => {
+      const refHash = `b${k}`.repeat(32);
+      d.refs[name] = { txHash: refHash, outputIndex: 0 };
+      ledger.utxos.push(
+        toMeshUtxo({
+          txHash: refHash,
+          outputIndex: 0,
+          address: d.refAddress,
+          value: { lovelace: 30n * ONE_ADA },
+          script: {
+            type: "plutus",
+            version: "V3",
+            code: scripts[name].code,
+            hash: scriptHash(scripts[name]),
+          },
+        }),
+      );
+      const policyId = d[name].scriptHash;
+      const address = core.scriptHashToBech32(policyId, undefined, 0);
+      const nft = policyId + SETTINGS_TOKEN_NAME;
+      const launch = { current, next: current, nextApply: Number.MAX_SAFE_INTEGER };
+      const lovelace = minCoin(
+        output({
+          address,
+          value: { [nft]: 1n },
+          datum: { type: "inline", data: settingsDatumToData(launch) },
+        }),
+        DEFAULT_PROTOCOL_PARAMETERS,
+      );
+      const pending = o.pending?.name === name ? o.pending : undefined;
+      const datum: SettingsDatum = {
+        current,
+        next: pending?.next ?? null,
+        nextApply: pending?.nextApply ?? null,
+      };
+      ledger.utxos.push({
+        input: { txHash: `c${k}`.repeat(32), outputIndex: 0 },
+        output: {
+          address,
+          amount: [
+            { unit: "lovelace", quantity: String(lovelace) },
+            { unit: nft, quantity: "1" },
+          ],
+          plutusData: serializeData(settingsDatumToData(datum)),
+        },
+      });
+      return { address, lovelace };
+    };
+    return {
+      ctx,
+      d,
+      config,
+      account: launched("accountSettings", walletConfigToData(ACTIVE), 1),
+      policy: launched("policySettings", policyConfigToData(config), 2),
+    };
+  }
+
+  function settingsOutput(txHex: string, address: string) {
+    const out = core
+      .deserializeTx(txHex)
+      .body()
+      .outputs()
+      .find((o) => o.address().toBech32() === address)!;
+    return {
+      lovelace: out.amount().coin(),
+      datum: settingsDatumFromCbor(out.datum()!.asInlineData()!.toCbor()),
+    };
+  }
+
+  it("adds the ADA a larger policy needs, keeps the value of a smaller one, and runs policy_settings by reference", async () => {
+    const { ctx, d, config, policy } = await governed();
+    const funders = [...config.funders, keyHash("funder", 1), keyHash("funder", 2)];
+    const larger = { ...config, funders };
+    const grown = await proposePolicy(ctx, d, larger, START);
+    const out = settingsOutput(grown.unsignedTx, policy.address);
+    expect(out.lovelace).toBeGreaterThan(policy.lovelace);
+    expect(grown.applyAfter).toBe(START + DEFAULT_PROPOSE_TTL_MS);
+    expect(out.datum.nextApply).toBe(grown.applyAfter);
+    expect(policyConfigFromJson(out.datum.current, 0)).toEqual(config);
+    expect(policyConfigFromJson(out.datum.next!, 0)).toEqual(larger);
+    const tx = core.deserializeTx(grown.unsignedTx);
+    expect(tx.witnessSet().plutusV3Scripts()?.values().length ?? 0).toBe(0);
+    expect(tx.body().referenceInputs()?.values().length).toBe(1);
+
+    const shrunk = await proposePolicy(ctx, d, { ...config, funders: [] }, START);
+    expect(settingsOutput(shrunk.unsignedTx, policy.address).lovelace).toBe(policy.lovelace);
+  }, 120_000);
+
+  it("refuses a proposal equal to the current value of either Settings", async () => {
+    const { ctx, d, config } = await governed();
+    await expect(proposeAccountConfig(ctx, d, ACTIVE, START)).rejects.toThrow(
+      /already holds this value .* changes nothing/,
+    );
+    await expect(proposePolicy(ctx, d, config, START)).rejects.toThrow(
+      /already holds this value .* changes nothing/,
+    );
+  }, 120_000);
+
+  it("proposePolicy refuses a policy over the measured bounds before it reads the chain", async () => {
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    const payees = Array.from({ length: MAX_PAYEES + 1 }, (_, k) => keyAddress(k));
+    await expect(proposePolicy(ctx, d, { ...fixtureConfig(), payees }, START)).rejects.toThrow(
+      new RegExp(`${MAX_PAYEES + 1} payees.*at most ${MAX_PAYEES}`),
+    );
+  }, 120_000);
+
+  it("freezes with a key no one holds, and refuses a WalletConfig whose threshold its members cannot meet", async () => {
+    expect(FROZEN_KEY).toBe("00".repeat(28));
+    expect(freezeConfig()).toEqual({ members: [FROZEN_KEY], threshold: 1 });
+    const { ctx, d, account } = await governed();
+    const frozen = await proposeAccountConfig(ctx, d, freezeConfig(), START);
+    const { datum } = settingsOutput(frozen.unsignedTx, account.address);
+    expect(walletConfigFromJson(datum.next!)).toEqual(freezeConfig());
+
+    const threshold = (members: number, got: number) =>
+      new RegExp(`threshold .* from 1 to ${members}, the number of distinct members, got ${got}`);
+    const refused: [WalletConfig, RegExp][] = [
+      [{ members: [], threshold: 1 }, threshold(0, 1)],
+      [{ members: [HOT_KEY], threshold: 0 }, threshold(1, 0)],
+      [{ members: [HOT_KEY, HOT_KEY], threshold: 2 }, threshold(1, 2)],
+      [{ members: [HOT_KEY], threshold: 1.5 }, threshold(1, 1.5)],
+      [{ members: [HOT_KEY.toUpperCase()], threshold: 1 }, /not a payment key hash/],
+    ];
+    for (const [config, reason] of refused) {
+      await expect(proposeAccountConfig(ctx, d, config, START)).rejects.toThrow(reason);
+    }
+  }, 120_000);
+
+  it("applies only a pending proposal, from next_apply on, as the new current value", async () => {
+    const idle = await governed();
+    await expect(applyPolicy(idle.ctx, idle.d, START)).rejects.toThrow(/no proposal to apply/);
+
+    const rotation: WalletConfig = { members: [HOT_KEY], threshold: 1 };
+    const nextApply = START + DEFAULT_PROPOSE_TTL_MS;
+    const { ctx, d, account } = await governed({
+      pending: { name: "accountSettings", next: walletConfigToData(rotation), nextApply },
+    });
+    await expect(applyAccountConfig(ctx, d, nextApply - 1_000)).rejects.toThrow(/before next_apply/);
+    const applied = settingsOutput(await applyAccountConfig(ctx, d, nextApply), account.address);
+    expect(applied.lovelace).toBe(account.lovelace);
+    expect(walletConfigFromJson(applied.datum.current)).toEqual(rotation);
+    expect([applied.datum.next, applied.datum.nextApply]).toEqual([null, null]);
+  }, 120_000);
+
+  it("takes the devnet's propose window with a Yaci provider and the library's elsewhere", () => {
+    const yaci = new YaciProvider("http://localhost:8080/api/v1");
+    expect(proposeTtlMs({ provider: yaci })).toBe(DEVNET_PROPOSE_TTL_MS);
+    expect(proposeTtlMs({ provider: offlineLedger().provider })).toBe(DEFAULT_PROPOSE_TTL_MS);
   });
 });
