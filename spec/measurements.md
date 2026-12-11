@@ -7,9 +7,24 @@ The test prints every figure below on a line that starts with `MEASURE`.
 
 The ledger limits per transaction are 16_384 bytes, 16_500_000 memory units and
 10_000_000_000 CPU steps (`NETWORK_LIMITS` in
-[`limits.ts`](../off-chain/src/limits.ts)). The builders keep a `Pay` within
-80% of each (`HEADROOM`), so that growing counters, a different fee or another
-set of inputs does not push a transaction that was measured to fit over a limit.
+[`limits.ts`](../off-chain/src/limits.ts); the test checks them against the
+devnet's protocol parameters). The builders keep a `Pay` within 80% of each
+(`HEADROOM`). A `Pay` has one input, the wallet UTxO, so what moves its cost
+from one `Pay` to the next is the account's state: its counters and the assets
+it holds. The count found for each scenario is measured on an account whose
+state is empty, or what the earlier measurements left, and it fits in 80%; the
+20% left is what absorbs a state that costs more.
+
+## What the pinned counts assume
+
+The pinned counts `MAX_VENDOR_PAYMENTS` and `MAX_PAYROLL_VESTINGS` assume
+payments that carry at most one token, on a policy that budgets ADA and one
+token. Outside that, what decides is the check of the built transaction: after
+it builds a `Pay`, `buildPay` compares the transaction's size, memory and steps
+with 80% of the ledger's limits and throws a `PayLimitError` that names the
+limit that binds and its share, and suggests splitting the payments. Scenario
+W3 below is a payment of three tokens: it fits fewer payments than the pinned
+count, and the check refuses it.
 
 ## How the numbers were taken
 
@@ -21,17 +36,18 @@ set of inputs does not push a transaction that was measured to fit over a limit.
   has a size, memory and CPU steps all within 80% of the limits. The figures are
   Mesh's own evaluation, from the builder. The test then submits the transaction
   at the largest N of every scenario to the node, and asks the node to evaluate
-  it through Ogmios. The node accepted all seven, and its memory and steps were
+  it through Ogmios. The node accepted all eight, and its memory and steps were
   equal to Mesh's, to the unit.
 - N and N+1 are shown for each scenario; N+1 is the first count over 80%
-  of a limit. No transaction at N+1 was submitted. The figures below are from
-  one run. Over three runs N did not change, except for M1 once, and the
-  memory at N moved by up to 1.1 points of the limit (M3, from 78.1% to 79.2%).
-- The same account takes several payments in a run, so its counters and accrued
-  fee grow between the search and the confirmation: the confirmation of the
-  scenarios with a settlement or a token cost up to 0.9 points of the memory
-  limit more than the search found. This is what the headroom is for, and all
-  seven stayed under 81% of memory.
+  of a limit. No transaction at N+1 was submitted.
+- Each fixture is a fresh account. The same account takes several `Pay`
+  transactions in a run (the confirmations), so a `Pay` built later sees a state
+  that earlier ones changed. That cost up to 0.9 points of the memory limit more
+  than the search found (M4: 80.0% at N, 80.9% at the confirmation). Over
+  several runs N did not change, except for M1 once, and the memory at N moved
+  by up to 1.1 points of the limit.
+- The test also builds a `Pay` of the pinned count of every scenario, with the
+  state the account has by then, and requires that it fits in 80%.
 - A `Pay` that takes a settlement pays 600 ADA first, which crosses the ADA
   threshold; tokens accrue and join the settlement output.
 - Percentages are of the ledger limit, not of the 80% headroom.
@@ -61,8 +77,8 @@ the line, so N can vary by one.
 
 | Vestings | Bytes | Memory | Steps | Binds |
 |---|---|---|---|---|
-| 32 (N) | 8_638 (52.7%) | 12_878_761 (78.1%) | 5_385_769_173 (53.9%) | memory |
-| 33 | 8_879 (54.2%) | 13_220_402 (80.1%) | 5_533_633_484 (55.3%) | memory |
+| 32 (N) | 8_638 (52.7%) | 12_898_571 (78.2%) | 5_391_635_113 (53.9%) | memory |
+| 33 | 8_879 (54.2%) | 13_240_212 (80.2%) | 5_539_499_424 (55.4%) | memory |
 
 ### M4: ADA payments with a settlement, 20 payees
 
@@ -75,63 +91,107 @@ the line, so N can vary by one.
 
 | Payments | Bytes | Memory | Steps | Binds |
 |---|---|---|---|---|
-| 40 (N) | 3_440 (21.0%) | 12_331_107 (74.7%) | 7_944_721_208 (79.4%) | steps |
-| 41 | 3_505 (21.4%) | 12_573_833 (76.2%) | 8_121_753_073 (81.2%) | steps |
+| 40 (N) | 3_440 (21.0%) | 12_384_159 (75.1%) | 7_959_419_826 (79.6%) | steps |
+| 41 | 3_505 (21.4%) | 12_626_885 (76.5%) | 8_136_451_691 (81.4%) | steps |
 
 A policy with 100 payees and 50 employees cannot be created: its launch needs
 32_225_627 memory units and 19_847_864_986 steps, almost twice the limits, and
 the builder stops with `EXUNITS_EXCEEDED`. M5 uses the largest policy the
-builders accept instead.
+builders accept instead (the bounds are explained under "Policy size").
 
 ### W1: token payments with a settlement, 50 payees and 30 employees
 
 | Payments | Bytes | Memory | Steps | Binds |
 |---|---|---|---|---|
-| 36 (N) | 4_801 (29.3%) | 12_958_877 (78.5%) | 7_745_203_053 (77.5%) | memory |
-| 37 | 4_907 (30.0%) | 13_238_329 (80.2%) | 7_933_327_851 (79.3%) | memory |
+| 36 (N) | 4_801 (29.3%) | 13_011_929 (78.9%) | 7_759_901_671 (77.6%) | memory |
+| 37 | 4_907 (30.0%) | 13_291_381 (80.6%) | 7_948_026_469 (79.5%) | memory |
 
 ### W2: payroll vestings with a settlement, 50 payees and 30 employees
 
 | Vestings | Bytes | Memory | Steps | Binds |
 |---|---|---|---|---|
-| 27 (N) | 7_483 (45.7%) | 12_879_251 (78.1%) | 5_507_836_324 (55.1%) | memory |
-| 28 | 7_724 (47.1%) | 13_249_872 (80.3%) | 5_676_174_155 (56.8%) | memory |
+| 27 (N) | 7_483 (45.7%) | 12_932_303 (78.4%) | 5_522_534_942 (55.2%) | memory |
+| 28 | 7_724 (47.1%) | 13_302_924 (80.6%) | 5_690_872_773 (56.9%) | memory |
+
+### W3: three tokens in every payment, on the full policy
+
+The policy lists 50 payees, 30 employees, 10 funders, 8 budgets (ADA and seven
+tokens with 32-byte names) and 8 settle thresholds. Every token was paid once
+before, so the wallet's state holds an entry for each asset in `spent` and in
+`owed`. Each payment carries ADA at its min-UTxO and three tokens, and the first
+payment, of 600 ADA, takes a settlement.
+
+| Payments | Bytes | Memory | Steps | Binds |
+|---|---|---|---|---|
+| 26 (N) | 7_403 (45.2%) | 12_971_839 (78.6%) | 6_791_314_309 (67.9%) | memory |
+| 27 | 7_612 (46.5%) | 13_295_545 (80.6%) | 6_991_945_796 (69.9%) | memory |
+
+Ten fewer payments than in W1 fit, with two more tokens each. A `Pay` of 35
+payments like these, the pinned count, takes 93.3% of the memory limit, and the
+check of the built transaction refuses it with a `PayLimitError` that names
+memory.
 
 ### The pinned counts
 
 | Constant | Value | From |
 |---|---|---|
-| `MAX_VENDOR_PAYMENTS` | 36 | the smallest N of M1, M2, M4, M5 and W1: W1 |
-| `MAX_PAYROLL_VESTINGS` | 27 | the smaller N of M3 and W2: W2 |
-| `MAX_PAYEES` | 50 | the creation and policy-change tables below |
-| `MAX_EMPLOYEES` | 30 | the creation and policy-change tables below |
+| `MAX_VENDOR_PAYMENTS` | 35 | W1, 36, lowered by one: see below |
+| `MAX_PAYROLL_VESTINGS` | 26 | W2, 27, lowered by one: see below |
+| `MAX_PAYEES` | 50 | "Policy size" below |
+| `MAX_EMPLOYEES` | 30 | "Policy size" below |
+| `MAX_FUNDERS` | 10 | "Policy size" below |
+| `MAX_BUDGETS` | 8 | "Policy size" below |
+| `MAX_SETTLE_THRESHOLDS` | 8 | "Policy size" below |
+
+`MAX_VENDOR_PAYMENTS` is the smallest N of the scenarios of one token or less
+(M1, M2, M4, M5 and W1), and `MAX_PAYROLL_VESTINGS` is the smaller N of M3 and
+W2. At 36 and 27 a `Pay` built with the state the account had after the earlier
+confirmations came to 79.4% and 79.0% of the memory limit, less than a point
+from the 80% line, so each value was lowered by one. A `Pay` of the pinned count
+built the same way:
+
+| Scenario | Payments | Bytes | Memory | Steps |
+|---|---|---|---|---|
+| M1 | 35 | 3_112 (19.0%) | 7_344_739 (44.5%) | 3_996_650_927 (40.0%) |
+| M2 | 35 | 4_639 (28.3%) | 8_812_543 (53.4%) | 4_454_144_753 (44.5%) |
+| M3 | 26 | 7_193 (43.9%) | 11_100_369 (67.3%) | 4_594_703_329 (45.9%) |
+| M4 | 35 | 3_217 (19.6%) | 7_501_584 (45.5%) | 4_058_020_340 (40.6%) |
+| M5 | 35 | 3_116 (19.0%) | 11_388_931 (69.0%) | 7_153_310_895 (71.5%) |
+| W1 | 35 | 4_698 (28.7%) | 12_977_405 (78.7%) | 7_659_362_081 (76.6%) |
+| W2 | 26 | 7_254 (44.3%) | 12_832_731 (77.8%) | 5_451_777_757 (54.5%) |
 
 `buildPay` refuses a `Pay` that carries more vendor payments than
 `MAX_VENDOR_PAYMENTS`, or more payroll vestings than `MAX_PAYROLL_VESTINGS`,
-before it reads the chain. A `Pay` that mixes the two kinds must satisfy
-`vendors / MAX_VENDOR_PAYMENTS + vestings / MAX_PAYROLL_VESTINGS <= 1`. A mix at
-the line, 24 vendor payments with a token and a settlement plus 9 vestings
-(24/36 + 9/27 = 1), measures 5_701 bytes, 13_022_080 memory (78.9%) and
-7_028_913_520 steps (70.3%).
-
-The count does not look at what a payment carries. The pinned values come from
-payments of one token plus ADA; a payment with several tokens costs more
-memory.
+with a `PayLimitError`, before it reads the chain. A `Pay` that mixes the two
+kinds must satisfy
+`vendors / MAX_VENDOR_PAYMENTS + vestings / MAX_PAYROLL_VESTINGS <= 1`. A mix
+near the line, 23 vendor payments with a token and a settlement plus 8 vestings
+(23/35 + 8/26 = 0.97), measures 5_354 bytes, 12_588_949 memory (76.3%) and
+6_748_567_153 steps (67.5%).
 
 ### The node's evaluation of the largest `Pay` of each scenario
 
-All seven were submitted and confirmed. Bytes are those of the signed
+All eight were submitted and confirmed. Bytes are those of the signed
 transaction.
 
 | Scenario | Payments | Bytes | Memory (node = Mesh) | Steps (node = Mesh) | Fee (lovelace) |
 |---|---|---|---|---|---|
 | M1 | 72 | 5_521 | 13_078_081 (79.3%) | 7_536_963_030 (75.4%) | 1_911_552 |
 | M2 | 58 | 7_076 | 13_207_077 (80.0%) | 6_905_398_299 (69.1%) | 1_941_879 |
-| M3 | 32 | 8_639 | 12_878_761 (78.1%) | 5_385_769_173 (53.9%) | 1_882_142 |
+| M3 | 32 | 8_639 | 12_898_571 (78.2%) | 5_391_635_113 (53.9%) | 1_883_708 |
 | M4 | 72 | 5_667 | 13_343_453 (80.9%) | 7_635_418_501 (76.4%) | 1_940_386 |
-| M5 | 40 | 3_441 | 12_331_107 (74.7%) | 7_944_721_208 (79.4%) | 1_806_331 |
-| W1 | 36 | 4_803 | 13_013_389 (78.9%) | 7_762_835_803 (77.6%) | 1_892_513 |
-| W2 | 27 | 7_494 | 12_986_410 (78.7%) | 5_543_999_326 (55.4%) | 1_849_382 |
+| M5 | 40 | 3_441 | 12_384_159 (75.1%) | 7_959_419_826 (79.6%) | 1_810_452 |
+| W1 | 36 | 4_803 | 13_066_441 (79.2%) | 7_777_534_421 (77.8%) | 1_896_633 |
+| W2 | 27 | 7_494 | 13_039_462 (79.0%) | 5_558_697_944 (55.6%) | 1_853_503 |
+| W3 | 26 | 7_404 | 12_971_839 (78.6%) | 6_791_314_309 (67.9%) | 1_941_547 |
+
+### The network fee of a large `Pay`
+
+A `Pay` at the headroom pays about 1.9 ADA of network fee: 1_896_633 lovelace
+for 36 token payments with a settlement (W1), 1_941_547 for W3. The builders
+refuse a `Pay` whose fee is over the policy's `max_tx_fee`, so a policy that
+expects `Pay` transactions near the pinned counts needs a `max_tx_fee` of at
+least 2 ADA (the measurements use 5 ADA).
 
 ## Account creation
 
@@ -139,75 +199,110 @@ Five transactions create an account: two that publish the reference scripts,
 one that registers the quorum's stake credentials (only when they are not
 registered yet), the launch of the two Settings, and the mint of the wallet.
 Bytes are those of the signed transactions; memory and steps are the node's
-evaluation. A dash is a transaction without scripts to run.
+evaluation. A dash is a transaction without scripts to run. "Full" is the
+policy of 50 payees, 30 employees, 10 funders and 8 budgeted assets, with 8
+settle thresholds and settlement tokens of 32-byte names.
 
 | Policy | Transaction | Bytes | Memory | Steps | Fee (lovelace) |
 |---|---|---|---|---|---|
-| any | publication A: `budget_policy` and the wallet | 14_662 (89.5%) | - | - | 800_509 |
-| any | publication B: `funded_deposit` and the two Settings | 11_270 (68.8%) | - | - | 651_261 |
+| 20 payees | publication A: `budget_policy` and the wallet | 14_662 (89.5%) | - | - | 800_509 |
+| 20 payees | publication B: `funded_deposit` and the two Settings | 11_270 (68.8%) | - | - | 651_261 |
+| full | publication A | 13_693 (83.6%) | - | - | 757_873 |
+| full | publication B | 13_282 (81.1%) | - | - | 739_789 |
 | any | registration of the quorum | 765 (4.7%) | - | - | 193_485 |
-| 20 payees, 0 employees | launch | 2_890 (17.6%) | 1_975_392 (12.0%) | 967_305_131 (9.7%) | 571_429 |
+| 20 payees, 0 employees | launch | 2_890 (17.6%) | 1_975_392 (12.0%) | 967_305_131 (9.7%) | 570_608 |
 | 20 payees, 20 employees | launch | 3_654 (22.3%) | 3_126_096 (18.9%) | 1_523_639_458 (15.2%) | 710_732 |
-| 50 payees, 30 employees | launch | 6_398 (39.1%) | 10_059_492 (61.0%) | 5_721_465_161 (57.2%) | 1_534_188 |
-| any | mint of the wallet | 1_279 (7.8%) | 567_549 to 579_435 (3.4% to 3.5%) | 188_631_465 to 192_151_029 (1.9%) | 538_914 to 539_854 |
+| 50 payees, 30 employees, 10 funders | launch | 6_699 (40.9%) | 10_398_501 (63.0%) | 5_816_543_423 (58.2%) | 1_573_848 |
+| full | launch | 7_477 (45.6%) | 10_665_972 (64.6%) | 5_932_667_819 (59.3%) | 1_631_885 |
+| one token | mint of the wallet | 1_279 (7.8%) | 579_435 (3.5%) | 192_151_029 (1.9%) | 539_854 |
+| full | mint of the wallet | 1_566 (9.6%) | 794_724 (4.8%) | 293_012_898 (2.9%) | 579_211 |
 
 The smallest account, one payee and no employees, measured in the account's
 end-to-end test: publication A 14_503 bytes (88.5%), publication B 11_227,
 registration 722, launch 1_397, mint 1_238, and a `Pay` of two vendor payments
 921 bytes, 1_555_135 memory (9.4%) and 554_189_261 steps (5.5%).
 
-Publication A is the one transaction over 80% of a limit, 89.5% of the size
-limit. Its size is the two scripts' and does not depend on the policy; each
-extra input of the payer adds about 40 bytes, so it has room for a few dozen.
+The two publications are the transactions over 80% of a limit, up to 89.5% of
+the size limit. Their size is their scripts' (each settle threshold adds about
+73 bytes to `budget_policy`, and the packing of the scripts into the two
+transactions changes with it); it does not depend on the payees, so it has room
+below the limit.
 
 ## Policy size
 
 A policy's payees and employees are checked against each other (no repeats)
 whenever the policy is created or changed, so the cost of the launch, of
 `Propose` and of `Apply` grows with the square of their number, and every `Pay`
-reads the whole policy. `MAX_PAYEES` and `MAX_EMPLOYEES` keep all of them within
-the headroom. The launch, measured by the execution units its redeemers declare
-(an account with an ADA budget only):
+reads the whole policy. The funders and the budgeted assets are checked the same
+way, and each of them adds to the datum. The bounds keep the launch, `Propose`
+and `Apply` of the policy with every list full within 80% of the limits.
 
-| Payees | Employees | Bytes | Memory | Steps |
-|---|---|---|---|---|
-| 40 | 30 | 5_503 (33.6%) | 7_686_928 (46.6%) | 4_215_871_163 (42.2%) |
-| 50 | 30 | 6_307 (38.5%) | 10_029_773 (60.8%) | 5_710_970_498 (57.1%) |
-| 60 | 30 | 7_107 (43.4%) | 12_815_718 (77.7%) | 7_515_115_733 (75.2%) |
-| 70 | 30 | 7_907 (48.3%) | 16_044_763 (97.2%) | 9_628_306_868 (96.3%) |
-| 50 | 40 | 6_647 (40.6%) | 11_710_928 (71.0%) | 6_596_789_673 (66.0%) |
-| 50 | 50 | 6_987 (42.6%) | 13_835_183 (83.8%) | 7_726_185_148 (77.3%) |
+The launch, measured by the execution units its redeemers declare, with ADA and
+one extra asset budgeted (budgets and thresholds as in the columns). The last
+column is the size of the `Propose` that would follow, estimated as twice the
+launch size less 1_616 bytes (a launch of 6_398 bytes was followed by a
+`Propose` of 11_180):
 
-The 50 and 30 launch of the creation table also has a token in the budget, which
-is why it takes 10_059_492 memory here against 10_029_773. Outside the grid, 80
-payees alone (17.3 million memory units), 100 employees alone (23.9 million)
-and 100 payees with 50 employees (32.2 million) do not fit in a transaction,
-from exploratory runs that the test does not repeat.
+| Payees | Employees | Funders | Budgets | Thresholds | Launch bytes | Launch memory | Launch steps | `Propose` bytes |
+|---|---|---|---|---|---|---|---|---|
+| 40 | 30 | 0 | 2 | 1 | 5_580 (34.1%) | 7_720_541 (46.8%) | 4_228_943_303 (42.3%) | 9_544 (58.3%) |
+| 50 | 30 | 0 | 2 | 1 | 6_384 (39.0%) | 10_063_386 (61.0%) | 5_724_042_638 (57.2%) | 11_152 (68.1%) |
+| 60 | 30 | 0 | 2 | 1 | 7_184 (43.8%) | 12_849_331 (77.9%) | 7_528_187_873 (75.3%) | 12_752 (77.8%) |
+| 70 | 30 | 0 | 2 | 1 | 7_984 (48.7%) | 16_078_376 (97.4%) | 9_641_379_008 (96.4%) | 14_352 (87.6%) |
+| 50 | 40 | 0 | 2 | 1 | 6_724 (41.0%) | 11_744_541 (71.2%) | 6_609_861_813 (66.1%) | 11_832 (72.2%) |
+| 50 | 50 | 0 | 2 | 1 | 7_064 (43.1%) | 13_868_796 (84.1%) | 7_739_257_288 (77.4%) | 12_512 (76.4%) |
+| 50 | 30 | 20 | 2 | 1 | 6_985 (42.6%) | 11_223_116 (68.0%) | 6_042_508_908 (60.4%) | 12_354 (75.4%) |
+| 50 | 30 | 40 | 2 | 1 | 7_585 (46.3%) | 14_340_846 (86.9%) | 6_894_833_978 (68.9%) | 13_554 (82.7%) |
+| 50 | 30 | 0 | 20 | 1 | 7_770 (47.4%) | 11_356_029 (68.8%) | 6_366_779_717 (63.7%) | 13_924 (85.0%) |
+| 50 | 30 | 10 | 8 | 8 | 7_147 (43.6%) | 10_665_972 (64.6%) | 5_932_667_819 (59.3%) | 12_678 (77.4%) |
 
-`Propose` writes the current and the proposed policy into the Settings datum, so
-its size is about the overhead plus twice the policy. At 50 payees and 30
-employees:
+The table is the output of the test with `MEASURE_SCALING=1`; it takes about a
+minute, so the default run leaves it out. Outside the grid, 80 payees alone
+(17.3 million memory units), 100 employees alone (23.9 million) and 100 payees
+with 50 employees (32.2 million) do not fit in a transaction, from exploratory
+runs that the test does not repeat. A policy of 20 budgeted assets with
+thresholds for all of them cannot be created for another reason: `params_valid`
+caps `settle_min_lovelace` at 3 ADA, and a settlement that carries every token
+that has a threshold needs 3_150_610 lovelace for 19 tokens of one policy with
+32-byte names.
+
+The bound that binds first is the size of `Propose`, which writes the current
+and the proposed policy into the Settings datum: each payee adds about 160 bytes
+to it, each funder 60 and each budgeted asset 154 at worst. With 50 payees and
+30 employees, 10 funders, 8 budgeted assets and 8 thresholds (an asset that can
+be paid needs a budget and a threshold), the corner, every list full at once,
+takes 77.9% of the size limit in `Propose`. A policy of 10 budgeted assets
+would leave 0.2 points, and one of 20 funders would pass 80%.
+
+With every list full, and the 8 assets paid once:
 
 | Transaction | Bytes | Memory | Steps | Binds |
 |---|---|---|---|---|
-| `Propose` (a new `max_tx_fee`) | 11_180 (68.2%) | 9_950_571 (60.3%) | 5_804_876_610 (58.0%) | size |
-| `Apply` | 6_043 (36.9%) | 9_929_446 (60.2%) | 5_734_543_786 (57.3%) | memory |
+| launch | 7_477 (45.6%) | 10_665_972 (64.6%) | 5_932_667_819 (59.3%) | memory |
+| `Propose` (a new `max_tx_fee`) | 12_764 (77.9%) | 10_557_051 (64.0%) | 6_028_791_282 (60.3%) | size |
+| `Apply` | 6_835 (41.7%) | 10_535_926 (63.9%) | 5_952_102_451 (59.5%) | memory |
 
-The node's evaluation of both equals Mesh's. Each payee adds about 160 bytes to
-`Propose`, so it would reach 80% of the size limit at about 62 payees.
+The node's evaluation of `Propose` and `Apply` equals Mesh's.
 
-The pinned 50 and 30 leave the launch at 61% of memory, `Propose` at 68% of the
-size limit, and a `Pay` of 36 payments or 27 vestings within the headroom, each
-with room to spare. Round numbers inside the measured edge are used rather than
-the edge itself (60 payees, 30 employees at the launch).
+### Capital locked in the policy Settings
+
+The Settings output is funded at launch with the min-UTxO of a datum that holds
+the policy as both current and next, because `Propose` and `Apply` copy that
+value forward. For the full policy this is 52_146_690 lovelace (52.1 ADA); for
+50 payees and 30 employees with no funders and two budgeted assets, 45_319_650
+(45.3 ADA). It is not spent: the quorum recovers it when it closes the account.
 
 ### Growing a policy
 
-The Settings output is funded at launch with the minimum ADA of a datum that
-holds the policy as both current and next. A `Propose` whose new policy is
-larger than the current one needs more ADA in that output than it has:
-`proposeParts` copies the value of the Settings input, and the build stops with
-`OUTPUT_BELOW_MIN_COIN` (45_319_650 held, 45_664_450 needed, for one payee more
-at 50 payees and 30 employees). The Settings validator accepts an output that
-carries more than the input, so a builder for policy changes has to add the
-lovelace itself.
+A `Propose` whose new policy is larger than the current one needs more ADA in
+that output than it has: `proposeParts` copies the value of the Settings input,
+and the build stops with `OUTPUT_BELOW_MIN_COIN` (45_319_650 held, 45_664_450
+needed, for one payee more at 50 payees and 30 employees). The Settings
+validator accepts an output that carries more than the input, so a builder for
+policy changes has to add the lovelace itself.
+
+## Not measured
+
+`Deposit`, `Close`, `Sweep` and the migration are not measured here. None of
+them has a count to bound, and `Deposit` reads the policy the same way a `Pay`
+does, with no payments to scan.

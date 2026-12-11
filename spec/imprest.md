@@ -346,7 +346,7 @@ vestings and at most one fee settlement.
 | **Inputs** | Exactly one: the wallet UTxO, redeemer `Spend` (I1). The network fee comes out of it. |
 | **Collateral** | The submitter's, with a collateral return. Collateral inputs are not transaction inputs. |
 | **Reference inputs** | The account Settings UTxO, the policy Settings UTxO, and the reference scripts of `smart_wallet` and `budget_policy`. |
-| **Outputs** | The continuation (L3), whose `spenders` entry for `budget_policy` is the next `PolicyState` (I10); any number of vendor payments (I4a) and payroll vestings (I4b); at most one settlement (I4c, §8.3). Nothing else. |
+| **Outputs** | The continuation (L3), whose `spenders` entry for `budget_policy` is the next `PolicyState` (I10); vendor payments (I4a) and payroll vestings (I4b), up to the counts below; at most one settlement (I4c, §8.3). Nothing else. |
 | **Mint** | None (I2). |
 | **Withdrawals** | `budget_policy`, redeemer `Pay`. |
 | **Certificates, proposals, donation** | No certificate that takes a deposit, no proposal procedure, no treasury donation (I8). |
@@ -356,6 +356,17 @@ vestings and at most one fee settlement.
 
 The builders refuse to pay while `budget_policy`'s reward account holds
 rewards (§9.7).
+
+The ledger sets no count of payments; a transaction's size, memory and steps do.
+A `Pay` carries up to `MAX_VENDOR_PAYMENTS` vendor payments or
+`MAX_PAYROLL_VESTINGS` payroll vestings (a mix takes a share of each): the most
+that fit within 80% of the ledger's limits in the worst case measured, with
+payments of at most one token on a policy that budgets ADA and one token. The
+builders refuse more than that, and they check the built transaction against the
+same 80%, which decides for payments of more tokens, or an account with more
+assets, than were measured. The values and the figures behind them are in
+[`measurements.md`](./measurements.md) (§11). On-chain, only the ledger's own
+limits apply.
 
 ### 6.4 Payroll: claim, recovery and stopping
 
@@ -921,12 +932,25 @@ builders check that the wallet UTxO is unspent before they submit.
   payroll to the vesting script.
 - **Script employees** escape the member checks (§9.2).
 - **One UTxO per account**: its payments and deposits are sequential (§9.9).
+- **Bounded policy.** The builders refuse a policy of more than 50 payees, 30
+  employees, 10 funders or 8 budgeted assets, and an instance of more than 8
+  settle thresholds. `config_valid` compares every entry with all the others, so
+  creating or changing a policy costs more than linearly in its lists; `Propose`
+  carries two copies of the policy; and every `Pay` reads all of it. With the
+  five lists full at once, the launch, `Propose` and `Apply` stay within 80% of
+  the ledger's limits (§11). On-chain nothing enforces the bounds: a larger
+  policy only fails when it does not fit in a transaction.
 
 ## 11. Measurements
 
 The size and execution units of the heaviest transactions (a `Pay` with the
 most payments, a `Pay` with payroll vestings for several employees, a `Pay`
-with a settlement, and the account creation transactions) are recorded in
+with a settlement, a `Pay` of payments with several tokens, and the account
+creation and policy change transactions) are recorded in
 [`measurements.md`](./measurements.md), with the number of payments and payroll
-vestings that fit in one transaction. The ledger's limits per transaction are
-16_384 bytes, 16_500_000 memory units and 10_000_000_000 CPU steps.
+vestings that fit in one transaction and the size of a policy that can be
+created and changed. The ledger's limits per transaction are 16_384 bytes,
+16_500_000 memory units and 10_000_000_000 CPU steps. The builders keep a `Pay`
+within 80% of the three, and the bounds on a policy (§10) keep its launch and
+its changes within the same 80%. The two publication transactions are over it
+in size, up to 90% of the limit: it is the size of their scripts.
