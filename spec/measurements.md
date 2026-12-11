@@ -324,9 +324,10 @@ encoding (101 bytes). With three signers `Propose` is about 12_865 bytes
 
 The Settings output is funded at launch with the min-UTxO of a datum that holds
 the policy as both current and next, because `Propose` and `Apply` carry that
-value forward and cannot lower it. For the full policy this is 52_146_690 lovelace (52.1 ADA); for
-50 payees and 30 employees with no funders and two budgeted assets, 45_319_650
-(45.3 ADA). It is not spent: the quorum recovers it when it closes the account.
+value forward and cannot lower it. For the full policy this is 52_146_690
+lovelace (52.1 ADA); for 50 payees and 30 employees with no funders and two
+budgeted assets, 45_319_650 (45.3 ADA). It is not spent: the quorum recovers it
+when it closes the account.
 
 ### Growing a policy
 

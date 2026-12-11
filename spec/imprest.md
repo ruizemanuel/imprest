@@ -432,6 +432,10 @@ rewards (§9.7); when the new parameters give the same instance; and for fee
 terms it would refuse at account creation (§8.3). The fee owed under the old
 instance is not paid.
 
+The new instance starts with an empty `spent`, so unfreezing the account in the
+period of the swap gives the hot key a fresh cap on top of what it already
+spent. The quorum unfreezes it after that period ends.
+
 ### 6.8 Sweep stray rewards (anyone)
 
 | | |
@@ -457,11 +461,10 @@ output, topped up to the output's min-UTxO when the balance is smaller.
 | **Authorization** | Quorum. |
 
 None of the three closes reads a Settings UTxO as a reference input, so they
-fit in one transaction. A second one, signed by the payer and the quorum,
-spends the account's own
-reference scripts at the reference address (the five of §6.1, and each
-`budget_policy` instance that an instance change replaced, §6.7) and sends
-their ADA to the quorum's address. It spends an output of the close, so it
+fit in one transaction. A second one, signed by the payer and the quorum, spends
+the account's own reference scripts at the reference address (the five of §6.1,
+and each `budget_policy` instance that an instance change replaced, §6.7) and
+sends their ADA to the quorum's address. It spends an output of the close, so it
 cannot land before the close that reads those scripts. Other accounts' scripts
 at the same address and `linear_vesting` stay. The builders do not record a
 script published by an instance change that then failed; the quorum takes it
@@ -919,12 +922,14 @@ unregistered first, which needs the script's own approval (L6).
   publishes the scripts, and every parameter of `funded_deposit` can be read
   from the wallet's and the policy Settings' reference scripts. A third party
   can therefore pre-register one, at the cost of a deposit it cannot get back.
-  Recovery takes another wallet seed: the three hashes that depend on it (the
-  wallet, `budget_policy` and `funded_deposit`) change, their reference scripts
-  are published again, the quorum takes back the old ones, and the Settings
-  stay. A `Mint` that fails this way breaks a ledger rule, not a script, so it
-  is rejected without charging a fee or the collateral. A migration (§6.10)
-  mints its new wallet the same way, and recovers the same way.
+  Recovery plans the account again, which picks all three seeds anew, so every
+  hash that depends on one changes: the wallet, both Settings, `budget_policy`
+  and `funded_deposit`. The failed attempt leaves its Settings, launched before
+  the `Mint` (§6.1), and its reference scripts, which the quorum takes back as
+  the bullet *After the wallet is gone* says. A `Mint` that fails this way
+  breaks a ledger rule, not a script, so it is rejected without charging a fee
+  or the collateral. A migration (§6.10) mints its new wallet the same way, and
+  recovers the same way.
 - **At an instance change** (§6.7). The builder puts an unregistration and a
   registration of the new credential in the same `UpdatePermissions`. The
   `publish` handler approves the unregistration because the same transaction
@@ -937,8 +942,9 @@ unregistered first, which needs the script's own approval (L6).
   consult it: it closes a wallet-less account's Settings and reference scripts
   on its caller's assertion that the wallet is gone (§6.9). The same call
   recovers from a `Mint` that failed this way, at creation or in a migration:
-  it takes back the planned account's Settings and reference scripts, and the
-  account is planned again. The trade-off: a caller who asserts it while an
+  on that assertion, it closes whatever Settings the failed attempt launched and
+  takes back the account's reference scripts, and the account is planned again.
+  The trade-off: a caller who asserts it while an
   indexer hides a live wallet closes the Settings that every `Pay` reads. The
   funds stay safe, since the wallet's `Close` reads no Settings, but closing it
   then needs its reference scripts published again.
@@ -946,7 +952,8 @@ unregistered first, which needs the script's own approval (L6).
   a registration in step 2 of §6.1.
 
 **Maximum loss:** no account funds. At account creation, a delay and the
-network fees of publishing three reference scripts again.
+network fees of publishing the reference scripts and launching the Settings
+again; the ADA the failed attempt locked in them returns to the quorum.
 
 ### 9.9 Contention for the wallet UTxO
 
