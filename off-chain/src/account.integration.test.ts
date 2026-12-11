@@ -50,6 +50,7 @@ import {
   proposePolicy,
   type SettingsProposal,
   submitAccountTx,
+  totalValue,
 } from "./account.js";
 import { feeForCap, type Payment, periodEnd } from "./accounting.js";
 import { chainTime, DEVNET_PROPOSE_TTL_MS, isRegistered, type TxContext } from "./chain.js";
@@ -131,16 +132,6 @@ function ownReferences(d: AccountDeployment): TxInput[] {
   return [...(Object.values(own) as TxInput[]), ...d.retiredRefs];
 }
 
-function heldBy(utxos: UTxO[], burned: string[] = []): Record<string, bigint> {
-  const total: Record<string, bigint> = {};
-  for (const utxo of utxos) {
-    for (const { unit, quantity } of utxo.output.amount) {
-      if (!burned.includes(unit)) total[unit] = (total[unit] ?? 0n) + BigInt(quantity);
-    }
-  }
-  return total;
-}
-
 const settingsNfts = (d: AccountDeployment) =>
   [d.accountSettings.scriptHash, d.policySettings.scriptHash].map((p) => p + SETTINGS_TOKEN_NAME);
 
@@ -211,7 +202,7 @@ const settingsNfts = (d: AccountDeployment) =>
   }
 
   async function holdings(address: string): Promise<Record<string, bigint>> {
-    return heldBy(await provider.fetchAddressUTxOs(address));
+    return totalValue(await provider.fetchAddressUTxOs(address));
   }
 
   async function gainedBy(address: string, before: Record<string, bigint>) {
@@ -722,7 +713,10 @@ const settingsNfts = (d: AccountDeployment) =>
       }
 
       const nft = d.wallet.scriptHash + d.wallet.tokenName;
-      const returned = heldBy([walletUtxo, ...settings, ...stored.own], [nft, ...settingsNfts(d)]);
+      const returned = totalValue(
+        [walletUtxo, ...settings, ...stored.own],
+        [nft, ...settingsNfts(d)],
+      );
       returned.lovelace! += 2n * BigInt(params.keyDeposit);
       expect(await gainedBy(home, before)).toEqual(returned);
       expect(await provider.fetchAddressUTxOs(d.wallet.address, nft)).toEqual([]);
@@ -1179,7 +1173,7 @@ const settingsNfts = (d: AccountDeployment) =>
         await submitToAccount(await signInTurn(tx, signersOf(tx, owner.wallet)));
       }
       expect(await gainedBy(home, before)).toEqual(
-        heldBy([...settings, ...stored.own], settingsNfts(d)),
+        totalValue([...settings, ...stored.own], settingsNfts(d)),
       );
       expect(await settingsUtxosOf(d)).toEqual([]);
       expect((await storedReferences(d)).own).toEqual([]);

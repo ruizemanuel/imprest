@@ -82,6 +82,7 @@ import {
   dataFromJson,
   type DepositParams,
   EMPTY_STATE,
+  HASH_HEX,
   type PayrollRules,
   type PolicyConfig,
   policyConfigFromJson,
@@ -126,7 +127,13 @@ import {
   scriptStoreAddress,
 } from "./scripts.js";
 import { fetchReferenceUtxos, publishReferenceScripts } from "./store.js";
-import { assertFresh, buildWalletOnlyTx, minFee, type WalletOnlyTx } from "./txbuild.js";
+import {
+  assertFresh,
+  buildWalletOnlyTx,
+  minFee,
+  replacingOne,
+  type WalletOnlyTx,
+} from "./txbuild.js";
 
 const WALLET_TOKEN_NAME = "77616c6c6574";
 
@@ -138,7 +145,7 @@ export type RefName =
   | "accountSettings"
   | "vesting";
 
-export type OwnRefName = Exclude<RefName, "vesting">;
+type OwnRefName = Exclude<RefName, "vesting">;
 
 export type PayrollPayment = Extract<Payment, { kind: "payroll" }>;
 
@@ -203,6 +210,8 @@ const unitOf = ({ policyId, assetName }: AssetClass) =>
 
 const sameRef = (a: TxInput, b: { txHash: string; outputIndex: number }) =>
   a.txHash === b.txHash && a.outputIndex === b.outputIndex;
+
+const slotStart = (builder: TxBuilder, time: number) => builder.timeAt(builder.slotAt(time));
 
 function valueOf(amounts: readonly AssetAmount[]): Record<string, bigint> {
   return Object.fromEntries(
@@ -461,7 +470,7 @@ function settingsLaunchParts(
   ];
 }
 
-const byReference = (reference: UtxoInput) => ({
+const publishByReference = (reference: UtxoInput) => ({
   plutus: { reference },
   redeemer: { data: PUBLISH },
 });
@@ -476,7 +485,7 @@ function mintingWallet(
   const register = (script: PlutusScript, reference: UtxoInput) =>
     certificate.stakeRegistration({
       stake: scriptRewardAddress(script, d.networkId),
-      witness: byReference(reference),
+      witness: publishByReference(reference),
     });
   return [
     register(budgetPolicyScript(d.budgetParams), refs.budgetPolicy),
@@ -761,7 +770,7 @@ export async function buildPay(
   });
   // Mesh rounds a lower bound up to the next slot start, which could open the
   // next period; a bound already on a slot start stays in the planned one.
-  const now = builder.timeAt(builder.slotAt(o.now ?? (await chainTime(ctx.provider))));
+  const now = slotStart(builder, o.now ?? (await chainTime(ctx.provider)));
   const walletValue = amountsOf(walletUtxo);
   const hashes = delegatedHashes(d);
   const feeAddress = d.budgetParams.feeAddress;
@@ -778,7 +787,7 @@ export async function buildPay(
       settleLovelace,
     });
   const first = plan(0n, 1n);
-  const range = { from: first.validFrom, until: builder.timeAt(builder.slotAt(first.validUntil)) };
+  const range = { from: first.validFrom, until: slotStart(builder, first.validUntil) };
   payments.forEach((payment, k) => {
     if (payment.kind !== "payroll") return;
     assertPayrollPayable(payment, k, {
@@ -897,22 +906,20 @@ export async function buildDeposit(
     depositorScripts: [depositScript],
   });
   // The ledger requires a withdrawal to take the whole balance, stray rewards included (spec §9.7).
+  const spending = spend.plutus({
+    utxo: walletUtxo,
+    script: { reference: walletRef! },
+    redeemer: { data: (tx) => walletDepositRedeemer(tx.output(WALLET_OUTPUT)) },
+  });
+  const withdrawing = withdrawal.plutus({
+    script: { reference: depositRef! },
+    redeemer: { data: FUND },
+    amount: rewards,
+  });
   const parts = replacingOne(
-    replacingOne(
-      fromLibrary,
-      "spend",
-      spend.plutus({
-        utxo: walletUtxo,
-        script: { reference: walletRef! },
-        redeemer: { data: (tx) => walletDepositRedeemer(tx.output(WALLET_OUTPUT)) },
-      }),
-    ),
+    replacingOne(fromLibrary, "spend", spending),
     "withdrawal",
-    withdrawal.plutus({
-      script: { reference: depositRef! },
-      redeemer: { data: FUND },
-      amount: rewards,
-    }),
+    withdrawing,
   );
 
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
@@ -1034,30 +1041,6 @@ function vestingDatumOf(utxo: UTxO): VestingDatum {
   return vestingDatumFromCbor(plutusData);
 }
 
-function flattened(entries: readonly PartEntry[]): TxPart[] {
-  return entries.flatMap((entry) => {
-    if (!entry) return [];
-    return "kind" in entry ? [entry] : flattened(entry);
-  });
-}
-
-export function replacingOne(
-  parts: readonly PartEntry[],
-  kind: TxPart["kind"],
-  replacement: TxPart,
-): TxPart[] {
-  let replaced = 0;
-  const result = flattened(parts).map((part) => {
-    if (part.kind !== kind) return part;
-    replaced += 1;
-    return replacement;
-  });
-  if (replaced !== 1) {
-    throw new Error(`Expected one ${kind} part from the library to replace, found ${replaced}`);
-  }
-  return result;
-}
-
 function throughReference(
   parts: PartEntry[],
   vestingUtxo: UTxO,
@@ -1070,8 +1053,6 @@ function throughReference(
     spend.plutus({ utxo: vestingUtxo, script: { reference }, redeemer: { data: redeemer } }),
   );
 }
-
-const slotStart = (builder: TxBuilder, time: number) => builder.timeAt(builder.slotAt(time));
 
 export async function buildClaim(
   ctx: TxContext,
@@ -1179,15 +1160,11 @@ const SETTINGS_LABEL: Record<SettingsName, string> = {
 };
 
 const SETTINGS_OUTPUT = "settings";
-const KEY_HASH = /^[0-9a-f]{56}$/;
 
 function settingsScriptOf(d: AccountDeployment, name: SettingsName): PlutusScript {
   const params = settingsParams(quorumCredential(d.quorum), d[name].seed);
   return name === "accountSettings" ? settingsScript(params) : policySettingsScript(params);
 }
-
-const heldValue = (utxo: UTxO): Record<string, bigint> =>
-  Object.fromEntries(utxo.output.amount.map(({ unit, quantity }) => [unit, BigInt(quantity)]));
 
 async function settingsInputs(ctx: TxContext, d: AccountDeployment, name: SettingsName) {
   const [utxo, [reference], rewards] = await Promise.all([
@@ -1249,7 +1226,7 @@ async function proposeSettings(
   const timing = { validFrom, applyDelay: 0, ttlMs: ttlMs + lag };
   const { nextApply } = proposalTiming(timing);
   const proposed = settingsDatumToData({ current, next, nextApply });
-  const { lovelace: held = 0n, ...tokens } = heldValue(utxo);
+  const { lovelace: held = 0n, ...tokens } = totalValue([utxo]);
   // The Settings accept a continuation with more lovelace than the input (`value >=`).
   const least = minCoin(
     output({
@@ -1313,7 +1290,7 @@ async function applySettings(
     reference,
     applyRedeemer,
     settingsDatumToData({ current: next, next: null, nextApply: null }),
-    heldValue(utxo),
+    totalValue([utxo]),
   );
   const built = await builder.build(
     [parts, quorumWitnessParts(d.quorum, d.networkId, rewards)],
@@ -1323,7 +1300,7 @@ async function applySettings(
 }
 
 function assertSignable({ members, threshold }: WalletConfig): void {
-  const malformed = members.find((member) => !KEY_HASH.test(member));
+  const malformed = members.find((member) => !HASH_HEX.test(member));
   if (malformed !== undefined) {
     throw new Error(
       `WalletConfig member ${malformed} is not a payment key hash (56 lowercase hex)`,
@@ -1464,13 +1441,19 @@ export async function buildSwapPolicy(
   // The ledger rejects a second registration of a credential, and an unregistration
   // refunds the deposit to the transaction that makes it (spec §9.8).
   const certificates = [
-    certificate.stakeDeregistration({ stake: stake(current), witness: byReference(currentRef!) }),
+    certificate.stakeDeregistration({
+      stake: stake(current),
+      witness: publishByReference(currentRef!),
+    }),
     preregistered &&
       certificate.stakeDeregistration({
         stake: stake(replacement),
-        witness: byReference(reference),
+        witness: publishByReference(reference),
       }),
-    certificate.stakeRegistration({ stake: stake(replacement), witness: byReference(reference) }),
+    certificate.stakeRegistration({
+      stake: stake(replacement),
+      witness: publishByReference(reference),
+    }),
   ];
   const built = await builder.build(
     [
@@ -1531,7 +1514,7 @@ const SETTINGS_NAMES: SettingsName[] = ["accountSettings", "policySettings"];
 
 type ClosingSettings = { name: SettingsName; utxo: UTxO };
 
-function totalValue(utxos: UTxO[], burned: string[]): Record<string, bigint> {
+export function totalValue(utxos: UTxO[], burned: string[] = []): Record<string, bigint> {
   const total: Record<string, bigint> = {};
   for (const utxo of utxos) {
     for (const { unit, quantity } of utxo.output.amount) {
@@ -1572,7 +1555,7 @@ function closingWallet(d: AccountDeployment, walletUtxo: UTxO, refs: DelegatedRe
   const unregister = (script: PlutusScript, reference: UtxoInput) =>
     certificate.stakeDeregistration({
       stake: scriptRewardAddress(script, d.networkId),
-      witness: byReference(reference),
+      witness: publishByReference(reference),
     });
   const spending = spend.plutus({
     utxo: walletUtxo,
@@ -1682,7 +1665,7 @@ async function reclaimingReferences(
       // Spending an output of the close keeps the reclaim from landing before the
       // close, which reads these scripts as reference inputs.
       change !== undefined && spend.pubKey({ utxo: change }),
-      output({ address: quorumAddress(d.quorum, d.networkId), value: totalValue(held, []) }),
+      output({ address: quorumAddress(d.quorum, d.networkId), value: totalValue(held) }),
     ],
     { payer: ctx.payer, after: after === undefined ? [] : [after] },
   );

@@ -14,14 +14,14 @@ import {
   withdrawal,
 } from "@meshsdk/core";
 
-export type Quorum = { members: string[]; threshold: number };
+import { HASH_HEX } from "./data.js";
 
-const KEY_HASH = /^[0-9a-f]{56}$/;
+export type Quorum = { members: string[]; threshold: number };
 
 function nativeScript(q: Quorum): NativeScript {
   if (q.members.length === 0) throw new Error("A quorum needs at least one member");
   for (const member of q.members) {
-    if (!KEY_HASH.test(member)) {
+    if (!HASH_HEX.test(member)) {
       throw new Error(`Quorum member ${member} is not a payment key hash (56 lowercase hex)`);
     }
   }

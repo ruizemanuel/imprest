@@ -10,6 +10,7 @@ import {
   referenceInput,
   TxBuilder,
   type TxInput,
+  type TxPart,
   type Utxo,
   type UTxO,
 } from "@meshsdk/core";
@@ -161,6 +162,35 @@ export function minFee(
     executionFee(params, exUnits) +
     refScriptFee(params.minFeeRefScriptCostPerByte, refScriptBytes)
   );
+}
+
+function flattened(entries: readonly PartEntry[]): TxPart[] {
+  return entries.flatMap((entry) => {
+    if (!entry) return [];
+    return "kind" in entry ? [entry] : flattened(entry);
+  });
+}
+
+export function replacingOne<K extends TxPart["kind"]>(
+  parts: readonly PartEntry[],
+  kind: K,
+  replacement: Extract<TxPart, { kind: NoInfer<K> }>,
+): TxPart[] {
+  if (replacement.kind !== kind) {
+    throw new Error(
+      `A ${kind} part can only be replaced by a ${kind} part, not ${replacement.kind}`,
+    );
+  }
+  let replaced = 0;
+  const result = flattened(parts).map((part) => {
+    if (part.kind !== kind) return part;
+    replaced += 1;
+    return replacement;
+  });
+  if (replaced !== 1) {
+    throw new Error(`Expected one ${kind} part from the library to replace, found ${replaced}`);
+  }
+  return result;
 }
 
 export async function assertFresh(ctx: TxContext, inputs: TxInput[]): Promise<void> {

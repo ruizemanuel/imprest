@@ -27,7 +27,6 @@ import {
   resolveTxHash,
   serializeData,
   serializeRewardAddress,
-  spend,
   toMeshUtxo,
   TxBuilder,
   type TxInput,
@@ -56,14 +55,13 @@ import {
   type CreateAccountInput,
   freezeConfig,
   FROZEN_KEY,
-  type OwnRefName,
   payrollPayment,
   type PayrollPayment,
   planAccount,
   PreregisteredError,
   proposeAccountConfig,
   proposePolicy,
-  replacingOne,
+  type RefName,
   RewardsPendingError,
   submitAccountTx,
 } from "./account.js";
@@ -789,24 +787,6 @@ describe("a deposit built offline", () => {
   }, 120_000);
 });
 
-describe("replacing the part a library helper attaches a script to", () => {
-  const spending = (outputIndex: number) =>
-    spend.pubKey({ utxo: { txHash: "ab".repeat(32), outputIndex } });
-  const [first, second] = [spending(0), spending(1)];
-  const payment = output({ address: ADDRESSES.vendor, value: { lovelace: 2n * ONE_ADA } });
-
-  it("replaces the one part of its kind, in place, inside nested lists", () => {
-    expect(replacingOne([[false, first], payment], "spend", second)).toEqual([second, payment]);
-  });
-
-  it("refuses a list with no part of the kind or with two", () => {
-    expect(() => replacingOne([payment], "spend", second)).toThrow(/one spend part .* found 0/);
-    expect(() => replacingOne([first, [payment, second]], "spend", first)).toThrow(
-      /one spend part .* found 2/,
-    );
-  });
-});
-
 describe("Settings changes built offline", () => {
   type SettingsName = "accountSettings" | "policySettings";
   type Pending = { name: SettingsName; next: Data; nextApply: number };
@@ -1220,6 +1200,7 @@ describe("closing and migrating built offline", () => {
     members: ["a2", "a3", "a4"].map((b) => b.repeat(28)),
     threshold: 2,
   };
+  type OwnRefName = Exclude<RefName, "vesting">;
   const OWN_REFS: OwnRefName[] = [
     "wallet",
     "budgetPolicy",

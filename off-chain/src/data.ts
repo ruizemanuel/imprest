@@ -65,7 +65,7 @@ export const EMPTY_STATE: PolicyState = Object.freeze({
 });
 
 const WHOLE_BYTES_HEX = /^(?:[0-9a-f]{2})*$/;
-const HASH_HEX = /^[0-9a-f]{56}$/;
+export const HASH_HEX = /^[0-9a-f]{56}$/;
 const MAX_ASSET_NAME_BYTES = 32;
 
 function hash(label: string, value: string): string {

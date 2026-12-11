@@ -1,7 +1,8 @@
-import { DEFAULT_PROTOCOL_PARAMETERS, type Protocol } from "@meshsdk/core";
+import { DEFAULT_PROTOCOL_PARAMETERS, output, type Protocol, spend } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { minFee } from "./txbuild.js";
+import { ADDRESSES } from "./testing/fixture.js";
+import { minFee, replacingOne } from "./txbuild.js";
 
 const params: Protocol = {
   ...DEFAULT_PROTOCOL_PARAMETERS,
@@ -36,5 +37,30 @@ describe("minFee", () => {
   it("reads fractional reference script prices exactly", () => {
     const fractional = { ...params, minFeeRefScriptCostPerByte: 12.5 };
     expect(minFee(fractional, 0, noScripts, 3) - 155_381n).toBe(37n);
+  });
+});
+
+describe("replacing the part a library helper attaches a script to", () => {
+  const spending = (outputIndex: number) =>
+    spend.pubKey({ utxo: { txHash: "ab".repeat(32), outputIndex } });
+  const [first, second] = [spending(0), spending(1)];
+  const payment = output({ address: ADDRESSES.vendor, value: { lovelace: 2_000_000n } });
+
+  it("replaces the one part of its kind, in place, inside nested lists", () => {
+    expect(replacingOne([[false, first], payment], "spend", second)).toEqual([second, payment]);
+  });
+
+  it("refuses a list with no part of the kind or with two", () => {
+    expect(() => replacingOne([payment], "spend", second)).toThrow(/one spend part .* found 0/);
+    expect(() => replacingOne([first, [payment, second]], "spend", first)).toThrow(
+      /one spend part .* found 2/,
+    );
+  });
+
+  it("refuses a replacement of another kind than the part it replaces", () => {
+    // @ts-expect-error The replacement must have the kind it replaces.
+    expect(() => replacingOne([first], "spend", payment)).toThrow(
+      /spend part can only be replaced by a spend part, not output/,
+    );
   });
 });
