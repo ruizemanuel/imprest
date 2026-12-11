@@ -2,6 +2,7 @@ import type { Credential, ScriptAuthorizer } from "@contracts-library/meshjs";
 import {
   addWitnesses,
   certificate,
+  core,
   type NativeScript,
   type PartEntry,
   resolveNativeScriptHash,
@@ -63,6 +64,10 @@ export function quorumCredential(q: Quorum): Credential {
 
 export function quorumRewardAddress(q: Quorum, networkId: 0 | 1): string {
   return serializeRewardAddress(quorumScript(q).hash, true, networkId);
+}
+
+export function quorumAddress(q: Quorum, networkId: 0 | 1): string {
+  return core.scriptHashToBech32(quorumScript(q).hash, undefined, networkId);
 }
 
 // The ledger checks withdrawals against the accounts that exist before the

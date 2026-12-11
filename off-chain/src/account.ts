@@ -2,10 +2,13 @@ import {
   applyParts,
   applyRedeemer,
   assertValidBundle,
+  burnRedeemer,
   cancelParts,
   cancelRedeemer,
   claimParts,
   claimRedeemer,
+  closeParts,
+  closeRedeemer,
   type Credential,
   mintRedeemer,
   proposalTiming,
@@ -24,6 +27,9 @@ import {
   vestingScript,
   vestingScriptAddress,
   type WalletConfig,
+  walletBurnRedeemer,
+  walletCloseParts,
+  walletCloseRedeemer,
   walletConfigToData,
   type WalletDatum,
   walletDatumToData,
@@ -61,6 +67,7 @@ import {
   type TxWallet,
   type Utxo,
   type UTxO,
+  type UtxoInput,
   validity,
   withdrawal,
 } from "@meshsdk/core";
@@ -104,6 +111,7 @@ import {
   allQuorumScript,
   QUORUM_AUTHORIZER,
   type Quorum,
+  quorumAddress,
   quorumCredential,
   quorumRegisterParts,
   quorumRewardAddress,
@@ -145,6 +153,7 @@ export type AccountDeployment = {
   depositParams: DepositParams;
   refAddress: string;
   refs: Partial<Record<RefName, TxInput>>;
+  retiredRefs: TxInput[];
 };
 
 export type CreateAccountInput = {
@@ -315,6 +324,7 @@ function deploymentFor(
     },
     refAddress: enterpriseScriptAddress(custody, networkId),
     refs: {},
+    retiredRefs: [],
   };
 }
 
@@ -452,11 +462,64 @@ function settingsLaunchParts(
   ];
 }
 
+const byReference = (reference: UtxoInput) => ({
+  plutus: { reference },
+  redeemer: { data: PUBLISH },
+});
+
+type DelegatedRefs = Record<"wallet" | "budgetPolicy" | "fundedDeposit", UtxoInput>;
+
+function mintingWallet(
+  d: AccountDeployment,
+  refs: DelegatedRefs,
+  value: Record<string, bigint>,
+): PartEntry[] {
+  const register = (script: PlutusScript, reference: UtxoInput) =>
+    certificate.stakeRegistration({
+      stake: scriptRewardAddress(script, d.networkId),
+      witness: byReference(reference),
+    });
+  return [
+    register(budgetPolicyScript(d.budgetParams), refs.budgetPolicy),
+    register(fundedDepositScript(d.depositParams), refs.fundedDeposit),
+    mint.plutus({
+      script: { reference: refs.wallet },
+      policyId: d.wallet.scriptHash,
+      redeemer: { data: (tx) => walletMintRedeemer(tx.output(WALLET_OUTPUT)) },
+      assets: { [d.wallet.tokenName]: 1n },
+    }),
+    spend.pubKey({ utxo: d.wallet.seed }),
+    output({
+      label: WALLET_OUTPUT,
+      address: d.wallet.address,
+      value: { ...value, [d.wallet.scriptHash + d.wallet.tokenName]: 1n },
+      datum: { type: "inline", data: walletDatum(delegatedHashes(d), EMPTY_STATE) },
+    }),
+  ];
+}
+
 export async function createAccountTxs(
   ctx: TxContext,
   d: AccountDeployment,
   i: CreateAccountInput,
 ): Promise<string[]> {
+  const prepared = await preparedAccount(ctx, d, i);
+  await prepared.build(
+    [prepared.quorumWitness(), mintingWallet(d, prepared.refs, valueOf(i.initialFunds))],
+    [],
+  );
+  return prepared.txs();
+}
+
+export async function prepareMigrationTxs(
+  ctx: TxContext,
+  next: AccountDeployment,
+  i: CreateAccountInput,
+): Promise<string[]> {
+  return (await preparedAccount(ctx, next, i)).txs();
+}
+
+async function preparedAccount(ctx: TxContext, d: AccountDeployment, i: CreateAccountInput) {
   const scripts = accountScripts(d);
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const { params } = await builder.chain();
@@ -465,15 +528,16 @@ export async function createAccountTxs(
   const keeping = (reserved: TxInput[]) => (utxo: Utxo) =>
     !reserved.some((ref) => sameRef(ref, utxo));
 
-  let vesting: TxInput | undefined = (await storedVestingReference(ctx, d.networkId))?.input;
-  if (vesting === undefined) {
+  let stored: TxInput | undefined = (await storedVestingReference(ctx, d.networkId))?.input;
+  if (stored === undefined) {
     const { built, refs } = await publishReferenceScripts(ctx, [vestingScript()], {
       after: [...chain],
       canSelect: keeping(seeds),
     });
     chain.push(built);
-    vesting = refs[0]!;
+    stored = refs[0]!;
   }
+  const vesting = stored;
 
   const published: Partial<Record<OwnRefName, Utxo>> = {};
   for (const names of publishGroups(scripts, params.maxTxSize - PUBLISH_OVERHEAD_BYTES)) {
@@ -540,49 +604,34 @@ export async function createAccountTxs(
     [d.wallet.seed],
   );
 
-  const hashes = delegatedHashes(d);
-  const register = (script: PlutusScript, reference: Utxo) =>
-    certificate.stakeRegistration({
-      stake: scriptRewardAddress(script, d.networkId),
-      witness: { plutus: { reference }, redeemer: { data: PUBLISH } },
-    });
-  await build(
-    [
-      quorumWitness(),
-      register(scripts.budgetPolicy, refs.budgetPolicy),
-      register(scripts.fundedDeposit, refs.fundedDeposit),
-      mint.plutus({
-        script: { reference: refs.wallet },
-        policyId: d.wallet.scriptHash,
-        redeemer: { data: (tx) => walletMintRedeemer(tx.output(WALLET_OUTPUT)) },
-        assets: { [d.wallet.tokenName]: 1n },
-      }),
-      spend.pubKey({ utxo: d.wallet.seed }),
-      output({
-        label: WALLET_OUTPUT,
-        address: d.wallet.address,
-        value: { ...valueOf(i.initialFunds), [d.wallet.scriptHash + d.wallet.tokenName]: 1n },
-        datum: { type: "inline", data: walletDatum(hashes, EMPTY_STATE) },
-      }),
-    ],
-    [],
+  return {
+    refs,
+    build,
+    quorumWitness,
+    txs: () => {
+      for (const [name, utxo] of Object.entries(refs) as [OwnRefName, Utxo][]) {
+        d.refs[name] = { txHash: utxo.txHash, outputIndex: utxo.outputIndex };
+      }
+      d.refs.vesting = { txHash: vesting.txHash, outputIndex: vesting.outputIndex };
+      return chain.map((built) => built.tx);
+    },
+  };
+}
+
+async function findWalletUtxo(ctx: TxContext, d: AccountDeployment): Promise<UTxO | undefined> {
+  const nft = d.wallet.scriptHash + d.wallet.tokenName;
+  return (await ctx.provider.fetchAddressUTxOs(d.wallet.address, nft)).find((u) =>
+    u.output.amount.some((a) => a.unit === nft && a.quantity === "1"),
   );
-  for (const [name, utxo] of Object.entries(refs) as [OwnRefName, Utxo][]) {
-    d.refs[name] = { txHash: utxo.txHash, outputIndex: utxo.outputIndex };
-  }
-  d.refs.vesting = { txHash: vesting.txHash, outputIndex: vesting.outputIndex };
-  return chain.map((built) => built.tx);
 }
 
 export async function fetchAccountState(
   ctx: TxContext,
   d: AccountDeployment,
 ): Promise<{ walletUtxo: UTxO; state: PolicyState }> {
-  const nft = d.wallet.scriptHash + d.wallet.tokenName;
-  const walletUtxo = (await ctx.provider.fetchAddressUTxOs(d.wallet.address, nft)).find((u) =>
-    u.output.amount.some((a) => a.unit === nft && a.quantity === "1"),
-  );
+  const walletUtxo = await findWalletUtxo(ctx, d);
   if (walletUtxo === undefined) {
+    const nft = d.wallet.scriptHash + d.wallet.tokenName;
     throw new Error(`No UTxO at ${d.wallet.address} holds the wallet NFT ${nft}`);
   }
   const { plutusData } = walletUtxo.output;
@@ -593,11 +642,22 @@ export async function fetchAccountState(
   return { walletUtxo, state: policyStateFromJson(entry.data) };
 }
 
-async function settingsUtxo(ctx: TxContext, d: AccountDeployment, policyId: string): Promise<UTxO> {
-  const nft = policyId + SETTINGS_TOKEN_NAME;
+async function findSettingsUtxo(
+  ctx: TxContext,
+  d: AccountDeployment,
+  policyId: string,
+): Promise<UTxO | undefined> {
   const address = enterpriseScriptAddress(policyId, d.networkId);
-  const [utxo] = await ctx.provider.fetchAddressUTxOs(address, nft);
-  if (utxo === undefined) throw new Error(`No Settings UTxO at ${address} holds ${nft}`);
+  const [utxo] = await ctx.provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME);
+  return utxo;
+}
+
+async function settingsUtxo(ctx: TxContext, d: AccountDeployment, policyId: string): Promise<UTxO> {
+  const utxo = await findSettingsUtxo(ctx, d, policyId);
+  if (utxo === undefined) {
+    const address = enterpriseScriptAddress(policyId, d.networkId);
+    throw new Error(`No Settings UTxO at ${address} holds ${policyId + SETTINGS_TOKEN_NAME}`);
+  }
   return utxo;
 }
 
@@ -608,7 +668,8 @@ async function referenceUtxos(ctx: TxContext, d: AccountDeployment, names: RefNa
       const ref = d.refs[name];
       if (ref === undefined) {
         throw new Error(
-          `The account has no ${name} reference script: createAccountTxs publishes it`,
+          `The account has no ${name} reference script: createAccountTxs, or ` +
+            "prepareMigrationTxs for a migration, publishes it",
         );
       }
       return ref;
@@ -1395,15 +1456,17 @@ export async function buildSwapPolicy(
     admin: quorum,
     authorizer: QUORUM_AUTHORIZER,
   });
-  const witness = (utxo: UTxO) => ({ plutus: { reference: utxo }, redeemer: { data: PUBLISH } });
   const stake = (script: PlutusScript) => scriptRewardAddress(script, d.networkId);
   // The ledger rejects a second registration of a credential, and an unregistration
   // refunds the deposit to the transaction that makes it (spec §9.8).
   const certificates = [
-    certificate.stakeDeregistration({ stake: stake(current), witness: witness(currentRef!) }),
+    certificate.stakeDeregistration({ stake: stake(current), witness: byReference(currentRef!) }),
     preregistered &&
-      certificate.stakeDeregistration({ stake: stake(replacement), witness: witness(reference) }),
-    certificate.stakeRegistration({ stake: stake(replacement), witness: witness(reference) }),
+      certificate.stakeDeregistration({
+        stake: stake(replacement),
+        witness: byReference(reference),
+      }),
+    certificate.stakeRegistration({ stake: stake(replacement), witness: byReference(reference) }),
   ];
   const built = await builder.build(
     [
@@ -1422,9 +1485,12 @@ export async function buildSwapPolicy(
     { payer: ctx.payer, after },
   );
   await assertFresh(ctx, [walletUtxo.input]);
+  const retiredRefs = [...d.retiredRefs, currentRef!.input].filter(
+    (ref) => !sameRef(ref, reference.input),
+  );
   return {
     unsignedTx: built.tx,
-    next: { ...d, budgetParams, refs: { ...d.refs, budgetPolicy: reference.input } },
+    next: { ...d, budgetParams, refs: { ...d.refs, budgetPolicy: reference.input }, retiredRefs },
   };
 }
 
@@ -1455,6 +1521,281 @@ export async function buildSweep(
     ],
     { payer: ctx.payer },
   );
+}
+
+const SETTINGS_NAMES: SettingsName[] = ["accountSettings", "policySettings"];
+
+type ClosingSettings = { name: SettingsName; utxo: UTxO };
+
+function totalValue(utxos: UTxO[], burned: string[]): Record<string, bigint> {
+  const total: Record<string, bigint> = {};
+  for (const utxo of utxos) {
+    for (const { unit, quantity } of utxo.output.amount) {
+      if (!burned.includes(unit)) total[unit] = (total[unit] ?? 0n) + BigInt(quantity);
+    }
+  }
+  return total;
+}
+
+async function assertNoDelegatedRewards(ctx: TxContext, d: AccountDeployment): Promise<void> {
+  const [budget, deposit] = await Promise.all([
+    rewardBalance(ctx, scriptRewardAddress(budgetPolicyScript(d.budgetParams), d.networkId)),
+    rewardBalance(ctx, scriptRewardAddress(fundedDepositScript(d.depositParams), d.networkId)),
+  ]);
+  if (budget > 0n) {
+    throw new RewardsPendingError(
+      `The budget_policy reward account holds ${budget} lovelace, and the ledger refuses to ` +
+        "unregister a credential with a balance: sweep it first",
+    );
+  }
+  if (deposit > 0n) {
+    throw new RewardsPendingError(
+      `The funded_deposit reward account holds ${deposit} lovelace, and the ledger refuses to ` +
+        "unregister a credential with a balance: only a funder's Deposit withdraws it",
+    );
+  }
+}
+
+function closingWallet(d: AccountDeployment, walletUtxo: UTxO, refs: DelegatedRefs): PartEntry[] {
+  const quorum = quorumCredential(d.quorum);
+  const fromLibrary = walletCloseParts({
+    script: walletScript(d.wallet.seed, d.accountSettings.scriptHash, quorum),
+    walletTokenName: d.wallet.tokenName,
+    walletUtxo,
+    admin: quorum,
+    authorizer: QUORUM_AUTHORIZER,
+  });
+  const unregister = (script: PlutusScript, reference: UtxoInput) =>
+    certificate.stakeDeregistration({
+      stake: scriptRewardAddress(script, d.networkId),
+      witness: byReference(reference),
+    });
+  const spending = spend.plutus({
+    utxo: walletUtxo,
+    script: { reference: refs.wallet },
+    redeemer: { data: walletCloseRedeemer() },
+  });
+  const burning = mint.plutus({
+    script: { reference: refs.wallet },
+    policyId: d.wallet.scriptHash,
+    redeemer: { data: walletBurnRedeemer() },
+    assets: { [d.wallet.tokenName]: -1n },
+  });
+  return [
+    unregister(budgetPolicyScript(d.budgetParams), refs.budgetPolicy),
+    unregister(fundedDepositScript(d.depositParams), refs.fundedDeposit),
+    replacingOne(replacingOne(fromLibrary, "spend", spending), "mint", burning),
+  ];
+}
+
+function closingSettings(
+  d: AccountDeployment,
+  { name, utxo }: ClosingSettings,
+  reference: UtxoInput,
+): TxPart[] {
+  const fromLibrary = closeParts({
+    script: settingsScriptOf(d, name),
+    settingsUtxo: utxo,
+    applyAuth: quorumCredential(d.quorum),
+    authorizer: QUORUM_AUTHORIZER,
+  });
+  const spending = spend.plutus({
+    utxo,
+    script: { reference },
+    redeemer: { data: closeRedeemer() },
+  });
+  const burning = mint.plutus({
+    script: { reference },
+    policyId: d[name].scriptHash,
+    redeemer: { data: burnRedeemer() },
+    assets: { [SETTINGS_TOKEN_NAME]: -1n },
+  });
+  return replacingOne(replacingOne(fromLibrary, "spend", spending), "mint", burning);
+}
+
+async function closingTx(
+  ctx: TxContext,
+  d: AccountDeployment,
+  walletUtxo: UTxO | undefined,
+  settings: ClosingSettings[],
+): Promise<BuiltTx> {
+  const delegated: OwnRefName[] =
+    walletUtxo === undefined ? [] : ["wallet", "budgetPolicy", "fundedDeposit"];
+  const names = [...delegated, ...settings.map(({ name }) => name)];
+  const [found, quorumRewards] = await Promise.all([
+    referenceUtxos(ctx, d, names),
+    rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId)),
+  ]);
+  const refs = Object.fromEntries(names.map((name, k) => [name, found[k]!])) as Record<
+    OwnRefName,
+    UTxO
+  >;
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const { params } = await builder.chain();
+  const spent = settings.map(({ utxo }) => utxo);
+  const burned = settings.map(({ name }) => d[name].scriptHash + SETTINGS_TOKEN_NAME);
+  if (walletUtxo !== undefined) {
+    spent.push(walletUtxo);
+    burned.push(d.wallet.scriptHash + d.wallet.tokenName);
+  }
+  const returned = totalValue(spent, burned);
+  if (walletUtxo !== undefined) {
+    // The ledger refunds to this transaction the deposit of each credential it unregisters.
+    returned.lovelace = (returned.lovelace ?? 0n) + 2n * BigInt(params.keyDeposit);
+  }
+  return builder.build(
+    [
+      quorumWitnessParts(d.quorum, d.networkId, quorumRewards),
+      walletUtxo !== undefined && closingWallet(d, walletUtxo, refs),
+      settings.map((closing) => closingSettings(d, closing, refs[closing.name])),
+      output({ address: quorumAddress(d.quorum, d.networkId), value: returned }),
+    ],
+    { payer: ctx.payer },
+  );
+}
+
+async function reclaimingReferences(
+  ctx: TxContext,
+  d: AccountDeployment,
+  after?: BuiltTx,
+): Promise<BuiltTx | undefined> {
+  const own = [
+    ...Object.entries(d.refs).flatMap(([name, ref]) => (name === "vesting" || !ref ? [] : [ref])),
+    ...d.retiredRefs,
+  ];
+  const held = (await ctx.provider.fetchAddressUTxOs(d.refAddress)).filter((utxo) =>
+    own.some((ref) => sameRef(ref, utxo.input)),
+  );
+  if (held.length === 0) return undefined;
+  const change = after?.change[0];
+  if (after !== undefined && change === undefined) {
+    throw new Error("The close leaves its payer no change for the reclaim to spend");
+  }
+  const custody = allQuorumScript(d.quorum).cbor;
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  return builder.build(
+    [
+      held.map((utxo) => spend.native({ utxo, script: custody })),
+      // Spending an output of the close keeps the reclaim from landing before the
+      // close, which reads these scripts as reference inputs.
+      change !== undefined && spend.pubKey({ utxo: change }),
+      output({ address: quorumAddress(d.quorum, d.networkId), value: totalValue(held, []) }),
+    ],
+    { payer: ctx.payer, after: after === undefined ? [] : [after] },
+  );
+}
+
+export async function buildClose(ctx: TxContext, d: AccountDeployment): Promise<string[]> {
+  const [walletUtxo, ...found] = await Promise.all([
+    findWalletUtxo(ctx, d),
+    ...SETTINGS_NAMES.map((name) => findSettingsUtxo(ctx, d, d[name].scriptHash)),
+  ]);
+  const depositAccount = scriptRewardAddress(fundedDepositScript(d.depositParams), d.networkId);
+  if (walletUtxo !== undefined) {
+    await assertNoDelegatedRewards(ctx, d);
+  } else if (await isRegistered(ctx, depositAccount)) {
+    // funded_deposit stays registered from the wallet's Mint to its Close or migration,
+    // and closing the Settings of a live wallet would stop every Pay.
+    throw new Error(
+      `No UTxO at ${d.wallet.address} holds the wallet NFT, yet its funded_deposit ` +
+        "credential is still registered, as it is while the wallet exists: the account may " +
+        "still be open, so its Settings and reference scripts stay",
+    );
+  }
+  const settings = SETTINGS_NAMES.flatMap((name, k) =>
+    found[k] === undefined ? [] : [{ name, utxo: found[k]! }],
+  );
+  const built: BuiltTx[] = [];
+  if (walletUtxo !== undefined || settings.length > 0) {
+    built.push(await closingTx(ctx, d, walletUtxo, settings));
+  }
+  const reclaim = await reclaimingReferences(ctx, d, built[0]);
+  if (reclaim !== undefined) built.push(reclaim);
+  if (built.length === 0) {
+    throw new Error(
+      "Nothing of the account is left to close: its wallet, both Settings and its reference " +
+        "scripts are gone",
+    );
+  }
+  if (walletUtxo !== undefined) await assertFresh(ctx, [walletUtxo.input]);
+  return built.map(({ tx }) => tx);
+}
+
+export async function buildMigrate(
+  ctx: TxContext,
+  d: AccountDeployment,
+  next: AccountDeployment,
+): Promise<string> {
+  if (quorumCredential(next.quorum).hash === quorumCredential(d.quorum).hash) {
+    throw new Error(
+      "The new deployment has the same quorum as the account, and a migration moves the " +
+        "account to another quorum",
+    );
+  }
+  await assertNoDelegatedRewards(ctx, d);
+  const delegated = [
+    budgetPolicyScript(next.budgetParams),
+    fundedDepositScript(next.depositParams),
+  ];
+  const registered = await Promise.all(
+    delegated.map((script) => isRegistered(ctx, scriptRewardAddress(script, next.networkId))),
+  );
+  if (registered.includes(true)) {
+    const taken = delegated.filter((_, k) => registered[k]).map(scriptHash);
+    throw new PreregisteredError(
+      `The credentials ${taken.join(", ")} of the new account were registered before its ` +
+        "wallet was minted: plan the new account again with another wallet seed",
+    );
+  }
+  const names: OwnRefName[] = ["wallet", "budgetPolicy", "fundedDeposit"];
+  const [{ walletUtxo }, oldRefs, newRefs, oldRewards, newRewards] = await Promise.all([
+    fetchAccountState(ctx, d),
+    referenceUtxos(ctx, d, names),
+    referenceUtxos(ctx, next, names),
+    rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId)),
+    rewardBalance(ctx, quorumRewardAddress(next.quorum, next.networkId)),
+  ]);
+  const byName = ([wallet, budgetPolicy, fundedDeposit]: UTxO[]): DelegatedRefs => ({
+    wallet: wallet!,
+    budgetPolicy: budgetPolicy!,
+    fundedDeposit: fundedDeposit!,
+  });
+  const value = totalValue([walletUtxo], [d.wallet.scriptHash + d.wallet.tokenName]);
+  const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
+  const built = await builder.build(
+    [
+      quorumWitnessParts(d.quorum, d.networkId, oldRewards),
+      quorumWitnessParts(next.quorum, next.networkId, newRewards),
+      closingWallet(d, walletUtxo, byName(oldRefs)),
+      mintingWallet(next, byName(newRefs), value),
+    ],
+    { payer: ctx.payer },
+  );
+  await assertFresh(ctx, [walletUtxo.input]);
+  return built.tx;
+}
+
+export async function submitAccountTx(
+  ctx: TxContext,
+  d: AccountDeployment,
+  signedTx: string,
+): Promise<string> {
+  const inputs = core
+    .deserializeTx(signedTx)
+    .body()
+    .inputs()
+    .values()
+    .map((input) => ({
+      txHash: String(input.transactionId()),
+      outputIndex: Number(input.index()),
+    }));
+  const atWallet: TxInput[] = [];
+  for (const input of inputs) {
+    const [created] = await ctx.provider.fetchUTxOs(input.txHash, input.outputIndex);
+    if (created?.output.address === d.wallet.address) atWallet.push(input);
+  }
+  await assertFresh(ctx, atWallet);
+  return ctx.provider.submitTx(signedTx);
 }
 
 function paymentKeyOf(address: string): string {

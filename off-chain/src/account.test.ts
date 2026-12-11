@@ -30,6 +30,7 @@ import {
   spend,
   toMeshUtxo,
   TxBuilder,
+  type TxInput,
   type TxWallet,
   type UTxO,
   YaciProvider,
@@ -37,13 +38,16 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  type AccountDeployment,
   accountScripts,
   applyAccountConfig,
   applyPolicy,
   assertPayrollPayable,
   buildCancel,
   buildClaim,
+  buildClose,
   buildDeposit,
+  buildMigrate,
   buildPay,
   buildSweep,
   buildSwapPolicy,
@@ -52,13 +56,16 @@ import {
   type CreateAccountInput,
   freezeConfig,
   FROZEN_KEY,
+  type OwnRefName,
   payrollPayment,
   type PayrollPayment,
   planAccount,
+  PreregisteredError,
   proposeAccountConfig,
   proposePolicy,
   replacingOne,
   RewardsPendingError,
+  submitAccountTx,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
 import {
@@ -91,9 +98,16 @@ import {
   PayLimitError,
 } from "./limits.js";
 import type { ChainProvider } from "./node.js";
-import { allQuorumScript, type Quorum, quorumCredential, quorumRewardAddress } from "./quorum.js";
+import {
+  allQuorumScript,
+  type Quorum,
+  quorumAddress,
+  quorumCredential,
+  quorumRewardAddress,
+} from "./quorum.js";
 import {
   budgetPolicyScript,
+  fundedDepositScript,
   scriptHash,
   scriptRewardAddress,
   scriptStoreAddress,
@@ -109,6 +123,7 @@ import {
   keyHash,
   USDM,
 } from "./testing/fixture.js";
+import { StaleAccountError } from "./txbuild.js";
 
 const HOT_KEY = deserializeAddress(ADDRESSES.vendor).pubKeyHash;
 const OTHER_KEY = "f0".repeat(28);
@@ -153,23 +168,34 @@ const QUORUM: Quorum = { members: ["a1", "a2", "a3"].map((b) => b.repeat(28)), t
 
 function offlineLedger() {
   const utxos: UTxO[] = [];
+  const spent = new Set<string>();
+  const submitted: string[] = [];
   const rewards = new Map<string, bigint>();
   const registered = new Set<string>();
   const chain = { tip: 0 };
-  const fetcher: Partial<IFetcher> = {
+  const unspent = (u: UTxO) => !spent.has(`${u.input.txHash}#${u.input.outputIndex}`);
+  const fetcher: Partial<IFetcher> & Pick<ChainProvider, "submitTx"> = {
     fetchProtocolParameters: async () => ({ ...DEFAULT_PROTOCOL_PARAMETERS }),
     fetchCostModels: async () => [
       DEFAULT_V1_COST_MODEL_LIST,
       DEFAULT_V2_COST_MODEL_LIST,
       DEFAULT_V3_COST_MODEL_LIST,
     ],
-    fetchUTxOs: async (hash) => utxos.filter((u) => u.input.txHash === hash),
+    fetchUTxOs: async (hash, index) =>
+      utxos.filter(
+        (u) => u.input.txHash === hash && (index === undefined || u.input.outputIndex === index),
+      ),
     fetchAddressUTxOs: async (address, asset) =>
       utxos.filter(
         (u) =>
           u.output.address === address &&
+          unspent(u) &&
           (asset === undefined || u.output.amount.some((a) => a.unit === asset)),
       ),
+    submitTx: async (tx) => {
+      submitted.push(tx);
+      return resolveTxHash(tx);
+    },
     fetchAccountInfo: async (address) => ({
       active: registered.has(address),
       balance: "0",
@@ -184,7 +210,15 @@ function offlineLedger() {
       return { active: true };
     },
   };
-  return { provider: fetcher as unknown as ChainProvider, utxos, rewards, registered, chain };
+  return {
+    provider: fetcher as unknown as ChainProvider,
+    utxos,
+    spent,
+    submitted,
+    rewards,
+    registered,
+    chain,
+  };
 }
 
 async function offlineAccount(payerAda: bigint[], config: PolicyConfig = fixtureConfig()) {
@@ -1167,8 +1201,314 @@ describe("instance changes and sweeps built offline", () => {
         ...original,
         budgetParams: { ...original.budgetParams, interval: WEEK },
         refs: { ...original.refs, budgetPolicy: PUBLISHED },
+        retiredRefs: [outRef("d2")],
       });
     }
     expect(d).toEqual(original);
+  }, 120_000);
+});
+
+describe("closing and migrating built offline", () => {
+  const WALLET_ADA = 50n * ONE_ADA;
+  const HELD_USDM = 7_000n;
+  const REF_ADA = 30n * ONE_ADA;
+  const SETTINGS_ADA = 3n * ONE_ADA;
+  const KEY_DEPOSIT = BigInt(DEFAULT_PROTOCOL_PARAMETERS.keyDeposit);
+  const NEXT_QUORUM: Quorum = {
+    members: ["a2", "a3", "a4"].map((b) => b.repeat(28)),
+    threshold: 2,
+  };
+  const OWN_REFS: OwnRefName[] = [
+    "wallet",
+    "budgetPolicy",
+    "fundedDeposit",
+    "accountSettings",
+    "policySettings",
+  ];
+  const usdm = USDM.policyId + USDM.assetName;
+  const home = quorumAddress(QUORUM, 0);
+  const outRef = (byte: string) => ({ txHash: byte.repeat(32), outputIndex: 0 });
+  const key = ({ txHash, outputIndex }: TxInput) => `${txHash}#${outputIndex}`;
+
+  type Ledger = ReturnType<typeof offlineLedger>;
+
+  function publish(ledger: Ledger, address: string, script: PlutusScript, at: TxInput) {
+    ledger.utxos.push(
+      toMeshUtxo({
+        ...at,
+        address,
+        value: { lovelace: REF_ADA },
+        script: { type: "plutus", version: "V3", code: script.code, hash: scriptHash(script) },
+      }),
+    );
+    return at;
+  }
+
+  function publishOwn(ledger: Ledger, d: AccountDeployment, names: OwnRefName[], prefix: string) {
+    const scripts = accountScripts(d);
+    names.forEach((name, k) => {
+      d.refs[name] = publish(ledger, d.refAddress, scripts[name], outRef(`${prefix}${k}`));
+    });
+  }
+
+  const delegatedOf = (d: AccountDeployment) => ({
+    budget: scriptHash(budgetPolicyScript(d.budgetParams)),
+    deposit: scriptHash(fundedDepositScript(d.depositParams)),
+  });
+
+  const rewardAccountsOf = (d: AccountDeployment) => ({
+    budget: scriptRewardAddress(budgetPolicyScript(d.budgetParams), 0),
+    deposit: scriptRewardAddress(fundedDepositScript(d.depositParams), 0),
+  });
+
+  async function openAccount() {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    publishOwn(ledger, d, OWN_REFS, "e");
+    const retired = budgetPolicyScript({ ...d.budgetParams, interval: 7 * DAY });
+    d.retiredRefs = [publish(ledger, d.refAddress, retired, outRef("e7"))];
+    const otherAccount = budgetPolicyScript({ ...d.budgetParams, feeBps: 30 });
+    const foreign = publish(ledger, d.refAddress, otherAccount, outRef("e8"));
+    d.refs.vesting = publish(ledger, scriptStoreAddress(0), vestingScript(), outRef("e9"));
+
+    const settings = (["accountSettings", "policySettings"] as const).map((name, k) => {
+      const policyId = d[name].scriptHash;
+      const current =
+        name === "accountSettings"
+          ? walletConfigToData({ members: [OTHER_KEY], threshold: 1 })
+          : policyConfigToData(input.config);
+      const utxo: UTxO = {
+        input: outRef(`f${k + 2}`),
+        output: {
+          address: core.scriptHashToBech32(policyId, undefined, 0),
+          amount: [
+            { unit: "lovelace", quantity: String(SETTINGS_ADA) },
+            { unit: policyId + SETTINGS_TOKEN_NAME, quantity: "1" },
+          ],
+          plutusData: serializeData(settingsDatumToData({ current, next: null, nextApply: null })),
+        },
+      };
+      ledger.utxos.push(utxo);
+      return utxo;
+    });
+
+    const hashes = delegatedOf(d);
+    const wallet: UTxO = {
+      input: outRef("f4"),
+      output: {
+        address: d.wallet.address,
+        amount: [
+          { unit: "lovelace", quantity: String(WALLET_ADA) },
+          { unit: usdm, quantity: String(HELD_USDM) },
+          { unit: d.wallet.scriptHash + d.wallet.tokenName, quantity: "1" },
+        ],
+        plutusData: serializeData(
+          walletDatumToData({
+            spenders: [{ scriptHash: hashes.budget, data: policyStateToData(EMPTY_STATE) }],
+            depositors: [{ scriptHash: hashes.deposit, data: 0 }],
+          }),
+        ),
+      },
+    };
+    ledger.utxos.push(wallet);
+    return { ledger, ctx, input, d, foreign, settings, wallet, hashes };
+  }
+
+  const inputsOf = (txHex: string): TxInput[] =>
+    core
+      .deserializeTx(txHex)
+      .body()
+      .inputs()
+      .values()
+      .map((i) => ({ txHash: i.transactionId(), outputIndex: Number(i.index()) }));
+
+  const attached = (txHex: string) =>
+    core.deserializeTx(txHex).witnessSet().plutusV3Scripts()?.values().length ?? 0;
+
+  const referenced = (txHex: string) =>
+    core.deserializeTx(txHex).body().referenceInputs()?.values().length ?? 0;
+
+  const minted = (txHex: string): Record<string, bigint> =>
+    Object.fromEntries(core.deserializeTx(txHex).body().mint() ?? []);
+
+  function paidTo(txHex: string, address: string) {
+    return core
+      .deserializeTx(txHex)
+      .body()
+      .outputs()
+      .filter((o) => o.address().toBech32() === address)
+      .map((o) => ({
+        lovelace: o.amount().coin(),
+        tokens: Object.fromEntries(o.amount().multiasset() ?? []),
+        datum: o.datum()?.asInlineData()?.toCbor(),
+      }));
+  }
+
+  async function refusal(building: Promise<unknown>): Promise<Error> {
+    const error = await building.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    if (!(error instanceof Error)) throw new Error("expected the builder to refuse");
+    return error;
+  }
+
+  it("buildClose returns every asset to the quorum in one transaction run by reference, then reclaims only this account's reference scripts", async () => {
+    const { ledger, ctx, d, foreign, settings, wallet, hashes } = await openAccount();
+    const txs = await buildClose(ctx, d);
+    expect(txs).toHaveLength(2);
+    const [close, reclaim] = txs as [string, string];
+
+    expect([attached(close), referenced(close)]).toEqual([0, 5]);
+    expect(inputsOf(close)).toEqual(
+      expect.arrayContaining([wallet.input, ...settings.map((u) => u.input)]),
+    );
+    expect(certificatesOf(close)).toEqual([
+      ["UnRegistrationCertificate", hashes.budget],
+      ["UnRegistrationCertificate", hashes.deposit],
+    ]);
+    expect(minted(close)).toEqual({
+      [d.wallet.scriptHash + d.wallet.tokenName]: -1n,
+      [d.accountSettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
+      [d.policySettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
+    });
+    expect(paidTo(close, home)).toEqual([
+      {
+        lovelace: WALLET_ADA + 2n * SETTINGS_ADA + 2n * KEY_DEPOSIT,
+        tokens: { [usdm]: HELD_USDM },
+        datum: undefined,
+      },
+    ]);
+
+    const reclaimed = [...OWN_REFS.map((name) => d.refs[name]!), ...d.retiredRefs];
+    const spent = inputsOf(reclaim);
+    expect(spent).toEqual(expect.arrayContaining(reclaimed));
+    expect(spent).not.toContainEqual(foreign);
+    expect(spent).not.toContainEqual(d.refs.vesting);
+    expect(spent.filter((i) => i.txHash === resolveTxHash(close))).toHaveLength(1);
+    expect(spent).toHaveLength(reclaimed.length + 1);
+    expect([attached(reclaim), referenced(reclaim)]).toEqual([0, 0]);
+    expect(paidTo(reclaim, home)).toEqual([
+      { lovelace: 6n * REF_ADA, tokens: {}, datum: undefined },
+    ]);
+
+    ledger.spent.add(key(wallet.input));
+    const stale = await refusal(submitAccountTx(ctx, d, close));
+    expect(stale).toBeInstanceOf(StaleAccountError);
+    expect((stale as StaleAccountError).spent).toEqual([wallet.input]);
+    expect(ledger.submitted).toEqual([]);
+    ledger.spent.clear();
+    await expect(submitAccountTx(ctx, d, close)).resolves.toBe(resolveTxHash(close));
+    expect(ledger.submitted).toEqual([close]);
+  }, 120_000);
+
+  it("buildClose refuses while budget_policy or funded_deposit holds rewards", async () => {
+    const { ledger, ctx, d } = await openAccount();
+    const accounts = rewardAccountsOf(d);
+    ledger.rewards.set(accounts.budget, 3n * ONE_ADA);
+    const budget = await refusal(buildClose(ctx, d));
+    expect(budget).toBeInstanceOf(RewardsPendingError);
+    expect(budget.message).toMatch(/budget_policy .* 3000000 lovelace.*sweep/);
+
+    ledger.rewards.delete(accounts.budget);
+    ledger.rewards.set(accounts.deposit, 2n * ONE_ADA);
+    const deposit = await refusal(buildClose(ctx, d));
+    expect(deposit).toBeInstanceOf(RewardsPendingError);
+    expect(deposit.message).toMatch(/funded_deposit .* 2000000 lovelace.*Deposit/);
+  }, 120_000);
+
+  it("buildClose closes what a migration leaves behind, and never the Settings of a wallet it cannot see whose funded_deposit is still registered", async () => {
+    const { ledger, ctx, d, settings, wallet } = await openAccount();
+    ledger.spent.add(key(wallet.input));
+    ledger.registered.add(rewardAccountsOf(d).deposit);
+    await expect(buildClose(ctx, d)).rejects.toThrow(/still registered/);
+
+    ledger.registered.clear();
+    const [close, reclaim, ...rest] = await buildClose(ctx, d);
+    expect(rest).toEqual([]);
+    expect([attached(close!), referenced(close!), certificatesOf(close!)]).toEqual([0, 2, []]);
+    expect(inputsOf(close!)).toEqual(expect.arrayContaining(settings.map((u) => u.input)));
+    expect(inputsOf(close!)).not.toContainEqual(wallet.input);
+    expect(minted(close!)).toEqual({
+      [d.accountSettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
+      [d.policySettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
+    });
+    expect(paidTo(close!, home)).toEqual([
+      { lovelace: 2n * SETTINGS_ADA, tokens: {}, datum: undefined },
+    ]);
+    expect(inputsOf(reclaim!).filter((i) => i.txHash === resolveTxHash(close!))).toHaveLength(1);
+
+    settings.forEach((u) => ledger.spent.add(key(u.input)));
+    const [alone, ...none] = await buildClose(ctx, d);
+    expect(none).toEqual([]);
+    expect(paidTo(alone!, home)).toEqual([
+      { lovelace: 6n * REF_ADA, tokens: {}, datum: undefined },
+    ]);
+
+    [...OWN_REFS.map((name) => d.refs[name]!), ...d.retiredRefs].forEach((ref) =>
+      ledger.spent.add(key(ref)),
+    );
+    await expect(buildClose(ctx, d)).rejects.toThrow(/Nothing of the account is left/);
+  }, 120_000);
+
+  async function migrating() {
+    const open = await openAccount();
+    const next = await planAccount(open.ctx, {
+      ...open.input,
+      quorum: NEXT_QUORUM,
+      initialFunds: [],
+    });
+    publishOwn(open.ledger, next, ["wallet", "budgetPolicy", "fundedDeposit"], "d");
+    return { ...open, next };
+  }
+
+  it("buildMigrate moves the whole value to the new wallet in one transaction both quorums authorize, every script by reference", async () => {
+    const { ctx, d, next, wallet, hashes } = await migrating();
+    const original = structuredClone(d);
+    const tx = await buildMigrate(ctx, d, next);
+
+    expect([attached(tx), referenced(tx)]).toEqual([0, 6]);
+    expect(inputsOf(tx)).toEqual(expect.arrayContaining([wallet.input, next.wallet.seed]));
+    const fresh = delegatedOf(next);
+    expect(certificatesOf(tx)).toEqual([
+      ["UnRegistrationCertificate", hashes.budget],
+      ["UnRegistrationCertificate", hashes.deposit],
+      ["RegistrationCertificate", fresh.budget],
+      ["RegistrationCertificate", fresh.deposit],
+    ]);
+    const newNft = next.wallet.scriptHash + next.wallet.tokenName;
+    expect(minted(tx)).toEqual({ [d.wallet.scriptHash + d.wallet.tokenName]: -1n, [newNft]: 1n });
+    for (const quorum of [QUORUM, NEXT_QUORUM]) {
+      expect(withdrawalsFrom(tx, quorumRewardAddress(quorum, 0))).toEqual([0n]);
+    }
+    const initial = walletDatumToData({
+      spenders: [{ scriptHash: fresh.budget, data: policyStateToData(EMPTY_STATE) }],
+      depositors: [{ scriptHash: fresh.deposit, data: 0 }],
+    });
+    expect(paidTo(tx, next.wallet.address)).toEqual([
+      {
+        lovelace: WALLET_ADA,
+        tokens: { [usdm]: HELD_USDM, [newNft]: 1n },
+        datum: serializeData(initial),
+      },
+    ]);
+    expect(paidTo(tx, home)).toEqual([]);
+    expect(d).toEqual(original);
+  }, 120_000);
+
+  it("buildMigrate refuses while rewards are pending, when a new credential is already registered, or to the same quorum", async () => {
+    const { ledger, ctx, d, next } = await migrating();
+    const old = rewardAccountsOf(d);
+    for (const account of [old.budget, old.deposit]) {
+      ledger.rewards.set(account, ONE_ADA);
+      expect(await refusal(buildMigrate(ctx, d, next))).toBeInstanceOf(RewardsPendingError);
+      ledger.rewards.delete(account);
+    }
+    ledger.registered.add(rewardAccountsOf(next).budget);
+    expect(await refusal(buildMigrate(ctx, d, next))).toBeInstanceOf(PreregisteredError);
+    ledger.registered.clear();
+    await expect(buildMigrate(ctx, d, { ...next, quorum: QUORUM })).rejects.toThrow(
+      /same quorum/,
+    );
   }, 120_000);
 });

@@ -34,7 +34,9 @@ import {
   applyPolicy,
   buildCancel,
   buildClaim,
+  buildClose,
   buildDeposit,
+  buildMigrate,
   buildPay,
   buildSwapPolicy,
   createAccountTxs,
@@ -43,9 +45,11 @@ import {
   freezeConfig,
   payrollPayment,
   planAccount,
+  prepareMigrationTxs,
   proposeAccountConfig,
   proposePolicy,
   type SettingsProposal,
+  submitAccountTx,
 } from "./account.js";
 import { feeForCap, type Payment, periodEnd } from "./accounting.js";
 import { chainTime, DEVNET_PROPOSE_TTL_MS, isRegistered, type TxContext } from "./chain.js";
@@ -61,7 +65,7 @@ import {
   walletDatumFromCbor,
 } from "./data.js";
 import { waitUntil } from "./node.js";
-import { allQuorumScript, type Quorum, signInTurn } from "./quorum.js";
+import { allQuorumScript, type Quorum, quorumAddress, signInTurn } from "./quorum.js";
 import {
   budgetPolicyScript,
   fundedDepositScript,
@@ -80,7 +84,7 @@ import {
   waitTx,
 } from "./testing/devnet.js";
 import { ADA, certificatesOf } from "./testing/fixture.js";
-import { minFee } from "./txbuild.js";
+import { minFee, StaleAccountError } from "./txbuild.js";
 
 const ONE_ADA = 1_000_000n;
 const DAY = 86_400_000;
@@ -118,6 +122,27 @@ const attachedScripts = (txHex: string) =>
 
 const referenceInputs = (txHex: string) =>
   core.deserializeTx(txHex).body().referenceInputs()?.values().length ?? 0;
+
+const sameOutRef = (a: TxInput, b: TxInput) =>
+  a.txHash === b.txHash && a.outputIndex === b.outputIndex;
+
+function ownReferences(d: AccountDeployment): TxInput[] {
+  const { vesting: _, ...own } = d.refs;
+  return [...(Object.values(own) as TxInput[]), ...d.retiredRefs];
+}
+
+function heldBy(utxos: UTxO[], burned: string[] = []): Record<string, bigint> {
+  const total: Record<string, bigint> = {};
+  for (const utxo of utxos) {
+    for (const { unit, quantity } of utxo.output.amount) {
+      if (!burned.includes(unit)) total[unit] = (total[unit] ?? 0n) + BigInt(quantity);
+    }
+  }
+  return total;
+}
+
+const settingsNfts = (d: AccountDeployment) =>
+  [d.accountSettings.scriptHash, d.policySettings.scriptHash].map((p) => p + SETTINGS_TOKEN_NAME);
 
 (canRunDevnet ? describe : describe.skip)("an Imprest account on a Yaci devnet", () => {
   let provider: YaciProvider;
@@ -169,10 +194,58 @@ const referenceInputs = (txHex: string) =>
   }
 
   // A witness the builder did not count raises the minimum fee above the one paid.
-  function signersOf(txHex: string, paying: TxWallet = payer): TxWallet[] {
+  function signersOf(
+    txHex: string,
+    paying: TxWallet = payer,
+    quorumSigners: TxWallet[] = [members[0]!, members[1]!],
+  ): TxWallet[] {
     const scripts = core.deserializeTx(txHex).witnessSet().nativeScripts();
-    return (scripts?.values().length ?? 0) > 0 ? [paying, members[0]!, members[1]!] : [paying];
+    return (scripts?.values().length ?? 0) > 0 ? [paying, ...quorumSigners] : [paying];
   }
+
+  async function submitToAccount(d: AccountDeployment, signedTx: string): Promise<string> {
+    const txHash = await submitAccountTx(ctx, d, signedTx);
+    await waitTx(provider, txHash);
+    CachedFetcher.wrap(provider).clearVolatile();
+    return txHash;
+  }
+
+  async function holdings(address: string): Promise<Record<string, bigint>> {
+    return heldBy(await provider.fetchAddressUTxOs(address));
+  }
+
+  async function gainedBy(address: string, before: Record<string, bigint>) {
+    const after = await holdings(address);
+    return Object.fromEntries(
+      Object.entries(after)
+        .map(([unit, quantity]) => [unit, quantity - (before[unit] ?? 0n)] as const)
+        .filter(([, gained]) => gained !== 0n),
+    );
+  }
+
+  async function settingsUtxosOf(d: AccountDeployment): Promise<UTxO[]> {
+    const found: UTxO[] = [];
+    for (const policyId of [d.accountSettings.scriptHash, d.policySettings.scriptHash]) {
+      const address = core.scriptHashToBech32(policyId, undefined, 0);
+      found.push(...(await provider.fetchAddressUTxOs(address, policyId + SETTINGS_TOKEN_NAME)));
+    }
+    return found;
+  }
+
+  async function storedReferences(d: AccountDeployment) {
+    const stored = await provider.fetchAddressUTxOs(d.refAddress);
+    const own = ownReferences(d);
+    const isOwn = (u: UTxO) => own.some((ref) => sameOutRef(ref, u.input));
+    return { own: stored.filter(isOwn), others: stored.filter((u) => !isOwn(u)) };
+  }
+
+  const registeredHash = (hash: string) =>
+    isRegistered(ctx, serializeRewardAddress(hash, true, 0));
+
+  const delegatedOf = (d: AccountDeployment) => [
+    scriptHash(budgetPolicyScript(d.budgetParams)),
+    scriptHash(fundedDepositScript(d.depositParams)),
+  ];
 
   async function createAccount(
     input: CreateAccountInput,
@@ -361,16 +434,6 @@ const referenceInputs = (txHex: string) =>
 
     const amountIn = (utxo: UTxO, unit: string) =>
       BigInt(utxo.output.amount.find((a) => a.unit === unit)?.quantity ?? "0");
-
-    async function holdings(address: string): Promise<Record<string, bigint>> {
-      const total: Record<string, bigint> = {};
-      for (const utxo of await provider.fetchAddressUTxOs(address)) {
-        for (const { unit, quantity } of utxo.output.amount) {
-          total[unit] = (total[unit] ?? 0n) + BigInt(quantity);
-        }
-      }
-      return total;
-    }
 
     async function outputAt(txHash: string, address: string): Promise<UTxO> {
       const found = (await provider.fetchUTxOs(txHash)).find((u) => u.output.address === address);
@@ -626,6 +689,55 @@ const referenceInputs = (txHex: string) =>
         expect(gained).toBe(unit === "lovelace" ? total - fee : total);
       }
     }, 600_000);
+
+    it("closes the account and returns every asset to the quorum", async () => {
+      const { walletUtxo } = await fetchAccountState(paying, d);
+      expect(amountIn(walletUtxo, unitOf(token))).toBeGreaterThan(0n);
+      const settings = await settingsUtxosOf(d);
+      expect(settings).toHaveLength(2);
+      const stored = await storedReferences(d);
+      expect(stored.own).toHaveLength(5);
+      expect(stored.others.length).toBeGreaterThan(0);
+      const home = quorumAddress(quorum, 0);
+      const before = await holdings(home);
+
+      const txs = await buildClose(paying, d);
+      expect(txs).toHaveLength(2);
+      const [close, reclaim] = txs as [string, string];
+      expect(txs.map(attachedScripts)).toEqual([0, 0]);
+      expect(spentInputs(close)).toEqual(
+        expect.arrayContaining([walletUtxo.input, ...settings.map((u) => u.input)]),
+      );
+      const [budget, deposit] = delegatedOf(d);
+      expect(certificatesOf(close)).toEqual([
+        ["UnRegistrationCertificate", budget],
+        ["UnRegistrationCertificate", deposit],
+      ]);
+      const reclaiming = spentInputs(reclaim);
+      expect(reclaiming).toEqual(expect.arrayContaining(stored.own.map((u) => u.input)));
+      for (const other of stored.others) expect(reclaiming).not.toContainEqual(other.input);
+
+      for (const tx of txs) {
+        await submitToAccount(d, await signInTurn(tx, signersOf(tx, treasury.wallet)));
+      }
+
+      const nft = d.wallet.scriptHash + d.wallet.tokenName;
+      const returned = heldBy([walletUtxo, ...settings, ...stored.own], [nft, ...settingsNfts(d)]);
+      returned.lovelace! += 2n * BigInt(params.keyDeposit);
+      expect(await gainedBy(home, before)).toEqual(returned);
+      expect(await provider.fetchAddressUTxOs(d.wallet.address, nft)).toEqual([]);
+      expect(await settingsUtxosOf(d)).toEqual([]);
+      expect([await registeredHash(budget!), await registeredHash(deposit!)]).toEqual([
+        false,
+        false,
+      ]);
+      const left = await storedReferences(d);
+      expect(left.own).toEqual([]);
+      expect(left.others).toHaveLength(stored.others.length);
+      expect(left.others.map((u) => u.input)).toEqual(
+        expect.arrayContaining(stored.others.map((u) => u.input)),
+      );
+    }, 300_000);
   });
 
   describe("governance through the Settings", () => {
@@ -963,5 +1075,102 @@ const referenceInputs = (txHex: string) =>
       expect(state.period).toBe(periodEnd(tx.plan.validFrom, WEEK));
       expect(state.spent).toEqual(ada(paid + feeForCap(paid, NEW_FEE_BPS) + tx.fee));
     }, 300_000);
+
+    it("fails with StaleAccountError when the wallet UTxO changed after building", async () => {
+      const { current } = await settingsAt(d.accountSettings.scriptHash);
+      expect(walletConfigFromJson(current)).toEqual(hotConfig());
+      const { walletUtxo } = await fetchAccountState(ctx, d);
+      const [close] = await buildClose(owning, d);
+      expect(spentInputs(close!)).toContainEqual(walletUtxo.input);
+      const signed = await signInTurn(close!, signersOf(close!, owner.wallet));
+
+      await pay(d, [vendorPayment(vendors[0]!, ONE_ADA)]);
+      const error = await submitAccountTx(owning, d, signed).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(StaleAccountError);
+      expect((error as StaleAccountError).spent).toEqual([walletUtxo.input]);
+
+      const after = await fetchAccountState(ctx, d);
+      expect(after.walletUtxo.input).not.toEqual(walletUtxo.input);
+      expect(await settingsUtxosOf(d)).toHaveLength(2);
+    }, 300_000);
+
+    it("migrates the account to a new quorum in one transaction", async () => {
+      expect(d.retiredRefs).toHaveLength(2);
+      const newcomer = await freshWallet(provider, []);
+      const mover = await freshWallet(provider, ["10", "10", "10", "500"]);
+      const moving: TxContext = { provider, network: ctx.network, payer: mover.wallet };
+      const newQuorum: Quorum = {
+        members: [quorum.members[1]!, quorum.members[2]!, newcomer.keyHash],
+        threshold: 2,
+      };
+      const newSigners = [members[1]!, newcomer.wallet];
+      const input = { ...account(policy(1_000n * ONE_ADA, vendors), []), quorum: newQuorum };
+      const next = await planAccount(moving, input);
+      for (const tx of await prepareMigrationTxs(moving, next, input)) {
+        await submit(await signInTurn(tx, signersOf(tx, mover.wallet, newSigners)));
+      }
+      expect(await fetchAccountState(ctx, next).catch(() => undefined)).toBeUndefined();
+
+      const { walletUtxo } = await fetchAccountState(ctx, d);
+      const migration = await buildMigrate(moving, d, next);
+      expect(attachedScripts(migration)).toBe(0);
+      expect(spentInputs(migration)).toEqual(
+        expect.arrayContaining([walletUtxo.input, next.wallet.seed]),
+      );
+      const [oldBudget, oldDeposit] = delegatedOf(d);
+      const [newBudget, newDeposit] = delegatedOf(next);
+      expect(certificatesOf(migration)).toEqual([
+        ["UnRegistrationCertificate", oldBudget],
+        ["UnRegistrationCertificate", oldDeposit],
+        ["RegistrationCertificate", newBudget],
+        ["RegistrationCertificate", newDeposit],
+      ]);
+      const bothQuorums = [members[0]!, ...newSigners];
+      const signers = signersOf(migration, mover.wallet, bothQuorums);
+      await submitToAccount(d, await signInTurn(migration, signers));
+
+      const oldNft = d.wallet.scriptHash + d.wallet.tokenName;
+      const newNft = next.wallet.scriptHash + next.wallet.tokenName;
+      const moved = await fetchAccountState(ctx, next);
+      const { [oldNft]: burned, ...kept } = valueOf(walletUtxo);
+      expect(burned).toBe("1");
+      expect(valueOf(moved.walletUtxo)).toEqual({ ...kept, [newNft]: "1" });
+      expect(moved.state).toEqual(EMPTY_STATE);
+      expect(walletDatumFromCbor(moved.walletUtxo.output.plutusData!).depositors).toEqual([
+        { scriptHash: newDeposit, data: { int: 0n } },
+      ]);
+      expect(deserializeAddress(next.wallet.address)).toMatchObject({
+        scriptHash: next.wallet.scriptHash,
+        stakeScriptCredentialHash: allQuorumScript(newQuorum).hash,
+      });
+      expect(await provider.fetchAddressUTxOs(d.wallet.address, oldNft)).toEqual([]);
+      const registrations = [oldBudget!, oldDeposit!, newBudget!, newDeposit!].map(registeredHash);
+      expect(await Promise.all(registrations)).toEqual([false, false, true, true]);
+      const paid = 2n * ONE_ADA;
+      const { txHash } = await pay(next, [vendorPayment(vendors[0]!, paid)]);
+      const outputs = await provider.fetchUTxOs(txHash);
+      expect(outputs.map((u) => [u.output.address, lovelaceOf(u)])).toContainEqual([
+        vendors[0],
+        paid,
+      ]);
+
+      const settings = await settingsUtxosOf(d);
+      const stored = await storedReferences(d);
+      expect([settings.length, stored.own.length]).toEqual([2, 7]);
+      const home = quorumAddress(quorum, 0);
+      const before = await holdings(home);
+      const leftovers = await buildClose(owning, d);
+      expect(leftovers).toHaveLength(2);
+      expect(leftovers.map(attachedScripts)).toEqual([0, 0]);
+      expect(certificatesOf(leftovers[0]!)).toEqual([]);
+      for (const tx of leftovers) {
+        await submitToAccount(d, await signInTurn(tx, signersOf(tx, owner.wallet)));
+      }
+      expect(await gainedBy(home, before)).toEqual(
+        heldBy([...settings, ...stored.own], settingsNfts(d)),
+      );
+      expect(await settingsUtxosOf(d)).toEqual([]);
+      expect((await storedReferences(d)).own).toEqual([]);
+    }, 600_000);
   });
 });
