@@ -60,7 +60,7 @@ export async function rewardBalance(
   }
 }
 
-// Yaci drops one of two overlapping accounts/ reads, so they run one after the other.
+// Yaci drops one of two overlapping accounts/ reads.
 export async function rewardBalances(
   ctx: Pick<TxContext, "provider">,
   rewardAddresses: string[],

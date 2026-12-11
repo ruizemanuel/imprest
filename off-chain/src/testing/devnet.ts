@@ -13,7 +13,8 @@ import { describe, it } from "vitest";
 import { periodEnd } from "../accounting.js";
 import { hasBundledBlueprint } from "../blueprint.js";
 import { chainTime } from "../chain.js";
-import { boundHttp, resolveNetwork, waitForTx } from "../node.js";
+import { boundHttp } from "../http.js";
+import { resolveNetwork, waitForTx } from "../node.js";
 
 for (const path of ["../.env", ".env.local", ".env"]) {
   if (existsSync(path)) loadDotenv({ path, override: false });

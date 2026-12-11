@@ -4,6 +4,7 @@ export * from "./blueprint.js";
 export * from "./chain.js";
 export * from "./data.js";
 export * from "./deployment.js";
+export * from "./http.js";
 export * from "./limits.js";
 export * from "./quorum.js";
 export * from "./scripts.js";
