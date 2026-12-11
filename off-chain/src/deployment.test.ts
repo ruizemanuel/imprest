@@ -17,6 +17,8 @@ import {
 
 const outRef = (byte: string, outputIndex = 0) => ({ txHash: byte.repeat(32), outputIndex });
 
+const STRANGER = "b1".repeat(28);
+
 function deployment(): AccountDeployment {
   return {
     networkId: 0,
@@ -203,6 +205,60 @@ describe("the account file codec", () => {
       "retired references that are not a list",
       (j) => (j.retiredRefs = {}),
       /retiredRefs must be a list/,
+    ],
+    [
+      "a budget_policy wallet that is a key",
+      (j) => (j.budgetParams.wallet.kind = "key"),
+      /budgetParams\.wallet\.kind must be "script", the kind of the wallet, got "key"/,
+    ],
+    [
+      "a funded_deposit wallet that is a key",
+      (j) => (j.depositParams.wallet.kind = "key"),
+      /depositParams\.wallet\.kind must be "script", the kind of the wallet, got "key"/,
+    ],
+    [
+      "a budget_policy wallet that is not the wallet",
+      (j) => (j.budgetParams.wallet.hash = STRANGER),
+      new RegExp(`budgetParams\\.wallet\\.hash \\(${STRANGER}\\) is not wallet\\.scriptHash`),
+    ],
+    [
+      "a funded_deposit wallet that is not the wallet",
+      (j) => (j.depositParams.wallet.hash = STRANGER),
+      new RegExp(`depositParams\\.wallet\\.hash \\(${STRANGER}\\) is not wallet\\.scriptHash`),
+    ],
+    [
+      "a budget_policy wallet token name that is not the wallet's",
+      (j) => (j.budgetParams.walletTokenName = "aa"),
+      /budgetParams\.walletTokenName \(aa\) is not wallet\.tokenName \(77616c6c6574\)/,
+    ],
+    [
+      "a funded_deposit wallet token name that is not the wallet's",
+      (j) => (j.depositParams.walletTokenName = "aa"),
+      /depositParams\.walletTokenName \(aa\) is not wallet\.tokenName \(77616c6c6574\)/,
+    ],
+    [
+      "an account Settings policy that is not the account Settings",
+      (j) => (j.budgetParams.accountSettingsPolicy = "b2".repeat(28)),
+      new RegExp(
+        `budgetParams\\.accountSettingsPolicy \\(${"b2".repeat(28)}\\) is not ` +
+          `accountSettings\\.scriptHash \\(${"a5".repeat(28)}\\)`,
+      ),
+    ],
+    [
+      "a budget_policy policy Settings that is not the policy Settings",
+      (j) => (j.budgetParams.policySettingsPolicy = "b3".repeat(28)),
+      new RegExp(
+        `budgetParams\\.policySettingsPolicy \\(${"b3".repeat(28)}\\) is not ` +
+          `policySettings\\.scriptHash \\(${"a6".repeat(28)}\\)`,
+      ),
+    ],
+    [
+      "a funded_deposit policy Settings that is not the policy Settings",
+      (j) => (j.depositParams.policySettingsPolicy = "b3".repeat(28)),
+      new RegExp(
+        `depositParams\\.policySettingsPolicy \\(${"b3".repeat(28)}\\) is not ` +
+          `policySettings\\.scriptHash \\(${"a6".repeat(28)}\\)`,
+      ),
     ],
   ];
 

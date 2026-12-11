@@ -209,6 +209,47 @@ function refsOf(path: string, value: unknown): Partial<Record<RefName, TxInput>>
   return refs;
 }
 
+function assertAgreeing(d: AccountDeployment): void {
+  const { wallet, accountSettings, policySettings, budgetParams: b, depositParams: p } = d;
+  for (const [path, credential] of [
+    ["budgetParams.wallet", b.wallet],
+    ["depositParams.wallet", p.wallet],
+  ] as const) {
+    if (credential.kind !== "script") {
+      throw new Error(
+        `${path}.kind must be "script", the kind of the wallet, got ${show(credential.kind)}`,
+      );
+    }
+  }
+  const pairs: [string, string, string, string][] = [
+    ["budgetParams.wallet.hash", b.wallet.hash, "wallet.scriptHash", wallet.scriptHash],
+    ["depositParams.wallet.hash", p.wallet.hash, "wallet.scriptHash", wallet.scriptHash],
+    ["budgetParams.walletTokenName", b.walletTokenName, "wallet.tokenName", wallet.tokenName],
+    ["depositParams.walletTokenName", p.walletTokenName, "wallet.tokenName", wallet.tokenName],
+    [
+      "budgetParams.accountSettingsPolicy",
+      b.accountSettingsPolicy,
+      "accountSettings.scriptHash",
+      accountSettings.scriptHash,
+    ],
+    [
+      "budgetParams.policySettingsPolicy",
+      b.policySettingsPolicy,
+      "policySettings.scriptHash",
+      policySettings.scriptHash,
+    ],
+    [
+      "depositParams.policySettingsPolicy",
+      p.policySettingsPolicy,
+      "policySettings.scriptHash",
+      policySettings.scriptHash,
+    ],
+  ];
+  for (const [path, found, otherPath, expected] of pairs) {
+    if (found !== expected) throw new Error(`${path} (${found}) is not ${otherPath} (${expected})`);
+  }
+}
+
 function accountOf(value: unknown): AccountDeployment {
   const fields = fieldsOf("", value, [
     "networkId",
@@ -228,7 +269,7 @@ function accountOf(value: unknown): AccountDeployment {
     throw new Error(`networkId must be 0 (testnet) or 1 (mainnet), got ${show(networkId)}`);
   }
   const wallet = fieldsOf("wallet", fields.wallet, ["seed", "tokenName", "scriptHash", "address"]);
-  return {
+  const account: AccountDeployment = {
     networkId,
     quorum: quorumOf("quorum", fields.quorum),
     hotKey: hashOf("hotKey", fields.hotKey),
@@ -248,6 +289,8 @@ function accountOf(value: unknown): AccountDeployment {
       txInputOf(item("retiredRefs", k), ref),
     ),
   };
+  assertAgreeing(account);
+  return account;
 }
 
 export function accountFromJson(json: string): AccountDeployment {
