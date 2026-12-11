@@ -66,6 +66,23 @@ function find(amounts: readonly AssetAmount[], asset: AssetClass): bigint | unde
 export const amountOf = (amounts: readonly AssetAmount[], asset: AssetClass) =>
   find(amounts, asset) ?? 0n;
 
+export const wholeOwed = (owed: readonly AssetAmount[]): AssetAmount[] =>
+  canonicalAmounts(owed.map(({ asset, amount }) => ({ asset, amount: amount / FEE_SCALE })));
+
+export const spentInPeriod = (state: PolicyState, period: number): readonly AssetAmount[] =>
+  state.period === period ? state.spent : [];
+
+export function budgetLeft(
+  budgets: readonly AssetAmount[],
+  spent: readonly AssetAmount[],
+): AssetAmount[] {
+  const budgeted = canonicalAmounts(budgets.map(({ asset }) => ({ asset, amount: 1n })));
+  return budgeted.map(({ asset }) => ({
+    asset,
+    amount: amountOf(budgets, asset) - amountOf(spent, asset),
+  }));
+}
+
 const bundleValue = (datum: VestingDatum): AssetAmount[] =>
   datum.vesting.map(({ policyId, assetName, total }) => ({
     asset: { policyId, assetName },
@@ -167,9 +184,7 @@ export function planSpend(input: SpendInput): SpendPlan {
   let owed = accrued;
   let extra = 0n;
   if (due) {
-    const whole = canonicalAmounts(
-      accrued.map(({ asset, amount }) => ({ asset, amount: amount / FEE_SCALE })),
-    );
+    const whole = wholeOwed(accrued);
     const wholeAda = amountOf(whole, ADA);
     const lovelace = settleLovelace > wholeAda ? settleLovelace : wholeAda;
     if (lovelace <= 0n) {
@@ -195,8 +210,7 @@ export function planSpend(input: SpendInput): SpendPlan {
     })),
     { asset: ADA, amount: networkFee + extra },
   ]);
-  const base = period === state.period ? state.spent : [];
-  const spent = canonicalAmounts([...base, ...charge]);
+  const spent = canonicalAmounts([...spentInPeriod(state, period), ...charge]);
   for (const { asset } of charge) {
     const cap = find(config.budgets, asset);
     if (cap === undefined) {
@@ -247,12 +261,6 @@ export function planSpend(input: SpendInput): SpendPlan {
     }
   }
 
-  const budgeted = canonicalAmounts(config.budgets.map(({ asset }) => ({ asset, amount: 1n })));
-  const remaining = budgeted.map(({ asset }) => ({
-    asset,
-    amount: amountOf(config.budgets, asset) - amountOf(spent, asset),
-  }));
-
   return {
     validFrom,
     validUntil,
@@ -260,6 +268,6 @@ export function planSpend(input: SpendInput): SpendPlan {
     paid,
     settlement,
     nextState: { period, spent, owed },
-    remaining,
+    remaining: budgetLeft(config.budgets, spent),
   };
 }

@@ -1160,6 +1160,9 @@ export function freezeConfig(): WalletConfig {
   return { members: [FROZEN_KEY], threshold: 1 };
 }
 
+export const isFrozen = ({ members, threshold }: WalletConfig): boolean =>
+  threshold === 1 && members.length === 1 && members[0] === FROZEN_KEY;
+
 export type SettingsProposal = { unsignedTx: string; applyAfter: number };
 
 type SettingsName = "accountSettings" | "policySettings";
@@ -1375,10 +1378,9 @@ export type InstanceChanges = Partial<
 
 async function assertFrozen(ctx: TxContext, d: AccountDeployment): Promise<void> {
   const utxo = await settingsUtxo(ctx, d, d.accountSettings.scriptHash);
-  const { members, threshold } = walletConfigFromJson(
-    settingsDatumFromCbor(utxo.output.plutusData!).current,
-  );
-  if (threshold !== 1 || members.length !== 1 || members[0] !== FROZEN_KEY) {
+  const config = walletConfigFromJson(settingsDatumFromCbor(utxo.output.plutusData!).current);
+  if (!isFrozen(config)) {
+    const { members, threshold } = config;
     throw new Error(
       `The account is not frozen: its WalletConfig has members [${members.join(", ")}] and ` +
         `threshold ${threshold}. A new budget_policy instance starts with an empty spent, so ` +

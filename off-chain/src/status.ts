@@ -5,15 +5,14 @@ import {
   type AccountDeployment,
   amountsOf,
   fetchAccountState,
-  FROZEN_KEY,
+  isFrozen,
   settingsUtxo,
 } from "./account.js";
-import { amountOf, FEE_SCALE, periodEnd } from "./accounting.js";
+import { amountOf, budgetLeft, periodEnd, spentInPeriod, wholeOwed } from "./accounting.js";
 import type { TxContext } from "./chain.js";
 import {
   type AssetAmount,
   type AssetClass,
-  canonicalAmounts,
   type PlutusJson,
   type PolicyConfig,
   policyConfigFromJson,
@@ -37,28 +36,18 @@ export type AccountStatus = {
 
 type Pending<T> = { value: T; applyAfter: number } | null;
 
-const isFrozen = ({ members, threshold }: WalletConfig): boolean =>
-  threshold === 1 && members.length === 1 && members[0] === FROZEN_KEY;
-
-const spentInPeriod = (state: PolicyState, interval: number, now: number) =>
-  state.period === periodEnd(now, interval) ? state.spent : [];
-
 function remainingBudget(
   config: PolicyConfig,
   state: PolicyState,
   interval: number,
   now: number,
 ): AssetAmount[] {
-  const spent = spentInPeriod(state, interval, now);
-  const budgeted = canonicalAmounts(config.budgets.map(({ asset }) => ({ asset, amount: 1n })));
-  return budgeted.map(({ asset }) => {
-    const left = amountOf(config.budgets, asset) - amountOf(spent, asset);
-    return { asset, amount: left > 0n ? left : 0n };
-  });
+  const spent = spentInPeriod(state, periodEnd(now, interval));
+  return budgetLeft(config.budgets, spent).map(({ asset, amount }) => ({
+    asset,
+    amount: amount > 0n ? amount : 0n,
+  }));
 }
-
-const wholeOwed = (state: PolicyState): AssetAmount[] =>
-  canonicalAmounts(state.owed.map(({ asset, amount }) => ({ asset, amount: amount / FEE_SCALE })));
 
 async function readSettings<T>(
   ctx: Pick<TxContext, "provider">,
@@ -99,12 +88,11 @@ export async function readAccount(
     walletConfig: accountSettings.current,
     frozen: isFrozen(accountSettings.current),
     remaining: remainingBudget(policySettings.current, state, d.budgetParams.interval, now),
-    owedWhole: wholeOwed(state),
+    owedWhole: wholeOwed(state.owed),
     pendingAccountConfig: accountSettings.pending,
     pendingPolicy: policySettings.pending,
   };
 }
-
 
 const LOVELACE_PER_ADA = 1_000_000n;
 const ADA: AssetClass = { policyId: "", assetName: "" };
@@ -161,7 +149,7 @@ export function formatStatus(
 ): string {
   const { interval } = d.budgetParams;
   const walletNft = d.wallet.scriptHash + d.wallet.tokenName;
-  const spent = spentInPeriod(status.state, interval, now);
+  const spent = spentInPeriod(status.state, periodEnd(now, interval));
   const held = status.balance.filter(({ asset }) => asset.policyId + asset.assetName !== walletNft);
   const { txHash, outputIndex } = status.walletUtxo.input;
   const lines = [

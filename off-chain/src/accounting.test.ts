@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   BudgetError,
+  budgetLeft,
   FEE_SCALE,
   feeForCap,
   type Payment,
@@ -10,6 +11,8 @@ import {
   planSpend,
   type SpendInput,
   type SpendPlan,
+  spentInPeriod,
+  wholeOwed,
 } from "./accounting.js";
 import { type AssetAmount, type AssetClass, EMPTY_STATE, type PolicyState } from "./data.js";
 import {
@@ -138,6 +141,34 @@ describe("feeForCap", () => {
     expect(() => feeForCap(-1n, 20)).toThrow(RangeError);
     expect(() => feeForCap(1n, -1)).toThrow(RangeError);
     expect(() => feeForCap(1n, 0.5)).toThrow(RangeError);
+  });
+});
+
+describe("the figures planSpend and the status share", () => {
+  const state: PolicyState = {
+    period: PERIOD,
+    spent: [ada(40_000_000n), usdm(5n)],
+    owed: [ada(25_000n), usdm(9_999n)],
+  };
+
+  it("counts the spent amounts only in the period the state is in", () => {
+    expect(spentInPeriod(state, PERIOD)).toEqual(state.spent);
+    expect(spentInPeriod(state, PERIOD + DAY)).toEqual([]);
+    expect(spentInPeriod(state, PERIOD - DAY)).toEqual([]);
+  });
+
+  it("rounds the fee owed down to whole units and drops what is left at zero", () => {
+    expect(wholeOwed(state.owed)).toEqual([ada(2n)]);
+    expect(wholeOwed([ada(20_000n), usdm(10_000n)])).toEqual([ada(2n), usdm(1n)]);
+    expect(wholeOwed([])).toEqual([]);
+  });
+
+  it("subtracts what was spent from each budget, an asset with no budget not listed", () => {
+    const budgets = [ada(100_000_000n), usdm(3n)];
+    expect(budgetLeft(budgets, state.spent)).toEqual([ada(60_000_000n), usdm(-2n)]);
+    expect(budgetLeft(budgets, [])).toEqual(budgets);
+    expect(budgetLeft(budgets, [amount({ policyId: "ab", assetName: "cd" }, 1n)])).toEqual(budgets);
+    expect(budgetLeft([], state.spent)).toEqual([]);
   });
 });
 

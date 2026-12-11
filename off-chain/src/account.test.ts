@@ -55,6 +55,7 @@ import {
   type CreateAccountInput,
   freezeConfig,
   FROZEN_KEY,
+  isFrozen,
   payrollPayment,
   type PayrollPayment,
   planAccount,
@@ -1013,6 +1014,15 @@ describe("Settings changes built offline", () => {
   it("freezes with a key no one holds, and refuses a WalletConfig whose threshold its members cannot meet", async () => {
     expect(FROZEN_KEY).toBe("00".repeat(28));
     expect(freezeConfig()).toEqual({ members: [FROZEN_KEY], threshold: 1 });
+    expect(isFrozen(freezeConfig())).toBe(true);
+    for (const config of [
+      { members: [FROZEN_KEY, HOT_KEY], threshold: 1 },
+      { members: [FROZEN_KEY], threshold: 2 },
+      { members: [HOT_KEY], threshold: 1 },
+      { members: [], threshold: 1 },
+    ]) {
+      expect(isFrozen(config)).toBe(false);
+    }
     const { ctx, d, account } = await governed();
     const frozen = await proposeAccountConfig(ctx, d, freezeConfig(), START);
     const { datum } = settingsOutput(frozen.unsignedTx, account.address);
