@@ -446,37 +446,58 @@ output, topped up to the output's min-UTxO when the balance is smaller.
 
 ### 6.9 Close (the quorum)
 
-1. **The wallet.** Inputs: the wallet UTxO, redeemer `Close`. Mint: `−1` of the
-   wallet NFT, redeemer `Burn`. Certificates: unregistration of `budget_policy`
-   and `funded_deposit`, which refunds their deposits; both `publish` handlers
-   approve, since no wallet continuation remains (L6). Outputs: anywhere.
-   Authorization: quorum.
-2. **Each Settings.** `Close` with `Burn`, authorized by the quorum.
-3. **The reference scripts.** A separate transaction, signed only by the
-   quorum, spends the outputs at the reference address after the closes that
-   use them as reference inputs, and takes back their min-ADA.
+| | |
+|---|---|
+| **Inputs** | The wallet UTxO and both Settings UTxOs, each with redeemer `Close`; the payer's funding UTxOs. |
+| **Reference inputs** | The reference scripts of `smart_wallet`, `budget_policy`, `funded_deposit` and both Settings. |
+| **Mint** | `−1` of the wallet NFT and `−1 "settings"` under each Settings policy, each with redeemer `Burn`. |
+| **Certificates** | Unregistration of `budget_policy` and `funded_deposit`, which refunds their deposits; both `publish` handlers approve, since no wallet continuation remains (L6). |
+| **Outputs** | Anywhere. The builder sends the wallet's value, the Settings' ADA and both refunded deposits, without the burned NFTs, in one output to the **quorum's address**: payment credential the quorum's script, no stake credential. The payer pays only the network fee. |
+| **Authorization** | Quorum. |
 
-The builders refuse to close while either delegated script's reward account
-holds rewards (§9.7). The protocol fee still owed is not paid.
+Neither `Close` reads a Settings UTxO, so the three fit in one transaction. A
+second one, signed by the payer and the quorum, spends the account's own
+reference scripts at the reference address (the five of §6.1, and each
+`budget_policy` instance that an instance change replaced, §6.7) and sends
+their ADA to the quorum's address. It spends an output of the close, so it
+cannot land before the close that reads those scripts. Other accounts' scripts
+at the same address and `linear_vesting` stay. The builders do not record a
+script published by an instance change that then failed; the quorum takes it
+back in a transaction of its own.
+
+The builders refuse to close while `budget_policy`'s reward account holds
+rewards, which a `Sweep` clears, or `funded_deposit`'s, which only a funder's
+`Deposit` withdraws (§9.7). After a migration (§6.10) the same builder closes
+what is left of the old account, its Settings and reference scripts; with no
+wallet in sight it refuses while the old `funded_deposit` credential is still
+registered, as it is from the wallet's `Mint` until its `Close`. The protocol
+fee still owed is not paid.
 
 ### 6.10 Migrate to a new quorum (both quorums)
 
 Changing a quorum member changes the quorum's hash, a parameter of the wallet,
 both Settings and `budget_policy`, so the account moves to new instances. The
-new quorum registers its stake credentials, publishes the new reference
-scripts and launches its Settings (§6.1); then one transaction:
+new account is planned as in §6.1, with seeds of its own, and the steps of §6.1
+before the `Mint` run for it: the new quorum registers its stake credentials,
+publishes the new reference scripts and launches its Settings. Then one
+transaction:
 
 | | |
 |---|---|
 | **Inputs** | The old wallet UTxO, redeemer `Close`; the new wallet's seed UTxO. |
+| **Reference inputs** | The old and the new reference scripts of `smart_wallet`, `budget_policy` and `funded_deposit`. Neither the old wallet's `Close` nor the new `Mint` reads a Settings UTxO. |
 | **Mint** | `−1` of the old wallet NFT (`Burn`); `+1` of the new one (`Mint { out_ix }`). |
 | **Certificates** | Unregistration of the old `budget_policy` and `funded_deposit`; registration, with `Publish`, of the new ones. |
 | **Outputs** | The new wallet UTxO, staking with `all [new quorum]`, with the old wallet's whole value and the initial datum. |
 | **Authorization** | The old quorum and the new quorum. |
 
-Rewards (§9.7) and the old reference scripts are handled as in §6.9. On-chain
-the old quorum could send the value anywhere; the builder moves all of it to
-the new wallet. Payroll vestings already paid keep the old quorum as `locker`.
+The builder refuses a new account with the same quorum; while either old
+delegated script's reward account holds rewards (§9.7); and when a new
+delegated credential is already registered (§9.8). On-chain the old quorum
+could send the value anywhere; the builder moves all of it to the new wallet.
+The old Settings and reference scripts remain until the close builder takes
+them back to the old quorum's address (§6.9). Payroll vestings already paid
+keep the old quorum as `locker`.
 
 ## 7. Invariants
 
@@ -917,7 +938,10 @@ Freezing, rotating and changing the policy go through the Settings UTxOs, so
 contention for the wallet cannot block them.
 
 **Maximum loss:** none; a leaked key causes delays only (§9.2, §9.3). The
-builders check that the wallet UTxO is unspent before they submit.
+builders check that the wallet UTxO is unspent when they return a
+transaction, and the submit helper checks again just before it submits, so a
+transaction built on a spent wallet UTxO stops with `StaleAccountError`
+instead of reaching the node.
 
 ### 9.10 Assumptions
 
