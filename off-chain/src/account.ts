@@ -1235,7 +1235,8 @@ async function proposeSettings(
   const { params } = await builder.chain();
   const validFrom = slotStart(builder, now ?? (await chainTime(ctx.provider)));
   // The last block can be a block interval old, and that lag would come out of the
-  // quorum's time to sign. An Apply's lower bound is a slot start, so next_apply must be one.
+  // quorum's time to sign. The builders round now down to a slot start, so an Apply at
+  // applyAfter lands only if applyAfter is a slot start.
   const lag = now === undefined ? Math.max(0, Date.now() - validFrom) : 0;
   const windowMs = Math.ceil((ttlMs + lag) / SLOT_MS) * SLOT_MS;
   const timing = { validFrom, applyDelay: 0, ttlMs: windowMs };
@@ -1446,7 +1447,10 @@ export async function buildSwapPolicy(
     throw new RewardsPendingError(
       `The new budget_policy credential ${scriptHash(replacement)} is already registered and its ` +
         `reward account holds ${squatted} lovelace, and the ledger refuses to unregister a ` +
-        "credential with a balance, so the swap cannot take it over: withdraw that balance first",
+        "credential with a balance, so the swap cannot take it over. Sweep it through the new " +
+        `instance first: publish that instance's reference script at ${d.refAddress} with ` +
+        "publishReferenceScripts, then call buildSweep on the deployment with the new " +
+        "budgetParams and that output as refs.budgetPolicy",
     );
   }
   const { reference, after } = await instanceReference(ctx, d, replacement);
@@ -1766,7 +1770,9 @@ export async function buildMigrate(
     const taken = delegated.filter((_, k) => registered[k]).map(scriptHash);
     throw new PreregisteredError(
       `The credentials ${taken.join(", ")} of the new account were registered before its ` +
-        "wallet was minted: plan the new account again with another wallet seed",
+        "wallet was minted, so its Mint would fail: take back the Settings and reference " +
+        "scripts it launched with buildClose(ctx, next, { walletGone: true }), then plan the " +
+        "new account again with planAccount, which picks other seeds",
     );
   }
   const launched = await Promise.all(

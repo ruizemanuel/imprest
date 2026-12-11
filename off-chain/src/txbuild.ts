@@ -178,9 +178,9 @@ export function replacingOne<K extends TxPart["kind"]>(
   replacement: Extract<TxPart, { kind: NoInfer<K> }>,
 ): TxPart[] {
   if (replacement.kind !== kind) {
-    throw new Error(
-      `A ${kind} part can only be replaced by a ${kind} part, not ${replacement.kind}`,
-    );
+    const aPart = (k: string) => `${/^[aeiou]/.test(k) ? "an" : "a"} ${k} part`;
+    const message = `${aPart(kind)} can only be replaced by ${aPart(kind)}, not ${replacement.kind}`;
+    throw new Error(message[0]!.toUpperCase() + message.slice(1));
   }
   let replaced = 0;
   const result = flattened(parts).map((part) => {
