@@ -199,6 +199,21 @@ export class RewardsPendingError extends Error {
   }
 }
 
+export const MIN_START_MARGIN_MS = 300_000;
+export const RECOMMENDED_START_MARGIN_MS = 600_000;
+export const MIN_PAY_WINDOW_MS = 60_000;
+
+export class PayWindowError extends Error {
+  override readonly name = "PayWindowError";
+
+  constructor(
+    message: string,
+    readonly remainingMs: number,
+  ) {
+    super(message);
+  }
+}
+
 const ADA: AssetClass = { policyId: "", assetName: "" };
 const SEED_ATTEMPTS = 3;
 const FEE_MARGIN = 2_000n;
@@ -757,6 +772,20 @@ function checkedOutput(what: string, part: OutputPart, lovelace: bigint, params:
   return part;
 }
 
+// The window starts at the last block, which is what the mempool checks it against, so a
+// stale block leaves less than the window's length to land in.
+function assertPayWindowOpen(until: number): void {
+  const remainingMs = until - Date.now();
+  if (remainingMs >= MIN_PAY_WINDOW_MS) return;
+  const left = Math.max(0, Math.floor(remainingMs / 1000));
+  throw new PayWindowError(
+    `The Pay's validity window ends in ${left} s, under the ${MIN_PAY_WINDOW_MS / 1000} s it ` +
+      "needs to land: the last block is old or the period is about to end, so build it again " +
+      "after a new block",
+    remainingMs,
+  );
+}
+
 export async function buildPay(
   ctx: TxContext,
   d: AccountDeployment,
@@ -822,6 +851,7 @@ export async function buildPay(
     });
   const first = plan(0n, 1n);
   const range = { from: first.validFrom, until: slotStart(builder, first.validUntil) };
+  if (o.now === undefined) assertPayWindowOpen(range.until);
   payments.forEach((payment, k) => {
     if (payment.kind !== "payroll") return;
     assertPayrollPayable(payment, k, {
@@ -1896,12 +1926,12 @@ export function configWarnings(
     warnings.push("The fee address is in payees, so a payment to it counts as a fee settlement.");
   }
   const { employees, startMargin } = config.payroll;
-  if (employees.length > 0 && startMargin < 60_000) {
+  if (employees.length > 0 && startMargin < MIN_START_MARGIN_MS) {
     const margin = `The payroll start margin of ${startMargin} ms`;
     warnings.push(
       startMargin < SLOT_MS
         ? `${margin} is under one slot (${SLOT_MS} ms), so every payroll payment fails.`
-        : `${margin} is under a minute, so a payroll payment has little time to land.`,
+        : `${margin} is under five minutes, so a payroll payment has little time to land.`,
     );
   }
   return warnings;

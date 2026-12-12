@@ -364,6 +364,18 @@ vestings and at most one fee settlement.
 The builders refuse to pay while `budget_policy`'s reward account holds
 rewards (§9.7).
 
+The range starts at the time of the latest block, not at the local clock: the
+node checks a lower bound against the slot of its tip, and a bound taken from a
+clock that runs ahead of the tip is rejected as not yet valid. The upper bound
+follows the rules above, so an old latest block, or a period about to end,
+leaves little time to sign and submit. When the builder reads the time from the
+chain, it refuses a `Pay` whose upper bound is less than 60 seconds away by the
+local clock (`PayWindowError`, which carries the time left) and the caller
+builds it again after the next block. A caller that passes the time itself, as
+the devnet tests do, is not checked. For the same reason a `start_margin` under
+five minutes draws a warning, since it caps the range of every `Pay` that
+carries payroll; ten minutes is the recommended value.
+
 The ledger sets no count of payments; a transaction's size, memory and steps do.
 A `Pay` carries up to `MAX_VENDOR_PAYMENTS` vendor payments or
 `MAX_PAYROLL_VESTINGS` payroll vestings (a mix takes a share of each). Each is

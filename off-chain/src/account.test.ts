@@ -57,12 +57,16 @@ import {
   FROZEN_KEY,
   type InstanceChanges,
   isFrozen,
+  MIN_PAY_WINDOW_MS,
+  MIN_START_MARGIN_MS,
+  PayWindowError,
   payrollPayment,
   type PayrollPayment,
   planAccount,
   PreregisteredError,
   proposeAccountConfig,
   proposePolicy,
+  RECOMMENDED_START_MARGIN_MS,
   type RefName,
   RewardsPendingError,
   submitAccountTx,
@@ -135,7 +139,7 @@ function withMargin(config: PolicyConfig, startMargin: number): PolicyConfig {
   return { ...config, payroll: { ...config.payroll, startMargin } };
 }
 
-it("configWarnings flags the hot key in payees, funders or employees, the fee address in payees, and a start margin under a minute", () => {
+it("configWarnings flags the hot key in payees, funders or employees, and the fee address in payees", () => {
   const config = fixtureConfig();
   expect(configWarnings(config, OTHER_KEY, ADDRESSES.fee)).toEqual([]);
 
@@ -152,14 +156,19 @@ it("configWarnings flags the hot key in payees, funders or employees, the fee ad
   expect(funder).toEqual([expect.stringMatching(/hot key .* funders/)]);
   expect(employee).toEqual([expect.stringMatching(/hot key .* employees/)]);
   expect(feePayee).toEqual([expect.stringMatching(/fee address .* payees/)]);
+});
 
-  expect(configWarnings(withMargin(config, 59_999), OTHER_KEY)).toEqual([
-    expect.stringMatching(/start margin of 59999 ms/),
+it("warns when the payroll start margin is under five minutes", () => {
+  const config = fixtureConfig();
+  expect([MIN_START_MARGIN_MS, RECOMMENDED_START_MARGIN_MS]).toEqual([300_000, 600_000]);
+  expect(configWarnings(withMargin(config, 299_999), OTHER_KEY)).toEqual([
+    expect.stringMatching(/start margin of 299999 ms is under five minutes/),
   ]);
   expect(configWarnings(withMargin(config, 999), OTHER_KEY)).toEqual([
     expect.stringMatching(/start margin of 999 ms .* every payroll payment fails/),
   ]);
-  expect(configWarnings(withMargin(config, 60_000), OTHER_KEY)).toEqual([]);
+  expect(configWarnings(withMargin(config, 300_000), OTHER_KEY)).toEqual([]);
+  expect(configWarnings(withMargin(config, RECOMMENDED_START_MARGIN_MS), OTHER_KEY)).toEqual([]);
 
   const noEmployees = { ...config, payroll: { ...config.payroll, employees: [], startMargin: 0 } };
   expect(configWarnings(noEmployees, OTHER_KEY)).toEqual([]);
@@ -1350,6 +1359,39 @@ describe("instance changes and sweeps built offline", () => {
     const alone = await liveAccount({ members: [OTHER_KEY] });
     const paid = await buildPay(alone.ctx, alone.d, [payment], { collateral, now: START });
     expect(paid.plan).toBeDefined();
+  }, 120_000);
+
+  it("refuses a Pay with less than a minute left to land", async () => {
+    const payment: Payment = {
+      kind: "vendor",
+      address: ADDRESSES.vendor,
+      assets: ada(2n * ONE_ADA),
+    };
+    expect(MIN_PAY_WINDOW_MS).toBe(60_000);
+    const { ledger, ctx, d } = await liveAccount({ members: [OTHER_KEY] });
+    ledger.chain.tip = START;
+    const windowEnd = START + 600_000;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(windowEnd - MIN_PAY_WINDOW_MS);
+      await expect(buildPay(ctx, d, [payment], { collateral })).resolves.toBeDefined();
+
+      vi.setSystemTime(windowEnd - 59_000);
+      const refused = await buildPay(ctx, d, [payment], { collateral }).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(PayWindowError);
+      expect((refused as PayWindowError).remainingMs).toBe(59_000);
+      expect((refused as PayWindowError).message).toMatch(/ends in 59 s, under the 60 s/);
+
+      vi.setSystemTime(windowEnd + 1_000);
+      await expect(buildPay(ctx, d, [payment], { collateral })).rejects.toMatchObject({
+        remainingMs: -1_000,
+      });
+
+      const given = await buildPay(ctx, d, [payment], { collateral, now: START });
+      expect(given.plan.validUntil).toBe(windowEnd);
+    } finally {
+      vi.useRealTimers();
+    }
   }, 120_000);
 
   it("buildSweep raises a balance below the min-UTxO to it, and the payer supplies the difference", async () => {
