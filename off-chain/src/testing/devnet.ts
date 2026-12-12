@@ -86,7 +86,7 @@ export function devnetNetwork(provider: YaciProvider): Promise<NetworkInput> {
 export async function freshWallet(
   provider: YaciProvider,
   topupsAda: string[],
-): Promise<{ wallet: MeshWallet; address: string; keyHash: string }> {
+): Promise<{ wallet: MeshWallet; address: string; keyHash: string; words: string[] }> {
   const brewed = MeshWallet.brew();
   const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
   const wallet = new MeshWallet({
@@ -97,12 +97,20 @@ export async function freshWallet(
   });
   await wallet.init();
   const address = await wallet.getChangeAddress();
-
-  for (const ada of topupsAda) await topup(provider, address, ada);
-  await waitForUtxos(provider, address, topupsAda.length);
+  await fund(provider, address, topupsAda);
 
   const { pubKeyHash } = deserializeAddress(address);
-  return { wallet, address, keyHash: pubKeyHash };
+  return { wallet, address, keyHash: pubKeyHash, words };
+}
+
+export async function fund(
+  provider: YaciProvider,
+  address: string,
+  topupsAda: string[],
+): Promise<void> {
+  const before = (await provider.fetchAddressUTxOs(address)).length;
+  for (const ada of topupsAda) await topup(provider, address, ada);
+  await waitForUtxos(provider, address, before + topupsAda.length);
 }
 
 // Two suites topping up at once make Yaci's faucet spend the same input twice:

@@ -1,0 +1,38 @@
+import type { AssetAmount, PolicyConfig } from "./data.js";
+
+const unitOf = ({ policyId, assetName }: AssetAmount["asset"]) =>
+  policyId === "" ? "ADA" : policyId + assetName;
+
+// spec §7.5: funded_deposit needs a funder's signature and lets only budgeted tokens change in
+// the wallet; ADA is never checked, so a deposit of ADA needs no budget for it.
+export function depositProblems(
+  config: PolicyConfig,
+  funderKey: string,
+  assets: readonly AssetAmount[],
+): string[] {
+  if (assets.length === 0) return ["The deposit lists no assets."];
+  const problems: string[] = [];
+  if (!config.funders.includes(funderKey)) {
+    problems.push(
+      `The key ${funderKey} is not one of the policy's funders, and funded_deposit only ` +
+        "accepts a deposit a funder signs.",
+    );
+  }
+  const budgeted = new Set(config.budgets.map(({ asset }) => unitOf(asset)));
+  for (const { asset } of assets) {
+    const unit = unitOf(asset);
+    if (unit !== "ADA" && !budgeted.has(unit)) {
+      problems.push(
+        `${unit} has no budget in the policy, and a deposit can only add ADA and budgeted tokens.`,
+      );
+    }
+  }
+  for (const { asset, amount } of assets) {
+    if (amount <= 0n) {
+      problems.push(
+        `The deposit of ${unitOf(asset)} is ${amount}, and every amount must be positive.`,
+      );
+    }
+  }
+  return problems;
+}

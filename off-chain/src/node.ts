@@ -1,9 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
 import {
   BlockfrostProvider,
   customNetwork,
+  deserializeAddress,
   MeshWallet,
   type NetworkInput,
   YaciProvider,
@@ -154,6 +156,96 @@ export async function createWalletFromEnv(env: ImprestEnv): Promise<{
   });
   await wallet.init();
   return { wallet, provider };
+}
+
+const SIGNING_KEY_TYPE = "PaymentSigningKeyShelley_ed25519";
+const SIGNING_KEY_CBOR = /^5820[0-9a-f]{64}$/i;
+
+type WalletKey = { type: "mnemonic"; words: string[] } | { type: "cli"; payment: string };
+
+// Mesh gives a cardano-cli key without a stake key the stake key f0…f0, which anyone can
+// derive and so delegate with, so the wallet of a key file lives at its enterprise address.
+class EnterpriseWallet extends MeshWallet {
+  override getChangeAddress() {
+    return super.getChangeAddress("enterprise");
+  }
+
+  override getChangeAddressHex() {
+    return super.getChangeAddressHex("enterprise");
+  }
+
+  override getUsedAddress() {
+    return super.getUsedAddress("enterprise");
+  }
+
+  override getUnspentOutputs() {
+    return super.getUnspentOutputs("enterprise");
+  }
+}
+
+const walletOf = (options: ConstructorParameters<typeof MeshWallet>[0]) =>
+  options.key.type === "cli" ? new EnterpriseWallet(options) : new MeshWallet(options);
+
+function walletKeyOf(text: string): WalletKey | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{")) return { type: "mnemonic", words: trimmed.split(/\s+/) };
+  try {
+    const { type, cborHex } = JSON.parse(trimmed) as { type?: unknown; cborHex?: unknown };
+    if (type !== SIGNING_KEY_TYPE || typeof cborHex !== "string") return undefined;
+    if (!SIGNING_KEY_CBOR.test(cborHex)) return undefined;
+    return { type: "cli", payment: cborHex.toLowerCase() };
+  } catch {
+    return undefined;
+  }
+}
+
+// The errors name the file and never what it holds: a seed phrase or a key must not reach a log.
+export async function walletFromFile(
+  path: string,
+  networkId: 0 | 1,
+  provider: ChainProvider,
+): Promise<MeshWallet> {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf-8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+    throw new Error(`Cannot read the wallet file ${path} (${code})`);
+  }
+  const refused = () =>
+    new Error(
+      `${path} holds neither a seed phrase nor a cardano-cli payment signing key ` +
+        `(${SIGNING_KEY_TYPE})`,
+    );
+  const key = walletKeyOf(text);
+  if (key === undefined) throw refused();
+  try {
+    const wallet = walletOf({ networkId, fetcher: provider, submitter: provider, key });
+    await wallet.init();
+    return wallet;
+  } catch {
+    throw refused();
+  }
+}
+
+export async function writeSigningKeyFile(
+  path: string,
+  networkId: 0 | 1 = 0,
+): Promise<{ keyHash: string; address: string }> {
+  const cborHex = `5820${randomBytes(32).toString("hex")}`;
+  const wallet = walletOf({ networkId, key: { type: "cli", payment: cborHex } });
+  await wallet.init();
+  const address = await wallet.getChangeAddress();
+  const file = { type: SIGNING_KEY_TYPE, description: "Payment Signing Key", cborHex };
+  try {
+    writeFileSync(path, `${JSON.stringify(file, null, 4)}\n`, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(`${path} already exists, and a key file is never overwritten`);
+    }
+    throw error;
+  }
+  return { keyHash: deserializeAddress(address).pubKeyHash, address };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

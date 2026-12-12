@@ -1,7 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { deserializeAddress, MeshWallet } from "@meshsdk/core";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { READ_TIMEOUT_MS } from "./http.js";
-import { createProvider, loadEnv } from "./node.js";
+import {
+  createProvider,
+  loadEnv,
+  walletFromFile,
+  writeSigningKeyFile,
+} from "./node.js";
 
 const INDEXER_URL = "http://localhost:8080/api/v1";
 const MNEMONIC = "sentinel mnemonic words that must never be printed";
@@ -92,5 +102,61 @@ describe("the providers the node helpers build", () => {
     expect(timeouts(createProvider({ kind: "blockfrost", url: "http://localhost:3000" }))).toEqual([
       READ_TIMEOUT_MS,
     ]);
+  });
+});
+
+describe("the wallet files the CLI signs with", () => {
+  const dir = mkdtempSync(join(tmpdir(), "imprest-wallets-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const provider = createProvider({ kind: "yaci", url: INDEXER_URL });
+
+  it("reads a seed phrase or a cardano-cli signing key, and writes a new key only once, readable by its owner alone", async () => {
+    const words = MeshWallet.brew() as string[];
+    const seedPath = join(dir, "seed");
+    writeFileSync(seedPath, `${words.join("\n")}\n`);
+    const fromSeed = await walletFromFile(seedPath, 0, provider);
+    const expected = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words } });
+    expect(await fromSeed.getChangeAddress()).toBe(await expected.getChangeAddress());
+
+    const keyPath = join(dir, "hot.skey");
+    const { keyHash, address } = await writeSigningKeyFile(keyPath, 0);
+    expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+    const file = JSON.parse(readFileSync(keyPath, "utf-8"));
+    expect(file.type).toBe("PaymentSigningKeyShelley_ed25519");
+    expect(file.cborHex).toMatch(/^5820[0-9a-f]{64}$/);
+    expect(deserializeAddress(address)).toMatchObject({
+      pubKeyHash: keyHash,
+      stakeCredentialHash: "",
+    });
+    const fromKey = await walletFromFile(keyPath, 0, provider);
+    expect(await fromKey.getChangeAddress()).toBe(address);
+    expect(address.startsWith("addr_test1")).toBe(true);
+
+    await expect(writeSigningKeyFile(keyPath, 0)).rejects.toThrow(`${keyPath} already exists`);
+    expect(JSON.parse(readFileSync(keyPath, "utf-8"))).toEqual(file);
+  });
+
+  it("refuses a file that is neither, without repeating what it holds", async () => {
+    const contents = [
+      "sentinel mnemonic words that must never be printed",
+      Array(24).fill("abandon").join(" "),
+      '{ "type": "PaymentSigningKeyShelley_ed25519", "cborHex": "5820sentinel" }',
+      '{ "sentinel": true',
+    ];
+    for (const [k, content] of contents.entries()) {
+      const path = join(dir, `broken-${k}`);
+      writeFileSync(path, content);
+      const refused = await walletFromFile(path, 0, provider).catch((error: Error) => error);
+      expect(refused).toBeInstanceOf(Error);
+      expect((refused as Error).message).toMatch(
+        `${path} holds neither a seed phrase nor a cardano-cli payment signing key`,
+      );
+      for (const word of content.split(/[^a-z0-9]+/i).filter((w) => w.length > 2)) {
+        expect((refused as Error).message).not.toMatch(new RegExp(`\\b${word}\\b`));
+      }
+    }
+    await expect(walletFromFile(join(dir, "absent"), 0, provider)).rejects.toThrow(
+      `Cannot read the wallet file ${join(dir, "absent")}`,
+    );
   });
 });

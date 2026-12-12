@@ -95,7 +95,10 @@ listed under [Deployments](#deployments). Details: spec
 | Migrate to a new quorum | both quorums | yes | [§6.10](spec/imprest.md#610-migrate-to-a-new-quorum-both-quorums) |
 
 The off-chain package builds every one of them (`off-chain/src/account.ts`).
-Its command-line interface only reads an account for now (`status`, below).
+Its command-line interface creates an account, deposits, pays, pays payroll,
+claims a vesting and reads an account
+([below](#operating-an-account)); the quorum's other transactions are built
+from code for now.
 
 ### Repository layout
 
@@ -103,7 +106,7 @@ Its command-line interface only reads an account for now (`status`, below).
 imprest/
 ├── Justfile        build, test and clean for every component
 ├── on-chain/       Aiken: validators/ and lib/imprest/, with their tests
-├── off-chain/      TypeScript (MeshJS): transaction builders, status CLI, unit and end-to-end tests
+├── off-chain/      TypeScript (MeshJS): transaction builders, CLI, unit and end-to-end tests
 ├── devnet/         Yaci DevKit: a throwaway local chain for the end-to-end tests
 ├── blueprint/      plutus.json (CIP-57), written by the on-chain build
 ├── spec/           the protocol specification and the measurements
@@ -240,6 +243,53 @@ by default, or a path: `npm run start -- status <file>`, run from
 from the chain: its balance, each budget's cap and what was spent in the
 current period, the protocol fee owed, and any pending Settings change. It
 only reads the chain and never signs.
+
+### Operating an account
+
+The other commands run from `off-chain/` too: `npm start -- help` lists them,
+and `--help` after one gives its options. They reach the chain as `status`
+does (see [Network](#network)) and sign with wallet files given by path. A
+wallet file holds a seed phrase or a cardano-cli payment signing key
+(`PaymentSigningKeyShelley_ed25519`). The CLI never prints what a wallet file
+holds, nor the provider's key; keep wallet files out of the repository.
+
+```bash
+cd off-chain
+npm start -- keygen --out ~/keys/hot.skey
+npm start -- create --input create.json --out account.json \
+  --payer ~/keys/payer.seed --sign ~/keys/q1.seed --sign ~/keys/q2.seed
+npm start -- deposit --account account.json --funder ~/keys/funder.seed ada=50
+npm start -- pay --account account.json --hot ~/keys/hot.skey --to "addr_test1... ada=5"
+npm start -- payroll --account account.json --hot ~/keys/hot.skey \
+  --employee <key hash> --duration 30d --grace 30d ada=100
+npm start -- claim --vesting <tx hash>#<index> --employee ~/keys/employee.seed \
+  --account account.json
+```
+
+- `keygen` writes a new key, readable by its owner alone, to use as the hot
+  key, and prints its key hash and address. The hot wallet puts up the
+  collateral of each `Pay`, so it needs an output of at least 5 ADA and
+  nothing else; `--collateral-from` names another wallet for it.
+- `create` reads an input file with the quorum, the hot key, the policy, the
+  period, the fee terms, the settle thresholds and the first funds. An amount
+  in it is `{ "unit": "lovelace", "amount": "5000000" }`, or a token's policy
+  id and asset name in hex as the `unit`, with the amount as a string;
+  `off-chain/src/inputs.ts` reads it. The payer pays every transaction and
+  needs at least four outputs, and the `--sign` wallets are as many members of
+  the quorum as its threshold. Each transaction is sent once the provider
+  shows the one before it, and `account.json` is written once the last one
+  landed. If one fails after others landed, `account.incomplete.json` keeps
+  what was published, which the quorum takes back by closing that account
+  with its wallet gone ([§6.9](spec/imprest.md#69-close-the-quorum)).
+- `deposit` checks that the funder is one of the policy's funders and that
+  every token has a budget before it builds anything.
+- `pay` and `payroll` are signed by the hot key. A payroll vesting starts a
+  minute after the last block, and the command prints its output reference
+  for the employee's `claim`.
+
+On the command line an amount is `ada=<ADA>`, `lovelace=<n>` or
+`<policy id><asset name>=<n>`, and a duration is a whole number with `ms`,
+`s`, `m`, `h` or `d`.
 
 ### Network
 
