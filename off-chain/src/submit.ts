@@ -5,6 +5,7 @@ import {
   type IFetcher,
   type MeshFormatWallet,
   type NativeScriptPrototype,
+  type NetworkInput,
   requiredSigners,
   resolveTxHash,
   type Signer,
@@ -15,7 +16,8 @@ import {
 } from "@meshsdk/core";
 
 import { submitAccountTx } from "./account.js";
-import { isNotFound, type TxContext } from "./chain.js";
+import { chainTime, isNotFound, type TxContext } from "./chain.js";
+import { assertUnexpired } from "./describe.js";
 import { describeError, httpStatus, UNKNOWN_OUTCOME } from "./http.js";
 import { scriptStoreAddress } from "./scripts.js";
 
@@ -111,11 +113,11 @@ function outputsOf(txHex: string): Utxo[] {
     );
 }
 
-async function spentUtxos(
+async function lookedUp(
   ctx: Pick<TxContext, "provider">,
   txHex: string,
   known: Map<string, Utxo>,
-): Promise<Utxo[]> {
+): Promise<OutRef[]> {
   const body = core.deserializeTx(txHex).body();
   const refs = inputRefs([...body.inputs().values(), ...(body.collateral()?.values() ?? [])]);
   const unknown = new Set(refs.filter((ref) => !known.has(refText(ref))).map((r) => r.txHash));
@@ -125,6 +127,26 @@ async function spentUtxos(
       .catch((error: unknown) => (isNotFound(error) ? [] : Promise.reject(error)));
     for (const utxo of outputs) known.set(refText(utxo.input), toUtxo(utxo));
   }
+  return refs;
+}
+
+// An input whose output is not on chain yet, such as the change of a transaction still being
+// signed, names no signer here; the node checks every witness when the transaction is sent.
+async function knownSpent(
+  ctx: Pick<TxContext, "provider">,
+  txHex: string,
+  known: Map<string, Utxo>,
+): Promise<Utxo[]> {
+  const refs = await lookedUp(ctx, txHex, known);
+  return refs.flatMap((ref) => known.get(refText(ref)) ?? []);
+}
+
+async function spentUtxos(
+  ctx: Pick<TxContext, "provider">,
+  txHex: string,
+  known: Map<string, Utxo>,
+): Promise<Utxo[]> {
+  const refs = await lookedUp(ctx, txHex, known);
   return refs.map((ref) => {
     const utxo = known.get(refText(ref));
     if (utxo === undefined) {
@@ -159,10 +181,10 @@ async function signedWith(
 ): Promise<{ tx: string; spent: Utxo[] }> {
   const spent = await spentUtxos(ctx, txHex, known);
   const { keyHashes, nativeScripts } = requiredSigners(txHex, spent);
-  const missing = keyHashes.filter((key) => !holders.has(key));
+  const signed = new Set(await signedKeyHashes(txHex));
+  const missing = keyHashes.filter((key) => !holders.has(key) && !signed.has(key));
   if (missing.length > 0) throw new MissingSignerError(missing);
 
-  const signed = new Set(await signedKeyHashes(txHex));
   const held = new Set([...holders.keys(), ...signed]);
   const short = nativeScripts.filter((script) => !satisfied(script, held));
   if (short.length > 0) {
@@ -189,6 +211,69 @@ export async function signNeeded(
   wallets: readonly SigningWallet[],
 ): Promise<string> {
   return (await signedWith(ctx, txHex, await holdersOf(wallets))).tx;
+}
+
+export class NothingToSignError extends Error {
+  override readonly name = "NothingToSignError";
+}
+
+export async function signAsNeeded(
+  ctx: Pick<TxContext, "provider">,
+  txHex: string,
+  wallets: readonly SigningWallet[],
+  o: { known?: readonly string[] } = {},
+): Promise<{ tx: string; added: string[] }> {
+  const { holders, known } = await holdersOf(wallets);
+  for (const tx of o.known ?? []) {
+    for (const utxo of outputsOf(tx)) known.set(refText(utxo), utxo);
+  }
+  const spent = await knownSpent(ctx, txHex, known);
+  const { keyHashes, nativeScripts } = requiredSigners(txHex, spent);
+  const needed = new Set([...keyHashes, ...nativeScripts.flatMap(scriptKeys)]);
+  const signed = new Set(await signedKeyHashes(txHex));
+  let tx = txHex;
+  const added: string[] = [];
+  for (const [key, wallet] of holders) {
+    if (signed.has(key) || !needed.has(key)) continue;
+    tx = await addWitnesses(tx, await signWitnesses(wallet, tx, [key]));
+    added.push(key);
+  }
+  if (added.length === 0) {
+    const keys = [...holders.keys()];
+    const already = keys.filter((key) => signed.has(key));
+    throw new NothingToSignError(
+      already.length > 0
+        ? `The key ${already.join(", ")} has already signed this transaction.`
+        : `The transaction needs no signature from ${keys.join(", ")}: it needs one from ` +
+            `${[...needed].join(", ")}.`,
+    );
+  }
+  return { tx, added };
+}
+
+async function shortOfSignatures(txHex: string, spent: readonly Utxo[]): Promise<string | undefined> {
+  const { keyHashes, nativeScripts } = requiredSigners(txHex, spent);
+  const signed = new Set(await signedKeyHashes(txHex));
+  const missing = keyHashes.filter((key) => !signed.has(key));
+  if (missing.length > 0) return `It still needs a signature from ${missing.join(", ")}.`;
+  const short = nativeScripts.filter((script) => !satisfied(script, signed));
+  if (short.length === 0) return undefined;
+  const others = [...new Set(short.flatMap(scriptKeys))].filter((key) => !signed.has(key));
+  return `The quorum's script still needs more signatures, from among ${others.join(", ")}.`;
+}
+
+export async function submitSigned(
+  ctx: Pick<TxContext, "provider">,
+  txHex: string,
+  o: { network?: NetworkInput; now?: number } = {},
+): Promise<string> {
+  assertUnexpired(txHex, o.now ?? (await chainTime(ctx.provider)), o.network);
+  const spent = await spentUtxos(ctx, txHex, new Map());
+  const short = await shortOfSignatures(txHex, spent);
+  if (short !== undefined) {
+    throw new MissingSignerError([], `Nothing was sent. ${short}`);
+  }
+  return submitAndAwait(ctx, txHex, { spent });
 }
 
 const NOT_YET = new Set([404, 429, 500, 502, 503, 504]);

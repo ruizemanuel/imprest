@@ -1,0 +1,494 @@
+import {
+  SETTINGS_TOKEN_NAME,
+  vestingScriptAddress,
+  type WalletConfig,
+} from "@contracts-library/meshjs";
+import { core, type NetworkInput, signedKeyHashes, timeAt } from "@meshsdk/core";
+
+import type { AccountDeployment } from "./account.js";
+import { isFrozen } from "./checks.js";
+import {
+  type AssetAmount,
+  type PolicyConfig,
+  policyConfigFromJson,
+  settingsDatumFromCbor,
+  walletConfigFromJson,
+} from "./data.js";
+import { integerOf, parsedJson, show, strictJson } from "./json.js";
+import { type Quorum, quorumAddress } from "./quorum.js";
+import { budgetPolicyScript, fundedDepositScript, scriptHash, scriptRewardAddress } from "./scripts.js";
+import { adaText, durationText } from "./text.js";
+
+export const TX_ACTIONS = [
+  "propose-account",
+  "apply-account",
+  "propose-policy",
+  "apply-policy",
+  "pay",
+  "deposit",
+  "cancel",
+  "swap",
+  "close",
+  "migrate",
+  "sweep",
+  "publish-instance",
+  "other",
+] as const;
+
+export type TxAction = (typeof TX_ACTIONS)[number];
+
+export type OutputRole =
+  | "wallet"
+  | "quorum"
+  | "fee"
+  | "payee"
+  | "vesting"
+  | "settings"
+  | "references"
+  | "other";
+
+export type SettingsChange =
+  | { settings: "account"; current: WalletConfig; next: WalletConfig | null }
+  | { settings: "policy"; current: PolicyConfig; next: PolicyConfig | null };
+
+export type TxSummary = {
+  action: TxAction;
+  outputs: { address: string; role: OutputRole; value: AssetAmount[] }[];
+  withdrawals: { rewardAddress: string; amount: bigint }[];
+  certificates: string[];
+  validFrom?: number;
+  validUntil?: number;
+  requiredSigners: string[];
+  fee: bigint;
+  settingsChange?: SettingsChange;
+};
+
+export const ENVELOPE_NETWORKS = ["preprod", "preview", "mainnet"] as const;
+
+export type TxEnvelope = {
+  version: 1;
+  network: (typeof ENVELOPE_NETWORKS)[number];
+  account: string;
+  action: TxAction;
+  tx: string;
+  applyAfter?: number;
+};
+
+export class TxExpiredError extends Error {
+  override readonly name = "TxExpiredError";
+
+  constructor(readonly validUntil: number) {
+    super(
+      `This transaction could land only until ${new Date(validUntil).toISOString()}, and that ` +
+        "time has passed: build it again and pass the new one around for signatures.",
+    );
+  }
+}
+
+export class EnvelopeMismatchError extends Error {
+  override readonly name = "EnvelopeMismatchError";
+}
+
+const ADA = { policyId: "", assetName: "" };
+const HEX = /^(?:[0-9a-f]{2})+$/;
+
+const defaultNetwork = (networkId: 0 | 1): NetworkInput =>
+  networkId === 1 ? "mainnet" : "preprod";
+
+const refText = ({ txHash, outputIndex }: { txHash: string; outputIndex: number }) =>
+  `${txHash}#${outputIndex}`;
+
+const inputText = (input: core.TransactionInput) =>
+  `${input.transactionId()}#${Number(input.index())}`;
+
+function valueOf(value: core.Value): AssetAmount[] {
+  const tokens = [...(value.multiasset() ?? new Map()).entries()]
+    .map(([unit, amount]) => ({
+      asset: { policyId: String(unit).slice(0, 56), assetName: String(unit).slice(56) },
+      amount: BigInt(amount),
+    }))
+    .sort((a, b) =>
+      a.asset.policyId + a.asset.assetName < b.asset.policyId + b.asset.assetName ? -1 : 1,
+    );
+  return [{ asset: ADA, amount: value.coin() }, ...tokens];
+}
+
+function paymentKey(address: string): string | undefined {
+  try {
+    const payment = core.Address.fromBech32(address).getProps().paymentPart;
+    return payment?.type === core.CredentialType.KeyHash ? String(payment.hash) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function certificateText(cert: core.Certificate, names: Map<string, string>): string {
+  const { __typename, stakeCredential } = cert.toCore() as {
+    __typename: string;
+    stakeCredential?: { hash: string };
+  };
+  const hash = stakeCredential?.hash;
+  if (hash === undefined) return __typename;
+  const verb = /UnRegistration|Deregistration/.test(__typename)
+    ? "unregister"
+    : /Registration/.test(__typename)
+      ? "register"
+      : __typename;
+  const name = names.get(hash);
+  return `${verb} the staking credential ${hash}${name === undefined ? "" : ` (${name})`}`;
+}
+
+function settingsChangeOf(
+  d: AccountDeployment,
+  settings: "account" | "policy",
+  datumCbor: string,
+): SettingsChange {
+  const { current, next } = settingsDatumFromCbor(datumCbor);
+  if (settings === "account") {
+    return {
+      settings,
+      current: walletConfigFromJson(current),
+      next: next === null ? null : walletConfigFromJson(next),
+    };
+  }
+  return {
+    settings,
+    current: policyConfigFromJson(current, d.networkId),
+    next: next === null ? null : policyConfigFromJson(next, d.networkId),
+  };
+}
+
+export function describeTx(
+  txHex: string,
+  d: AccountDeployment,
+  network: NetworkInput = defaultNetwork(d.networkId),
+): TxSummary {
+  const body = core.deserializeTx(txHex).body();
+  const { networkId } = d;
+  const settingsAt = new Map<string, "account" | "policy">([
+    [core.scriptHashToBech32(d.accountSettings.scriptHash, undefined, networkId), "account"],
+    [core.scriptHashToBech32(d.policySettings.scriptHash, undefined, networkId), "policy"],
+  ]);
+  const budget = budgetPolicyScript(d.budgetParams);
+  const deposit = fundedDepositScript(d.depositParams);
+  const budgetReward = scriptRewardAddress(budget, networkId);
+  const depositReward = scriptRewardAddress(deposit, networkId);
+  const quorumAt = quorumAddress(d.quorum, networkId);
+  const vestingAt = vestingScriptAddress(networkId);
+
+  const minted = new Map(
+    [...(body.mint() ?? new Map()).entries()].map(([unit, n]) => [String(unit), BigInt(n)]),
+  );
+  const withdrawals = [...(body.withdrawals() ?? new Map()).entries()].map(([account, n]) => ({
+    rewardAddress: String(account),
+    amount: BigInt(n),
+  }));
+  const names = new Map([
+    [scriptHash(budget), "this account's budget_policy"],
+    [scriptHash(deposit), "this account's funded_deposit"],
+  ]);
+  const certificates = (body.certs()?.values() ?? []).map((cert) => certificateText(cert, names));
+  const requiredSigners = (body.requiredSigners()?.values() ?? []).map((key) => String(key.value()));
+  const raw = body.outputs().map((o) => ({
+    address: o.address().toBech32(),
+    value: valueOf(o.amount()),
+    datum: o.datum()?.asInlineData()?.toCbor(),
+    script: o.scriptRef()?.hash(),
+  }));
+
+  let settingsChange: SettingsChange | undefined;
+  for (const { address, datum } of raw) {
+    const settings = settingsAt.get(address);
+    if (settings !== undefined && datum !== undefined) {
+      settingsChange = settingsChangeOf(d, settings, datum);
+    }
+  }
+  const walletNft = d.wallet.scriptHash + d.wallet.tokenName;
+  const settingsBurned = [d.accountSettings.scriptHash, d.policySettings.scriptHash].some(
+    (policy) => minted.get(policy + SETTINGS_TOKEN_NAME) === -1n,
+  );
+  const ownRefs = new Set(
+    [
+      ...Object.entries(d.refs).flatMap(([name, ref]) => (name === "vesting" || !ref ? [] : [ref])),
+      ...d.retiredRefs,
+    ].map(refText),
+  );
+  const spendsOwnRefs = body
+    .inputs()
+    .values()
+    .some((input) => ownRefs.has(inputText(input)));
+  const readsVesting =
+    d.refs.vesting !== undefined &&
+    (body.referenceInputs()?.values() ?? []).some(
+      (input) => inputText(input) === refText(d.refs.vesting!),
+    );
+  const paysTo = (address: string) => raw.some((o) => o.address === address);
+  const withdrawsFrom = (address: string) => withdrawals.some((w) => w.rewardAddress === address);
+  const mintsAnything = [...minted.values()].some((n) => n > 0n);
+
+  const action: TxAction =
+    minted.get(walletNft) === -1n
+      ? mintsAnything
+        ? "migrate"
+        : "close"
+      : settingsBurned || spendsOwnRefs
+        ? "close"
+        : mintsAnything
+          ? "other"
+          : settingsChange !== undefined
+            ? `${settingsChange.next === null ? "apply" : "propose"}-${settingsChange.settings}`
+            : certificates.length > 0 && paysTo(d.wallet.address)
+              ? "swap"
+              : withdrawsFrom(depositReward) && paysTo(d.wallet.address)
+                ? "deposit"
+                : withdrawsFrom(budgetReward) && paysTo(d.wallet.address)
+                  ? "pay"
+                  : readsVesting && paysTo(quorumAt)
+                    ? "cancel"
+                    : withdrawsFrom(budgetReward)
+                      ? "sweep"
+                      : raw.some((o) => o.address === d.refAddress && o.script !== undefined)
+                        ? "publish-instance"
+                        : "other";
+
+  const signers = new Set(requiredSigners);
+  const roleOf = (address: string): OutputRole => {
+    if (address === d.wallet.address) return "wallet";
+    if (address === quorumAt) return "quorum";
+    if (address === d.budgetParams.feeAddress) return "fee";
+    if (address === vestingAt) return "vesting";
+    if (settingsAt.has(address)) return "settings";
+    if (address === d.refAddress) return "references";
+    const key = paymentKey(address);
+    return action === "pay" && !(key !== undefined && signers.has(key)) ? "payee" : "other";
+  };
+
+  const from = body.validityStartInterval();
+  const until = body.ttl();
+  return {
+    action,
+    outputs: raw.map(({ address, value }) => ({ address, role: roleOf(address), value })),
+    withdrawals,
+    certificates,
+    ...(from === undefined ? {} : { validFrom: timeAt(network, Number(from)) }),
+    ...(until === undefined ? {} : { validUntil: timeAt(network, Number(until)) }),
+    requiredSigners,
+    fee: body.fee(),
+    ...(settingsChange === undefined ? {} : { settingsChange }),
+  };
+}
+
+export async function signatureProgress(
+  txHex: string,
+  quorum: Quorum,
+): Promise<{ signed: string[]; missing: string[]; threshold: number; enough: boolean }> {
+  const keys = new Set(await signedKeyHashes(txHex));
+  const signed = quorum.members.filter((member) => keys.has(member));
+  const missing = quorum.members.filter((member) => !keys.has(member));
+  return { signed, missing, threshold: quorum.threshold, enough: signed.length >= quorum.threshold };
+}
+
+export function txValidUntil(
+  txHex: string,
+  network: NetworkInput = "preprod",
+): number | undefined {
+  const until = core.deserializeTx(txHex).body().ttl();
+  return until === undefined ? undefined : timeAt(network, Number(until));
+}
+
+// The ledger takes a transaction only while its slot is below the upper bound.
+export function txExpired(txHex: string, now: number, network: NetworkInput = "preprod"): boolean {
+  const until = txValidUntil(txHex, network);
+  return until !== undefined && now >= until;
+}
+
+export function assertUnexpired(txHex: string, now: number, network?: NetworkInput): void {
+  const until = txValidUntil(txHex, network);
+  if (until !== undefined && now >= until) throw new TxExpiredError(until);
+}
+
+const unitText = ({ policyId, assetName }: AssetAmount["asset"]) =>
+  policyId === "" ? "ADA" : policyId + assetName;
+
+const amountText = ({ asset, amount }: AssetAmount) =>
+  asset.policyId === "" ? `${adaText(amount)} ADA` : `${amount} ${unitText(asset)}`;
+
+const listText = (items: readonly string[]) => (items.length === 0 ? "none" : items.join(", "));
+
+function signersText(config: WalletConfig): string {
+  if (isFrozen(config)) return "frozen, no key can pay.";
+  return `${config.members.join(", ")}, ${config.threshold} of ${config.members.length} signs a payment.`;
+}
+
+function policyLines(c: PolicyConfig): string[] {
+  const { payroll } = c;
+  return [
+    `  Budgets per period: ${listText(c.budgets.map(amountText))}.`,
+    `  Payees: ${listText(c.payees)}.`,
+    `  Employees: ${listText(payroll.employees.map(({ kind, hash }) => (kind === "key" ? hash : `script ${hash}`)))}.`,
+    `  Vestings last ${durationText(payroll.minDuration)} to ${durationText(payroll.maxDuration)} and start ` +
+      `within ${durationText(payroll.startMargin)} of the payment; the quorum can take back what is ` +
+      `unclaimed ${durationText(payroll.recoveryGrace)} after one ends.`,
+    `  A payment's network fee may be at most ${adaText(c.maxTxFee)} ADA.`,
+    `  Funders: ${listText(c.funders)}.`,
+  ];
+}
+
+function headline(s: TxSummary): string {
+  const change = s.settingsChange;
+  switch (s.action) {
+    case "propose-account": {
+      if (change?.settings !== "account" || change.next === null) return "Propose a new hot key";
+      if (isFrozen(change.next)) return "Propose freezing the hot key";
+      if (isFrozen(change.current)) return "Propose unfreezing the account with a new hot key";
+      return "Propose a new hot key";
+    }
+    case "apply-account":
+      return change?.settings === "account" && isFrozen(change.current)
+        ? "Apply the freeze the quorum proposed"
+        : "Apply the hot key the quorum proposed";
+    case "propose-policy":
+      return "Propose a new policy";
+    case "apply-policy":
+      return "Apply the policy the quorum proposed";
+    case "pay":
+      return "Pay from the account with its hot key";
+    case "deposit":
+      return "Deposit into the account";
+    case "cancel":
+      return "Take back what is unclaimed of a payroll vesting, for the quorum";
+    case "swap":
+      return "Swap the account's budget_policy instance";
+    case "close":
+      return "Close the account: everything it holds goes to the quorum";
+    case "migrate":
+      return "Migrate the account to a new quorum";
+    case "sweep":
+      return "Sweep the stray rewards of the account's budget_policy";
+    case "publish-instance":
+      return "Publish the reference script of a new budget_policy instance";
+    case "other":
+      return "A transaction the account file does not describe";
+  }
+}
+
+function changeLines(change: SettingsChange): string[] {
+  if (change.settings === "account") {
+    if (change.next === null) return [`Hot key from now on: ${signersText(change.current)}`];
+    return [`Hot key now: ${signersText(change.current)}`, `Proposed: ${signersText(change.next)}`];
+  }
+  if (change.next === null) return ["Policy from now on:", ...policyLines(change.current)];
+  return ["Policy now:", ...policyLines(change.current), "Proposed policy:", ...policyLines(change.next)];
+}
+
+export function formatTxSummary(s: TxSummary): string {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const lines = [`${headline(s)}.`];
+  if (s.settingsChange !== undefined) lines.push(...changeLines(s.settingsChange));
+  if (s.validFrom !== undefined && s.validUntil !== undefined) {
+    lines.push(`Valid from ${iso(s.validFrom)} until ${iso(s.validUntil)}.`);
+  } else if (s.validFrom !== undefined) {
+    lines.push(`Valid from ${iso(s.validFrom)}.`);
+  } else if (s.validUntil !== undefined) {
+    lines.push(`Valid until ${iso(s.validUntil)}.`);
+  }
+  lines.push("Outputs:");
+  for (const o of s.outputs) {
+    lines.push(`  ${o.role.padEnd(12)}${o.address}  ${o.value.map(amountText).join(", ")}`);
+  }
+  if (s.withdrawals.length > 0) {
+    lines.push("Withdrawals:");
+    for (const w of s.withdrawals) lines.push(`  ${w.rewardAddress}  ${adaText(w.amount)} ADA`);
+  }
+  if (s.certificates.length > 0) {
+    lines.push("Certificates:");
+    for (const c of s.certificates) lines.push(`  ${c}`);
+  }
+  if (s.requiredSigners.length > 0) {
+    lines.push(`Required signers: ${s.requiredSigners.join(", ")}.`);
+  }
+  lines.push(`Network fee: ${adaText(s.fee)} ADA.`);
+  return lines.join("\n");
+}
+
+const ENVELOPE = strictJson("a transaction envelope", "The envelope");
+const ENVELOPE_FIELDS = ["version", "network", "account", "action", "tx"] as const;
+
+export function envelopeToJson(e: TxEnvelope): string {
+  const { version, network, account, action, tx, applyAfter } = e;
+  const ordered = { version, network, account, action, tx, ...(applyAfter === undefined ? {} : { applyAfter }) };
+  return `${JSON.stringify(ordered, null, 2)}\n`;
+}
+
+export function envelopeFromJson(text: string): TxEnvelope {
+  const value = parsedJson(text, "The envelope");
+  const given = ENVELOPE.objectOf("", value);
+  const names = Object.hasOwn(given, "applyAfter")
+    ? [...ENVELOPE_FIELDS, "applyAfter"]
+    : [...ENVELOPE_FIELDS];
+  const fields = ENVELOPE.fieldsOf("", value, names);
+  if (fields.version !== 1) throw new Error(`version must be 1, got ${show(fields.version)}`);
+  const network = fields.network as TxEnvelope["network"];
+  if (!ENVELOPE_NETWORKS.includes(network)) {
+    throw new Error(
+      `network must be one of ${ENVELOPE_NETWORKS.join(", ")}, got ${show(fields.network)}`,
+    );
+  }
+  let accountNetwork: number;
+  try {
+    accountNetwork = core.Address.fromBech32(fields.account as string).getNetworkId();
+  } catch {
+    throw new Error(`account must be a bech32 address, got ${show(fields.account)}`);
+  }
+  if ((accountNetwork === 1) !== (network === "mainnet")) {
+    throw new Error(`account is on network ${accountNetwork}, and the envelope is for ${network}`);
+  }
+  const action = fields.action as TxAction;
+  if (!TX_ACTIONS.includes(action)) {
+    throw new Error(`action must be one of ${TX_ACTIONS.join(", ")}, got ${show(fields.action)}`);
+  }
+  const { tx } = fields;
+  let parsed = false;
+  if (typeof tx === "string" && HEX.test(tx)) {
+    try {
+      core.deserializeTx(tx);
+      parsed = true;
+    } catch {
+      parsed = false;
+    }
+  }
+  if (!parsed) throw new Error("tx must be a transaction in CBOR hex");
+  const envelope: TxEnvelope = {
+    version: 1,
+    network,
+    account: fields.account as string,
+    action,
+    tx: tx as string,
+  };
+  if (Object.hasOwn(fields, "applyAfter")) {
+    envelope.applyAfter = integerOf("applyAfter", fields.applyAfter, 0);
+  }
+  return envelope;
+}
+
+// What a signer is shown is read from the transaction itself, never from the envelope's labels.
+export function envelopeSummary(
+  e: TxEnvelope,
+  d: AccountDeployment,
+  network?: NetworkInput,
+): TxSummary {
+  if (e.account !== d.wallet.address) {
+    throw new EnvelopeMismatchError(
+      `The envelope is for the account ${e.account}, and the account file is for ` +
+        `${d.wallet.address}: open the file of the account it names.`,
+    );
+  }
+  const summary = describeTx(e.tx, d, network);
+  if (summary.action !== e.action) {
+    throw new EnvelopeMismatchError(
+      `The envelope calls its transaction ${e.action}, and the transaction is ${summary.action}: ` +
+        "do not sign it.",
+    );
+  }
+  return summary;
+}

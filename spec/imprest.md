@@ -431,6 +431,13 @@ was spent in the current period still counts, so a cap lowered below it stops
 that asset until the next period. The quorum's withdrawn rewards go to the
 quorum's address, as in §6.5.
 
+Before it builds a `Propose`, the builder checks the new `PolicyConfig` with an
+off-chain mirror of `config_valid` that names each conjunct it fails, and
+builds nothing while any fails. The mirror only saves the quorum a refused
+transaction: the validator checks the same conditions at both steps, and the
+tests that show it refusing an invalid config build the `Propose` without the
+mirror.
+
 ### 6.7 Change instance parameters (the quorum)
 
 `interval`, the fee terms (`fee_bps`, `fee_address`, `settle_thresholds`,

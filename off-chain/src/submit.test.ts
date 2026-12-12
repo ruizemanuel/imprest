@@ -17,19 +17,24 @@ import {
   spend,
   TxBuilder,
   type UTxO,
+  validity,
   YaciProvider,
 } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
+import { TxExpiredError } from "./describe.js";
 import { boundHttp } from "./http.js";
 import type { ChainProvider } from "./node.js";
 import { quorumScript } from "./quorum.js";
 import {
   awaitIndexed,
   MissingSignerError,
+  NothingToSignError,
+  signAsNeeded,
   signNeeded,
   submitAndAwait,
   submitChain,
+  submitSigned,
 } from "./submit.js";
 import { ADDRESSES } from "./testing/fixture.js";
 
@@ -485,5 +490,70 @@ describe("the signatures a transaction needs", () => {
       `A native script the transaction runs needs more signatures than the wallets given hold: ` +
         `add the wallets of more of ${second.keyHash}`,
     );
+  }, 60_000);
+
+  async function quorumSpend(byte: string, members: number, o: { until?: number } = {}) {
+    const indexer = fakeIndexer();
+    const payer = await walletOn(indexer, [100n]);
+    const others = [];
+    for (let k = 1; k < members; k++) others.push(await walletOn(indexer));
+    const all = [payer, ...others];
+    const quorum = quorumScript({ members: all.map(({ keyHash }) => keyHash), threshold: 2 });
+    const locked: UTxO = {
+      input: { txHash: byte.repeat(32), outputIndex: 0 },
+      output: {
+        address: core.scriptHashToBech32(quorum.hash, undefined, 0),
+        amount: [{ unit: "lovelace", quantity: String(10n * ONE_ADA) }],
+      },
+    };
+    indexer.utxos.push(locked);
+    const builder = new TxBuilder({ network: "preprod", provider: indexer.provider });
+    const built = await builder.build(
+      [
+        spend.native({ utxo: locked, script: quorum.cbor }),
+        output({ address: ADDRESSES.vendor, value: { lovelace: 12n * ONE_ADA } }),
+        o.until === undefined ? [] : validity({ until: o.until }),
+      ],
+      { payer: payer.wallet },
+    );
+    return { indexer, members: all, built, ctx: { provider: indexer.provider } };
+  }
+
+  it("counts the signatures a transaction passed between members already holds", async () => {
+    const { indexer, members, built, ctx } = await quorumSpend("70", 3);
+    const [first, second] = members;
+
+    const byFirst = await signAsNeeded(ctx, built.tx, [first!.wallet]);
+    expect(byFirst.added).toEqual([first!.keyHash]);
+    const signed = await signNeeded(ctx, byFirst.tx, [second!.wallet]);
+    expect((await signedKeyHashes(signed)).sort()).toEqual(
+      [first!.keyHash, second!.keyHash].sort(),
+    );
+
+    const bySecond = await signAsNeeded(ctx, byFirst.tx, [second!.wallet]);
+    expect(bySecond.added).toEqual([second!.keyHash]);
+    await expect(signAsNeeded(ctx, bySecond.tx, [second!.wallet])).rejects.toThrow(
+      `The key ${second!.keyHash} has already signed this transaction.`,
+    );
+    const stranger = await walletOn(indexer, [5n]);
+    await expect(signAsNeeded(ctx, built.tx, [stranger.wallet])).rejects.toBeInstanceOf(
+      NothingToSignError,
+    );
+  }, 60_000);
+
+  it("sends a transaction passed between members only with every signature it needs, and within its window", async () => {
+    const UNTIL = 1_800_000_060_000;
+    const { indexer, members, built, ctx } = await quorumSpend("71", 2, { until: UNTIL });
+    const [first, second] = members;
+    const byFirst = (await signAsNeeded(ctx, built.tx, [first!.wallet])).tx;
+    await expect(submitSigned(ctx, byFirst, { now: UNTIL - 60_000 })).rejects.toThrow(
+      "Nothing was sent. The quorum's script still needs more signatures, from among " +
+        `${second!.keyHash}.`,
+    );
+    const both = (await signAsNeeded(ctx, byFirst, [second!.wallet])).tx;
+    await expect(submitSigned(ctx, both, { now: UNTIL })).rejects.toBeInstanceOf(TxExpiredError);
+    expect(indexer.submitted).toEqual([]);
+    await expect(submitSigned(ctx, both, { now: UNTIL - 1_000 })).resolves.toBe(built.txHash);
+    expect(indexer.submitted).toHaveLength(1);
   }, 60_000);
 });

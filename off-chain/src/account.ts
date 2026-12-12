@@ -82,6 +82,7 @@ import {
   SLOT_MS,
   type TxContext,
 } from "./chain.js";
+import { ConfigInvalidError, configProblems, isFrozen } from "./checks.js";
 import {
   type AssetAmount,
   type AssetClass,
@@ -817,7 +818,7 @@ export async function buildPay(
   ctx: TxContext,
   d: AccountDeployment,
   payments: Payment[],
-  o: { collateral: UTxO; now?: number; limits?: Partial<PayLimits> },
+  o: { collateral: UTxO; now?: number; limits?: Partial<PayLimits>; accountSettings?: UTxO },
 ): Promise<WalletOnlyTx & { plan: SpendPlan }> {
   const limits = { ...PAY_LIMITS, ...o.limits };
   assertPayWithinLimits(payments, limits);
@@ -834,7 +835,7 @@ export async function buildPay(
   const { params } = await builder.chain();
   const { walletUtxo, state } = await fetchAccountState(ctx, d);
   const [accountSettings, policySettings, [walletRef, budgetRef]] = await Promise.all([
-    settingsUtxo(ctx, d, d.accountSettings.scriptHash),
+    o.accountSettings ?? settingsUtxo(ctx, d, d.accountSettings.scriptHash),
     settingsUtxo(ctx, d, d.policySettings.scriptHash),
     referenceUtxos(ctx, d, ["wallet", "budgetPolicy"]),
   ]);
@@ -972,6 +973,7 @@ export async function buildDeposit(
   d: AccountDeployment,
   funder: TxWallet,
   assets: AssetAmount[],
+  o: { policySettings?: UTxO } = {},
 ): Promise<BuiltTx> {
   const funderKey = paymentKeyOf(await funder.getChangeAddress());
   if (funderKey === "") {
@@ -981,7 +983,7 @@ export async function buildDeposit(
   const [{ walletUtxo, state }, policySettings, [walletRef, depositRef], rewards] =
     await Promise.all([
       fetchAccountState(ctx, d),
-      settingsUtxo(ctx, d, d.policySettings.scriptHash),
+      o.policySettings ?? settingsUtxo(ctx, d, d.policySettings.scriptHash),
       referenceUtxos(ctx, d, ["wallet", "fundedDeposit"]),
       rewardBalance(ctx, scriptRewardAddress(depositScript, d.networkId)),
     ]);
@@ -1250,14 +1252,7 @@ export async function buildCancel(
 // again from the last block; a minute covers a block that lands in between.
 export const PAYROLL_START_DELAY_MS = 60_000;
 
-export const FROZEN_KEY = "00".repeat(28);
-
-export function freezeConfig(): WalletConfig {
-  return { members: [FROZEN_KEY], threshold: 1 };
-}
-
-export const isFrozen = ({ members, threshold }: WalletConfig): boolean =>
-  threshold === 1 && members.length === 1 && members[0] === FROZEN_KEY;
+export { FROZEN_KEY, freezeConfig, isFrozen } from "./checks.js";
 
 export type SettingsProposal = { unsignedTx: string; applyAfter: number };
 
@@ -1388,12 +1383,20 @@ async function applySettings(
   const { params } = await builder.chain();
   const next = dataFromJson(datum.next);
   const quorum = quorumCredential(d.quorum);
+  const validFrom = slotStart(builder, now ?? (await chainTime(ctx.provider)));
+  if (validFrom < datum.nextApply) {
+    throw new Error(
+      `The ${SETTINGS_LABEL[name]} proposal applies from ${new Date(datum.nextApply).toISOString()}, ` +
+        `and the chain's clock is at ${new Date(validFrom).toISOString()}: apply it once that ` +
+        "time has passed, as the Settings validator refuses an Apply before next_apply",
+    );
+  }
   const parts = throughSettingsReference(
     applyParts({
       script: settingsScriptOf(d, name),
       settingsUtxo: utxo,
       datum: { current: dataFromJson(datum.current), next, nextApply: datum.nextApply },
-      validFrom: slotStart(builder, now ?? (await chainTime(ctx.provider))),
+      validFrom,
       applyAuth: quorum,
       authorizer: QUORUM_AUTHORIZER,
     }),
@@ -1446,6 +1449,19 @@ export async function applyAccountConfig(
 }
 
 export async function proposePolicy(
+  ctx: TxContext,
+  d: AccountDeployment,
+  config: PolicyConfig,
+  now?: number,
+  ttlMs?: number,
+): Promise<SettingsProposal> {
+  const problems = configProblems(config);
+  if (problems.length > 0) throw new ConfigInvalidError(problems);
+  return proposePolicyUnchecked(ctx, d, config, now, ttlMs);
+}
+
+// Skips configProblems, so a test can show policy_settings refusing what that check catches.
+export async function proposePolicyUnchecked(
   ctx: TxContext,
   d: AccountDeployment,
   config: PolicyConfig,

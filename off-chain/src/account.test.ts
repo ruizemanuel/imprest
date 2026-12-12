@@ -72,6 +72,8 @@ import {
   submitAccountTx,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
+import { ConfigInvalidError } from "./checks.js";
+import { type Cip30Api, type PayOrder, preparePay } from "./cip30.js";
 import {
   DEVNET_PROPOSE_TTL_MS,
   PROPOSE_TTL_MS,
@@ -117,6 +119,7 @@ import {
   scriptRewardAddress,
   scriptStoreAddress,
 } from "./scripts.js";
+import { cip30Of } from "./testing/cip30.js";
 import { DEVNET_PAY_BACKDATE_MS, devnetPayTime } from "./testing/devnet.js";
 import {
   ADA,
@@ -128,6 +131,13 @@ import {
   keyHash,
   USDM,
 } from "./testing/fixture.js";
+import {
+  ACTIVE_CONFIG,
+  governedAccount,
+  OFFLINE_QUORUM,
+  offlineAccount,
+  offlineLedger,
+} from "./testing/offline.js";
 import { StaleAccountError } from "./txbuild.js";
 
 const HOT_KEY = deserializeAddress(ADDRESSES.vendor).pubKeyHash;
@@ -193,92 +203,7 @@ it("says when a Pay's window has already ended, and names the causes a new block
   }
 });
 
-const QUORUM: Quorum = { members: ["a1", "a2", "a3"].map((b) => b.repeat(28)), threshold: 2 };
-
-function offlineLedger() {
-  const utxos: UTxO[] = [];
-  const spent = new Set<string>();
-  const submitted: string[] = [];
-  const rewards = new Map<string, bigint>();
-  const registered = new Set<string>();
-  const chain = { tip: 0 };
-  const unspent = (u: UTxO) => !spent.has(`${u.input.txHash}#${u.input.outputIndex}`);
-  const fetcher: Partial<IFetcher> & Pick<ChainProvider, "submitTx"> = {
-    fetchProtocolParameters: async () => ({ ...DEFAULT_PROTOCOL_PARAMETERS }),
-    fetchCostModels: async () => [
-      DEFAULT_V1_COST_MODEL_LIST,
-      DEFAULT_V2_COST_MODEL_LIST,
-      DEFAULT_V3_COST_MODEL_LIST,
-    ],
-    fetchUTxOs: async (hash, index) =>
-      utxos.filter(
-        (u) => u.input.txHash === hash && (index === undefined || u.input.outputIndex === index),
-      ),
-    fetchAddressUTxOs: async (address, asset) =>
-      utxos.filter(
-        (u) =>
-          u.output.address === address &&
-          unspent(u) &&
-          (asset === undefined || u.output.amount.some((a) => a.unit === asset)),
-      ),
-    submitTx: async (tx) => {
-      submitted.push(tx);
-      return resolveTxHash(tx);
-    },
-    fetchAccountInfo: async (address) => ({
-      active: registered.has(address),
-      balance: "0",
-      rewards: String(rewards.get(address) ?? 0n),
-      withdrawals: "0",
-    }),
-    get: async (url) => {
-      if (url === "blocks/latest") return { time: chain.tip / 1000 };
-      const account = /^accounts\/(.+)$/.exec(url)?.[1];
-      if (account === undefined) throw new Error(`unexpected GET ${url}`);
-      if (!registered.has(account)) throw JSON.stringify({ status: 404 });
-      return { active: true };
-    },
-  };
-  return {
-    provider: fetcher as unknown as ChainProvider,
-    utxos,
-    spent,
-    submitted,
-    rewards,
-    registered,
-    chain,
-  };
-}
-
-async function offlineAccount(payerAda: bigint[], config: PolicyConfig = fixtureConfig()) {
-  const ledger = offlineLedger();
-  const payer = new MeshWallet({
-    networkId: 0,
-    fetcher: ledger.provider,
-    key: { type: "mnemonic", words: MeshWallet.brew() as string[] },
-  });
-  await payer.init();
-  const address = await payer.getChangeAddress();
-  payerAda.forEach((ada, outputIndex) =>
-    ledger.utxos.push({
-      input: { txHash: "5e".repeat(32), outputIndex },
-      output: { address, amount: [{ unit: "lovelace", quantity: String(ada * ONE_ADA) }] },
-    }),
-  );
-  const ctx: TxContext = { provider: ledger.provider, network: "preprod", payer };
-  const input: CreateAccountInput = {
-    quorum: QUORUM,
-    hotKey: OTHER_KEY,
-    config,
-    interval: DAY,
-    feeBps: 20,
-    feeAddress: ADDRESSES.fee,
-    settleThresholds: [{ asset: ADA, amount: 100n * ONE_ADA }],
-    settleMinLovelace: 1_500_000n,
-    initialFunds: [{ asset: ADA, amount: 50n * ONE_ADA }],
-  };
-  return { ledger, ctx, input };
-}
+const QUORUM: Quorum = OFFLINE_QUORUM;
 
 function withdrawalsFrom(txHex: string, rewardAddress: string): bigint[] {
   const withdrawals = core.deserializeTx(txHex).body().withdrawals();
@@ -1070,70 +995,9 @@ describe("a deposit built offline", () => {
 describe("Settings changes built offline", () => {
   type SettingsName = "accountSettings" | "policySettings";
   type Pending = { name: SettingsName; next: Data; nextApply: number };
-  const ACTIVE: WalletConfig = { members: [OTHER_KEY], threshold: 1 };
+  const ACTIVE: WalletConfig = ACTIVE_CONFIG;
 
-  async function governed(o: { pending?: Pending } = {}) {
-    const config = fixtureConfig();
-    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n], config);
-    const d = await planAccount(ctx, input);
-    const scripts = accountScripts(d);
-    const launched = (name: SettingsName, current: Data, k: number) => {
-      const refHash = `b${k}`.repeat(32);
-      d.refs[name] = { txHash: refHash, outputIndex: 0 };
-      ledger.utxos.push(
-        toMeshUtxo({
-          txHash: refHash,
-          outputIndex: 0,
-          address: d.refAddress,
-          value: { lovelace: 30n * ONE_ADA },
-          script: {
-            type: "plutus",
-            version: "V3",
-            code: scripts[name].code,
-            hash: scriptHash(scripts[name]),
-          },
-        }),
-      );
-      const policyId = d[name].scriptHash;
-      const address = core.scriptHashToBech32(policyId, undefined, 0);
-      const nft = policyId + SETTINGS_TOKEN_NAME;
-      const launch = { current, next: current, nextApply: Number.MAX_SAFE_INTEGER };
-      const lovelace = minCoin(
-        output({
-          address,
-          value: { [nft]: 1n },
-          datum: { type: "inline", data: settingsDatumToData(launch) },
-        }),
-        DEFAULT_PROTOCOL_PARAMETERS,
-      );
-      const pending = o.pending?.name === name ? o.pending : undefined;
-      const datum: SettingsDatum = {
-        current,
-        next: pending?.next ?? null,
-        nextApply: pending?.nextApply ?? null,
-      };
-      ledger.utxos.push({
-        input: { txHash: `c${k}`.repeat(32), outputIndex: 0 },
-        output: {
-          address,
-          amount: [
-            { unit: "lovelace", quantity: String(lovelace) },
-            { unit: nft, quantity: "1" },
-          ],
-          plutusData: serializeData(settingsDatumToData(datum)),
-        },
-      });
-      return { address, lovelace };
-    };
-    return {
-      ledger,
-      ctx,
-      d,
-      config,
-      account: launched("accountSettings", walletConfigToData(ACTIVE), 1),
-      policy: launched("policySettings", policyConfigToData(config), 2),
-    };
-  }
+  const governed = (o: { pending?: Pending } = {}) => governedAccount(o);
 
   function settingsOutput(txHex: string, address: string) {
     const out = core
@@ -1254,6 +1118,22 @@ describe("Settings changes built offline", () => {
     await expect(proposePolicy(ctx, d, { ...fixtureConfig(), payees }, START)).rejects.toThrow(
       new RegExp(`${MAX_PAYEES + 1} payees.*at most ${MAX_PAYEES}`),
     );
+  }, 120_000);
+
+  it("proposePolicy names what config_valid would refuse before it reads the chain", async () => {
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    const config = fixtureConfig();
+    const refused = await proposePolicy(
+      ctx,
+      d,
+      { ...config, payees: [config.payees[0]!, config.payees[0]!] },
+      START,
+    ).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(ConfigInvalidError);
+    expect((refused as ConfigInvalidError).problems).toEqual([
+      `The payees list ${config.payees[0]} more than once.`,
+    ]);
   }, 120_000);
 
   it("freezes with a key no one holds, and refuses a WalletConfig whose threshold its members cannot meet", async () => {
@@ -1482,6 +1362,44 @@ describe("instance changes and sweeps built offline", () => {
     const alone = await liveAccount({ members: [OTHER_KEY] });
     const paid = await buildPay(alone.ctx, alone.d, [payment], { collateral, now: START });
     expect(paid.plan).toBeDefined();
+  }, 120_000);
+
+  it("preparePay reads the account Settings once per payment, and checks a wallet on chain once per connection", async () => {
+    const { ledger, ctx, d } = await liveAccount({ members: [OTHER_KEY] });
+    const payer = ctx.payer as MeshWallet;
+    const payerKey = deserializeAddress(await payer.getChangeAddress()).pubKeyHash;
+    const settingsAddress = core.scriptHashToBech32(d.accountSettings.scriptHash, undefined, 0);
+    const settings = ledger.utxos.find((u) => u.output.address === settingsAddress)!;
+    settings.output.plutusData = serializeData(
+      settingsDatumToData({
+        current: walletConfigToData({ members: [payerKey], threshold: 1 }),
+        next: null,
+        nextApply: null,
+      }),
+    );
+    const reads = { settings: 0, funding: 0 };
+    const fetchAddressUTxOs = ledger.provider.fetchAddressUTxOs.bind(ledger.provider);
+    const fetchUTxOs = ledger.provider.fetchUTxOs.bind(ledger.provider);
+    ledger.provider.fetchAddressUTxOs = async (address: string, asset?: string) => {
+      if (address === settingsAddress) reads.settings++;
+      return fetchAddressUTxOs(address, asset);
+    };
+    ledger.provider.fetchUTxOs = async (hash: string, index?: number) => {
+      if (hash === "5e".repeat(32)) reads.funding++;
+      return fetchUTxOs(hash, index);
+    };
+    const orders: PayOrder[] = [{ kind: "vendor", address: ADDRESSES.vendor, assets: ada(2n * ONE_ADA) }];
+    const counted = async (api: Cip30Api) => {
+      const before = { ...reads };
+      await preparePay(ctx, d, api, orders, { now: START });
+      return { settings: reads.settings - before.settings, funding: reads.funding - before.funding };
+    };
+
+    const connected = cip30Of(payer);
+    const first = await counted(connected);
+    expect(first.settings).toBe(1);
+    expect(await counted(connected)).toEqual({ settings: 1, funding: first.funding - 1 });
+    expect(await counted(cip30Of(payer))).toEqual(first);
   }, 120_000);
 
   it("refuses a Pay with less than a minute left to land", async () => {

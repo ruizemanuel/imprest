@@ -48,11 +48,13 @@ import {
   prepareMigrationTxs,
   proposeAccountConfig,
   proposePolicy,
+  proposePolicyUnchecked,
   type SettingsProposal,
   submitAccountTx,
   totalValue,
 } from "./account.js";
 import { feeForCap, type Payment, periodEnd } from "./accounting.js";
+import { ConfigInvalidError } from "./checks.js";
 import {
   chainTime,
   DEVNET_PROPOSE_TTL_MS,
@@ -926,7 +928,7 @@ const settingsNfts = (d: AccountDeployment) =>
       );
     }, 600_000);
 
-    it("rejects an invalid policy config at propose time", async () => {
+    it("rejects an invalid policy config at propose time, which proposePolicy names first", async () => {
       const d = policies;
       const policyId = d.policySettings.scriptHash;
       const before = await settingsAt(policyId);
@@ -935,7 +937,8 @@ const settingsNfts = (d: AccountDeployment) =>
       const capBelowFee = { ...current, budgets: ada(current.maxTxFee - 1n) };
 
       for (const config of [duplicatedPayee, capBelowFee]) {
-        await expect(proposePolicy(governing, d, config)).rejects.toMatchObject({
+        await expect(proposePolicy(governing, d, config)).rejects.toBeInstanceOf(ConfigInvalidError);
+        await expect(proposePolicyUnchecked(governing, d, config)).rejects.toMatchObject({
           code: "EVALUATION_FAILED",
           part: "spend",
           message: expect.stringContaining(policyId),

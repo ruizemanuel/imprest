@@ -30,6 +30,7 @@ import {
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
+import type { Quorum } from "./quorum.js";
 import { submitAndAwait } from "./submit.js";
 import type { WalletOnlyTx } from "./txbuild.js";
 
@@ -163,6 +164,39 @@ export async function signPartial(api: Cip30Api, txHex: string): Promise<string>
   return addWitnesses(txHex, witnesses);
 }
 
+export class NotAMemberError extends Error {
+  override readonly name = "NotAMemberError";
+
+  constructor(readonly key: string) {
+    super(
+      `This wallet's key ${key} is not one of the quorum's members, so its signature would not ` +
+        "count: connect the wallet of a member",
+    );
+  }
+}
+
+// A wallet may leave out a key that only a native script names, and the transaction
+// would then reach the next member a signature short.
+export async function signAsMember(
+  api: Cip30Api,
+  txHex: string,
+  quorum: Quorum,
+): Promise<{ tx: string; key: string }> {
+  const key = await walletKeyHash(api);
+  if (!quorum.members.includes(key)) throw new NotAMemberError(key);
+  if ((await signedKeyHashes(txHex)).includes(key)) {
+    throw new Error(`The key ${key} has already signed this transaction.`);
+  }
+  const tx = await signPartial(api, txHex);
+  if (!(await signedKeyHashes(tx)).includes(key)) {
+    throw new Error(
+      `The wallet did not sign with the key ${key}, so the transaction still lacks its ` +
+        "signature: switch the wallet to the account that holds that key",
+    );
+  }
+  return { tx, key };
+}
+
 // Preview shares preprod's network id, so only the chain can tell a wallet set to preview.
 async function assertOnChain(provider: IFetcher, utxos: UTxO[]) {
   const txHashes = [...new Set(utxos.map(({ input }) => input.txHash))].slice(0, CHECKED_TXS);
@@ -175,6 +209,10 @@ async function assertOnChain(provider: IFetcher, utxos: UTxO[]) {
   throw new OtherTestnetError();
 }
 
+// A wallet enabled again is a new api object, so a wallet switched to another network is
+// checked again once it reconnects.
+const onChainChecked = new WeakSet<Cip30Api>();
+
 // The chain is read first, so that a failing proxy or provider key is reported as itself and
 // never as an empty wallet.
 export async function connectWallet(
@@ -184,7 +222,10 @@ export async function connectWallet(
   await assertTestnet(api);
   const now = await chainTime(provider);
   const utxos = await walletUtxos(api);
-  await assertOnChain(provider, utxos);
+  if (!onChainChecked.has(api)) {
+    await assertOnChain(provider, utxos);
+    onChainChecked.add(api);
+  }
   return { key: await walletKeyHash(api), utxos, now };
 }
 
@@ -192,10 +233,11 @@ async function currentSettings(
   ctx: Pick<TxContext, "provider">,
   d: AccountDeployment,
   policyId: string,
-): Promise<PlutusJson> {
-  const { plutusData } = (await settingsUtxo(ctx, d, policyId)).output;
+): Promise<{ utxo: UTxO; current: PlutusJson }> {
+  const utxo = await settingsUtxo(ctx, d, policyId);
+  const { plutusData } = utxo.output;
   if (plutusData === undefined) throw new Error("The Settings UTxO holds no inline datum");
-  return settingsDatumFromCbor(plutusData).current;
+  return { utxo, current: settingsDatumFromCbor(plutusData).current };
 }
 
 export type PayOrder =
@@ -227,9 +269,8 @@ export async function preparePay(
   o: { now?: number } = {},
 ): Promise<PreparedPay> {
   const { key, utxos, now } = await connectWallet(api, ctx.provider);
-  const walletConfig = walletConfigFromJson(
-    await currentSettings(ctx, d, d.accountSettings.scriptHash),
-  );
+  const accountSettings = await currentSettings(ctx, d, d.accountSettings.scriptHash);
+  const walletConfig = walletConfigFromJson(accountSettings.current);
   const problem = hotKeyProblem(walletConfig, key);
   if (problem !== undefined) throw new HotKeyError(problem);
   const collateral = pickCollateral(utxos);
@@ -247,7 +288,11 @@ export async function preparePay(
             order.recoveryGraceMs,
           ),
   );
-  const built = await buildPay(ctx, { ...d, hotKey: key }, payments, { collateral, now: o.now });
+  const built = await buildPay(ctx, { ...d, hotKey: key }, payments, {
+    collateral,
+    now: o.now,
+    accountSettings: accountSettings.utxo,
+  });
   return { ...built, payments, key, collateral };
 }
 
@@ -258,13 +303,11 @@ export async function prepareDeposit(
   assets: AssetAmount[],
 ): Promise<PreparedDeposit> {
   const { key, utxos } = await connectWallet(api, ctx.provider);
-  const config = policyConfigFromJson(
-    await currentSettings(ctx, d, d.policySettings.scriptHash),
-    d.networkId,
-  );
+  const policySettings = await currentSettings(ctx, d, d.policySettings.scriptHash);
+  const config = policyConfigFromJson(policySettings.current, d.networkId);
   const problems = depositProblems(config, key, assets);
   if (problems.length > 0) throw new DepositRefusedError(problems);
-  const built = await buildDeposit(ctx, d, api, assets);
+  const built = await buildDeposit(ctx, d, api, assets, { policySettings: policySettings.utxo });
   return { unsignedTx: built.tx, fee: built.fee, key, utxos };
 }
 
