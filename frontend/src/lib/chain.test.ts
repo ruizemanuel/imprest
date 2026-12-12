@@ -1,19 +1,20 @@
+import { StaleAccountError } from "imprest-off-chain";
 import { describe, expect, it } from "vitest";
 
-import { AccountReadError, browserProvider, loadAccount, throughProxy } from "./chain";
+import { AccountReadError, browserProvider, loadAccount, throughProxy, UnknownOutcomeError } from "./chain";
 import { DEPLOYED } from "./deployments";
 
 type Reply = { status: number; data: unknown };
-type AdapterConfig = { url?: string };
+type AdapterConfig = { url?: string; method?: string };
 
 const BLOCK = { status: 200, data: { time: 1_765_553_400, height: 4_100_000, slot: 110_000_000 } };
 
-function fakeProxy(answer: (url: string) => Reply) {
+function fakeProxy(answer: (url: string, method: string) => Reply) {
   const provider = browserProvider("http://localhost:3000");
   const http = (provider as unknown as { _axiosInstance: { defaults: { adapter: unknown } } })
     ._axiosInstance;
   http.defaults.adapter = async (config: AdapterConfig) => {
-    const { status, data } = answer(config.url ?? "");
+    const { status, data } = answer(config.url ?? "", (config.method ?? "get").toUpperCase());
     const response = { status, data, statusText: "", headers: {}, config };
     if (status >= 200 && status < 300) return response;
     throw Object.assign(new Error(`Request failed with status code ${status}`), {
@@ -79,5 +80,70 @@ describe("throughProxy", () => {
         throw overCap;
       }),
     ).rejects.toBe(overCap);
+  });
+
+  it("names a refused read behind a stale-account error, and keeps a genuine one", async () => {
+    const provider = fakeProxy(() => refusal(429, "The chain proxy is over its limit for this visitor"));
+    const input = { txHash: TX_HASH, outputIndex: 0 };
+    const failure = await throughProxy(provider, async () => {
+      await provider.fetchAddressUTxOs(DEPLOYED.demo.wallet.address);
+      throw new StaleAccountError([input]);
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ kind: "proxy", status: 429 });
+    expect((failure as Error).message).not.toContain("Spent or not yet visible");
+
+    const answering = fakeProxy(() => ({ status: 200, data: [] }));
+    await expect(
+      throughProxy(answering, async () => {
+        await answering.fetchAddressUTxOs(DEPLOYED.demo.wallet.address);
+        throw new StaleAccountError([input]);
+      }),
+    ).rejects.toBeInstanceOf(StaleAccountError);
+  });
+});
+
+const TX_HASH = "3191fca2".repeat(8);
+const SIGNED_TX = "84a0a0f5f6";
+
+describe("throughProxy around a send", () => {
+  it("says the outcome is unknown, and points to the account's status, once a submission went out", async () => {
+    const noAnswer = fakeProxy((url) =>
+      url === "tx/submit"
+        ? refusal(
+            502,
+            "The chain provider did not answer; the outcome is unknown, so check the chain before sending it again",
+          )
+        : refusal(429, "The chain proxy is over its limit for this visitor: try again in a minute"),
+    );
+    const lost = await throughProxy(noAnswer, async () => {
+      await noAnswer.submitTx(SIGNED_TX).catch(() => undefined);
+      await noAnswer.fetchAddressUTxOs(DEPLOYED.demo.wallet.address);
+      throw new Error(`The submit of ${TX_HASH} got no answer`);
+    }).catch((error: unknown) => error);
+    expect(lost).toBeInstanceOf(UnknownOutcomeError);
+    expect((lost as Error).message).toContain("the outcome is unknown");
+    expect((lost as Error).message).toContain("Status tab");
+    expect((lost as Error).message).not.toMatch(/try again/);
+
+    const sent = fakeProxy((url, method) =>
+      method === "POST" ? { status: 200, data: TX_HASH } : refusal(403, "The chain provider refused the proxy's key"),
+    );
+    const unseen = await throughProxy(sent, async () => {
+      await sent.submitTx(SIGNED_TX);
+      await sent.fetchUTxOs(TX_HASH);
+      throw new Error(`The provider has not shown ${TX_HASH}`);
+    }).catch((error: unknown) => error);
+    expect(unseen).toBeInstanceOf(UnknownOutcomeError);
+    expect((unseen as Error).message).toContain("HTTP 403");
+  });
+
+  it("names a refused submission as one, since nothing was sent", async () => {
+    const provider = fakeProxy(() =>
+      refusal(429, "The chain proxy is over its limit for this visitor (120 reads and 10 submissions a minute)"),
+    );
+    const failure = await throughProxy(provider, () => provider.submitTx(SIGNED_TX)).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ kind: "proxy", status: 429 });
+    expect((failure as Error).message).toContain("10 submissions a minute");
+    expect((failure as Error).message).not.toContain("outcome is unknown");
   });
 });

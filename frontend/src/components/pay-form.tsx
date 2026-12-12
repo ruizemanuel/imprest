@@ -8,7 +8,6 @@ import {
   type PreparedPay,
   preparePay,
   sendFromWallet,
-  type TxContext,
 } from "imprest-off-chain";
 import { useEffect, useRef, useState } from "react";
 
@@ -20,13 +19,13 @@ import { useWallet } from "@/lib/wallet";
 
 import { Amounts, BudgetMeter, Hash } from "./bits";
 import { useNow } from "./use-account";
-import { actionText, Landed, walletContext, WalletConnect } from "./wallet-connect";
+import { actionText, Landed, type WalletChain, walletContext, WalletConnect } from "./wallet-connect";
 
 type Step =
   | { kind: "editing"; problem?: string }
   | { kind: "building" }
-  | { kind: "ready"; prepared: PreparedPay; plan: PlanView; ctx: TxContext; problem?: string }
-  | { kind: "signing"; prepared: PreparedPay; plan: PlanView; ctx: TxContext }
+  | { kind: "ready"; prepared: PreparedPay; plan: PlanView; chain: WalletChain; problem?: string }
+  | { kind: "signing"; prepared: PreparedPay; plan: PlanView; chain: WalletChain }
   | { kind: "sending" }
   | { kind: "landed"; txHash: string };
 
@@ -340,27 +339,29 @@ export function PayForm({
       return;
     }
     setStep({ kind: "building" });
-    const { ctx, provider } = walletContext(connected.api);
+    const chain = walletContext(connected.api);
     try {
-      const prepared = await throughProxy(provider, () => preparePay(ctx, d, connected.api, orders));
-      setStep({ kind: "ready", prepared, plan: planView(prepared, d.budgetParams.feeBps), ctx });
+      const prepared = await throughProxy(chain.provider, () => preparePay(chain.ctx, d, connected.api, orders));
+      setStep({ kind: "ready", prepared, plan: planView(prepared, d.budgetParams.feeBps), chain });
     } catch (error) {
       setStep({ kind: "editing", problem: actionText(error) });
     }
   };
 
-  const send = async (prepared: PreparedPay, plan: PlanView, ctx: TxContext) => {
+  const send = async (prepared: PreparedPay, plan: PlanView, chain: WalletChain) => {
     if (connected === undefined) return;
-    setStep({ kind: "signing", prepared, plan, ctx });
+    setStep({ kind: "signing", prepared, plan, chain });
     try {
-      const txHash = await sendFromWallet(ctx, connected.api, prepared.unsignedTx, {
-        signer: prepared.key,
-        onSigned: () => setStep({ kind: "sending" }),
-      });
+      const txHash = await throughProxy(chain.provider, () =>
+        sendFromWallet(chain.ctx, connected.api, prepared.unsignedTx, {
+          signer: prepared.key,
+          onSigned: () => setStep({ kind: "sending" }),
+        }),
+      );
       setStep({ kind: "landed", txHash });
       onLanded();
     } catch (error) {
-      setStep({ kind: "ready", prepared, plan, ctx, problem: actionText(error) });
+      setStep({ kind: "ready", prepared, plan, chain, problem: actionText(error) });
     }
   };
 
@@ -425,7 +426,7 @@ export function PayForm({
               type="button"
               className="button"
               disabled={step.kind === "signing" || (now !== undefined && now >= step.plan.validUntil)}
-              onClick={() => void send(step.prepared, step.plan, step.ctx)}
+              onClick={() => void send(step.prepared, step.plan, step.chain)}
             >
               {step.kind === "signing" ? "Approve it in your wallet…" : "Sign and send"}
             </button>

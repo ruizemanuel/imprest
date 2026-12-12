@@ -12,7 +12,9 @@ import { Hash } from "./bits";
 
 const ACCOUNT_CHANGE = -4;
 
-export function walletContext(api: Cip30Api): { ctx: TxContext; provider: BlockfrostProvider } {
+export type WalletChain = { ctx: TxContext; provider: BlockfrostProvider };
+
+export function walletContext(api: Cip30Api): WalletChain {
   const provider = browserProvider();
   return { ctx: { provider, network: "preprod", payer: api }, provider };
 }

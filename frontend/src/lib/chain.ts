@@ -6,19 +6,22 @@ import {
   chainTime,
   describeError,
   readAccount,
+  UNKNOWN_OUTCOME,
 } from "imprest-off-chain";
 
 type Failure = { status: number | undefined; message: string };
 type FailingResponse = { status?: number; data?: unknown };
+type RequestConfig = { url?: string; method?: string };
+type HttpError = { response?: FailingResponse; message?: string; config?: RequestConfig };
 type HttpClient = {
   interceptors: {
-    response: {
-      use(ok: undefined, fail: (error: { response?: FailingResponse; message?: string }) => unknown): number;
-    };
+    request: { use(ok: (config: RequestConfig) => RequestConfig): number };
+    response: { use(ok: undefined, fail: (error: HttpError) => unknown): number };
   };
 };
+type Seen = { failures: Failure[]; submission: "none" | "refused" | "unknown" };
 
-const failures = new WeakMap<BlockfrostProvider, Failure[]>();
+const seenBy = new WeakMap<BlockfrostProvider, Seen>();
 const ACCOUNT_GONE = /^No (?:Settings )?UTxO at \S+ holds/;
 
 export class AccountReadError extends Error {
@@ -33,7 +36,14 @@ export class AccountReadError extends Error {
   }
 }
 
-function failureOf(error: { response?: FailingResponse; message?: string }): Failure | undefined {
+export class UnknownOutcomeError extends Error {
+  override readonly name = "UnknownOutcomeError";
+}
+
+const isSubmission = (config: RequestConfig | undefined) =>
+  config?.method?.toLowerCase() === "post" && /(?:^|\/)tx\/submit$/.test(config.url ?? "");
+
+function failureOf(error: HttpError): Failure | undefined {
   const { response } = error;
   if (response === undefined) {
     return { status: undefined, message: "The chain proxy did not answer: check your connection" };
@@ -52,17 +62,40 @@ function failureOf(error: { response?: FailingResponse; message?: string }): Fai
 export function browserProvider(origin: string = location.origin): BlockfrostProvider {
   const provider = new BlockfrostProvider(`${origin}/api/chain`);
   boundHttp(provider);
-  const seen: Failure[] = [];
-  failures.set(provider, seen);
+  const seen: Seen = { failures: [], submission: "none" };
+  seenBy.set(provider, seen);
   // Mesh answers an empty list when a UTxO query fails, so a refused read would
   // otherwise look like an empty account.
   const http = (provider as unknown as { _axiosInstance: HttpClient })._axiosInstance;
+  http.interceptors.request.use((config) => {
+    if (isSubmission(config)) seen.submission = "unknown";
+    return config;
+  });
   http.interceptors.response.use(undefined, (error) => {
     const failure = failureOf(error);
-    if (failure !== undefined) seen.push(failure);
+    if (failure !== undefined) seen.failures.push(failure);
+    // Only a 4xx answer to the submission itself, without the proxy's unknown-outcome note,
+    // proves the transaction was not taken.
+    const status = error.response?.status;
+    if (
+      isSubmission(error.config) &&
+      status !== undefined &&
+      status >= 400 &&
+      status < 500 &&
+      !(failure?.message ?? "").includes(UNKNOWN_OUTCOME)
+    ) {
+      seen.submission = "refused";
+    }
     return Promise.reject(error);
   });
   return provider;
+}
+
+function freshSeen(provider: BlockfrostProvider): Seen {
+  const seen = seenBy.get(provider) ?? { failures: [], submission: "none" };
+  seen.failures.length = 0;
+  seen.submission = "none";
+  return seen;
 }
 
 function proxyError(failure: Failure): AccountReadError {
@@ -88,26 +121,24 @@ export async function loadAccount(
   provider: BlockfrostProvider,
   d: AccountDeployment,
 ): Promise<{ status: AccountStatus; now: number }> {
-  const seen = failures.get(provider) ?? [];
-  seen.length = 0;
+  const seen = freshSeen(provider);
   try {
     const now = await chainTime(provider);
     const status = await readAccount({ provider, network: "preprod" }, d, now);
     return { status, now };
   } catch (error) {
-    throw readError(error, seen);
+    throw readError(error, seen.failures);
   }
 }
 
 // These errors name the real problem; any other one that follows a refused read most likely
-// comes from that read's empty answer.
+// comes from that read's empty answer, as a stale account does from an empty address.
 const EXPLAINED = new Set([
   "BudgetError",
   "PayWindowError",
   "PayLimitError",
   "MaxTxFeeError",
   "RewardsPendingError",
-  "StaleAccountError",
   "HotKeyError",
   "DepositRefusedError",
   "NoUtxosError",
@@ -120,13 +151,27 @@ const EXPLAINED = new Set([
   "TxPartError",
 ]);
 
+function unknownOutcome(failure: Failure | undefined): UnknownOutcomeError {
+  const answer = failure?.status === undefined ? "no answer" : `HTTP ${failure.status}`;
+  const why =
+    failure === undefined
+      ? "it has not shown up on the chain yet"
+      : `the chain proxy could not confirm it (${answer})`;
+  return new UnknownOutcomeError(
+    `The transaction was sent, but ${why}, so ${UNKNOWN_OUTCOME}. The account's Status tab ` +
+      "shows it once it lands: look there before you send anything again.",
+  );
+}
+
+// Once a submission went out without a refusal, a rebuilt transaction could pay twice, so no
+// error after it may read as one to retry.
 export async function throughProxy<T>(provider: BlockfrostProvider, run: () => Promise<T>): Promise<T> {
-  const seen = failures.get(provider) ?? [];
-  seen.length = 0;
+  const seen = freshSeen(provider);
   try {
     return await run();
   } catch (error) {
-    const failure = seen.at(-1);
+    const failure = seen.failures.at(-1);
+    if (seen.submission === "unknown") throw unknownOutcome(failure);
     if (failure === undefined || (error instanceof Error && EXPLAINED.has(error.name))) throw error;
     throw proxyError(failure);
   }
