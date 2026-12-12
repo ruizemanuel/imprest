@@ -23,8 +23,9 @@ import {
 } from "./account.js";
 import type { Payment } from "./accounting.js";
 import { chainTime, isNotFound, type TxContext } from "./chain.js";
-import { depositProblems } from "./checks.js";
+import { depositProblems, quorumProblems } from "./checks.js";
 import { type AssetAmount, checkedHash } from "./data.js";
+import { accountToJson } from "./deployment.js";
 import { describeError, redactSecrets } from "./http.js";
 import { createInputFromJson } from "./inputs.js";
 import { addressOf } from "./json.js";
@@ -40,7 +41,7 @@ import {
   writeSigningKeyFile,
 } from "./node.js";
 import { readAccount } from "./status.js";
-import { signNeeded, submitAndAwait, submitChain } from "./submit.js";
+import { submitChain } from "./submit.js";
 
 const LOVELACE_PER_ADA = 1_000_000n;
 const MIN_COLLATERAL_LOVELACE = 5_000_000n;
@@ -158,6 +159,20 @@ async function keyOf(wallet: MeshWallet): Promise<string> {
   return deserializeAddress(await wallet.getChangeAddress()).pubKeyHash;
 }
 
+const incompletePath = (out: string) => `${out.replace(/\.json$/, "")}.incomplete.json`;
+
+function unsaved(d: AccountDeployment, path: string): string | undefined {
+  try {
+    saveDeployment(d, path, { exclusive: true });
+    return undefined;
+  } catch (error) {
+    return (
+      `${path} could not be written (${describeError(error)}), so here is the account:\n` +
+      accountToJson(d)
+    );
+  }
+}
+
 async function collateralOf(wallet: MeshWallet): Promise<UTxO> {
   const lovelace = (utxo: UTxO) =>
     BigInt(utxo.output.amount.find(({ unit }) => unit === "lovelace")?.quantity ?? "0");
@@ -230,8 +245,10 @@ const SPECS: Record<string, Spec> = {
       "       [--vesting-ref <tx hash>#<index>]\n\n" +
       "Creates an account from an input file. The payer pays every transaction; each --sign\n" +
       "is a quorum member, as many as the threshold. A wallet file holds a seed phrase or a\n" +
-      "cardano-cli payment signing key. The account file is written once the last\n" +
-      "transaction landed. --vesting-ref names the linear_vesting reference script, which is\n" +
+      "cardano-cli payment signing key. Every transaction is signed before the first is sent,\n" +
+      "and the account file is written once the last landed. If one fails after another\n" +
+      "landed, <out>.incomplete.json keeps what was published; create refuses to start while\n" +
+      "that file exists. --vesting-ref names the linear_vesting reference script, which is\n" +
       "otherwise looked for at script_store and published there if it is missing.",
     options: {
       input: { type: "string" },
@@ -243,6 +260,14 @@ const SPECS: Record<string, Spec> = {
     async run(values) {
       const out = required(values, "out");
       if (existsSync(out)) throw new Error(`${out} already exists, and create never overwrites it`);
+      const incomplete = incompletePath(out);
+      if (existsSync(incomplete)) {
+        throw new Error(
+          `${incomplete} already exists: it keeps what an earlier create published before it ` +
+            "stopped. Have the quorum take that account back with close --wallet-gone (spec " +
+            "§6.9) and move the file away, or give another --out",
+        );
+      }
       const inputPath = required(values, "input");
       const payerPath = required(values, "payer");
       const hint = optional(values, "vesting-ref");
@@ -250,10 +275,12 @@ const SPECS: Record<string, Spec> = {
       const s = await session();
       const input = createInputFromJson(readFileSync(inputPath, "utf-8"), s.env.networkId);
       const payer = await walletAt(s, payerPath);
-      const signers = [];
+      const wallets = [payer];
       for (const path of (values.sign as string[] | undefined) ?? []) {
-        signers.push(await walletAt(s, path));
+        wallets.push(await walletAt(s, path));
       }
+      const short = quorumProblems(input.quorum, await Promise.all(wallets.map(keyOf)));
+      if (short.length > 0) throw new Error(short.join("\n"));
 
       const ctx: TxContext = { provider: s.provider, network: s.network, payer };
       const d = await planAccount(ctx, input);
@@ -263,7 +290,7 @@ const SPECS: Record<string, Spec> = {
       const txs = await createAccountTxs(ctx, d, input, { vestingRef });
       let landed = 0;
       try {
-        await submitChain(ctx, txs, [payer, ...signers], {
+        await submitChain(ctx, txs, wallets, {
           onLanded: (txHash, k) => {
             landed = k + 1;
             console.log(`Transaction ${k + 1} of ${txs.length} landed: ${txHash}`);
@@ -271,15 +298,14 @@ const SPECS: Record<string, Spec> = {
         });
       } catch (error) {
         if (landed === 0) throw error;
-        const incomplete = `${out.replace(/\.json$/, "")}.incomplete.json`;
-        saveDeployment(d, incomplete);
         throw new Error(
           `${describeError(error)}\n${landed} of ${txs.length} transactions landed, so the ` +
-            `account is half made. ${incomplete} holds what was published: the quorum takes ` +
-            "it back with close --wallet-gone (spec §6.9).",
+            "account is half made: the quorum takes it back with close --wallet-gone (spec " +
+            `§6.9). ${unsaved(d, incomplete) ?? `${incomplete} keeps what was published.`}`,
         );
       }
-      saveDeployment(d, out);
+      const failed = unsaved(d, out);
+      if (failed !== undefined) throw new Error(`Every transaction landed, but ${failed}`);
       console.log(`Account written to ${out}`);
     },
   },
@@ -302,7 +328,7 @@ const SPECS: Record<string, Spec> = {
       const problems = depositProblems(config, await keyOf(funder), assets);
       if (problems.length > 0) throw new Error(problems.join("\n"));
       const built = await buildDeposit(ctx, d, funder, assets);
-      const txHash = await submitAndAwait(ctx, await signNeeded(ctx, built.tx, [funder]));
+      const [txHash] = await submitChain(ctx, [built.tx], [funder]);
       console.log(`Deposit landed: ${txHash}`);
     },
   },
@@ -390,10 +416,10 @@ const SPECS: Record<string, Spec> = {
     summary: "Claims what has vested of a payroll vesting.",
     usage:
       "claim --vesting <tx hash>#<index> --employee <wallet>\n" +
-      "      [--account <account.json> | --vesting-ref <tx hash>#<index>]\n\n" +
+      "      (--account <account.json> | --vesting-ref <tx hash>#<index>)\n\n" +
       "Claims what has vested of a payroll vesting into the employee's wallet. The\n" +
-      "linear_vesting reference script is the one the account file names, the one --vesting-ref\n" +
-      "names, or else the one found at script_store.",
+      "linear_vesting reference script is the one the account file names, or the one\n" +
+      "--vesting-ref names: give exactly one of them.",
     options: {
       vesting: { type: "string" },
       employee: { type: "string" },
@@ -404,17 +430,17 @@ const SPECS: Record<string, Spec> = {
       const ref = parseOutRef(required(values, "vesting"));
       const account = optional(values, "account");
       const hint = optional(values, "vesting-ref");
-      if (account !== undefined && hint !== undefined) {
-        throw new Error("Give --account or --vesting-ref, not both");
+      if ((account === undefined) === (hint === undefined)) {
+        throw new Error(
+          "Give exactly one of --account <account.json> or --vesting-ref <tx hash>#<index>, " +
+            "to name the linear_vesting reference script",
+        );
       }
+      const employeePath = required(values, "employee");
+      const hinted = hint === undefined ? undefined : parseOutRef(hint);
       const s = await session();
-      const vestingRef =
-        account !== undefined
-          ? accountAt(account, s.env).refs.vesting
-          : hint === undefined
-            ? undefined
-            : parseOutRef(hint);
-      const employee = await walletAt(s, required(values, "employee"));
+      const vestingRef = account === undefined ? hinted : accountAt(account, s.env).refs.vesting;
+      const employee = await walletAt(s, employeePath);
       const [utxo] = await s.provider
         .fetchUTxOs(ref.txHash, ref.outputIndex)
         .catch((error: unknown) => (isNotFound(error) ? [] : Promise.reject(error)));
@@ -425,7 +451,7 @@ const SPECS: Record<string, Spec> = {
       }
       const ctx: TxContext = { provider: s.provider, network: s.network, payer: employee };
       const built = await buildClaim(ctx, utxo, employee, undefined, { vestingRef });
-      const txHash = await submitAndAwait(ctx, await signNeeded(ctx, built.tx, [employee]));
+      const [txHash] = await submitChain(ctx, [built.tx], [employee]);
       console.log(`Claim landed: ${txHash}`);
     },
   },
@@ -446,8 +472,8 @@ async function payFromAccount(
     collateral: await collateralOf(collateralWallet),
     now: validFrom === undefined ? undefined : parsePosixMs(validFrom),
   });
-  const tx = await signNeeded(ctx, built.unsignedTx, [hot, collateralWallet]);
-  return { txHash: await submitAndAwait(ctx, tx), tx };
+  const [txHash] = await submitChain(ctx, [built.unsignedTx], [hot, collateralWallet]);
+  return { txHash: txHash!, tx: built.unsignedTx };
 }
 
 function vestingOutputOf(tx: string, networkId: 0 | 1): string {

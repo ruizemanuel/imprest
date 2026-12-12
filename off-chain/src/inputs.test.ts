@@ -95,6 +95,11 @@ describe("the create input file", () => {
     expect(() => createInputFromJson("{", 0)).toThrow(/not valid JSON/);
     expect(() => createInputFromJson("[]", 0)).toThrow(/The create input must be a JSON object/);
   });
+
+  it("never repeats a seed phrase given in place of the input", () => {
+    const phrase = "abandon ability able about above absent absorb abstract absurd abuse access";
+    expect(() => createInputFromJson(phrase, 0)).toThrow(/^The create input is not valid JSON$/);
+  });
 });
 
 describe("the policy file", () => {

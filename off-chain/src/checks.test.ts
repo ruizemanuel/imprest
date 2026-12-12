@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { depositProblems } from "./checks.js";
+import { depositProblems, quorumProblems } from "./checks.js";
 import { ADA, fixtureConfig, USDM } from "./testing/fixture.js";
 
 const FUNDER = "e1".repeat(28);
@@ -35,5 +35,26 @@ describe("a deposit checked before it is built", () => {
     const tokensOnly = { ...fixtureConfig(), budgets: [{ asset: USDM, amount: 100n }] };
     expect(depositProblems(tokensOnly, FUNDER, [{ asset: ADA, amount: 1n }])).toEqual([]);
     expect(depositProblems(tokensOnly, FUNDER, [])).toEqual(["The deposit lists no assets."]);
+  });
+});
+
+describe("a create checked before anything is sent", () => {
+  const members = ["a1", "a2", "a3"].map((byte) => byte.repeat(28));
+  const quorum = { members, threshold: 2 };
+
+  it("names the members still missing when the wallets given hold fewer than the threshold", () => {
+    expect(quorumProblems(quorum, [members[1]!, STRANGER])).toEqual([
+      "The quorum signs with 2 of its 3 members, and the wallets given hold 1: give the " +
+        `wallets of 1 more of ${members[0]}, ${members[2]}.`,
+    ]);
+    expect(quorumProblems(quorum, [STRANGER])).toEqual([
+      "The quorum signs with 2 of its 3 members, and the wallets given hold 0: give the " +
+        `wallets of 2 more of ${members.join(", ")}.`,
+    ]);
+  });
+
+  it("accepts wallets that hold the threshold, whoever else they hold", () => {
+    expect(quorumProblems(quorum, [STRANGER, members[2]!, members[0]!])).toEqual([]);
+    expect(quorumProblems(quorum, members)).toEqual([]);
   });
 });

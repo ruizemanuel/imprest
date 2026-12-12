@@ -23,8 +23,9 @@ export const nameOf = (path: string, value: unknown): string =>
 export function parsedJson(text: string, what: string): unknown {
   try {
     return JSON.parse(text);
-  } catch (error) {
-    throw new Error(`${what} is not valid JSON: ${(error as Error).message}`);
+  } catch {
+    // The parser's own message quotes the text, which may be a seed phrase given by mistake.
+    throw new Error(`${what} is not valid JSON`);
   }
 }
 

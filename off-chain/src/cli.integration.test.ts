@@ -8,7 +8,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { type CreateAccountInput, totalValue } from "./account.js";
 import { createInputToJson } from "./inputs.js";
-import { loadDeployment } from "./node.js";
 import {
   canRunDevnet,
   devnetPayTime,
@@ -162,7 +161,7 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
     expect(status.stdout).toMatch(/^Balance: 100 ADA$/m);
   }, 600_000);
 
-  it("keeps what a create published in an incomplete file when a later transaction cannot be signed", async () => {
+  it("refuses a create whose wallets hold fewer quorum members than its threshold before sending anything", async () => {
     const payer = await freshWallet(provider, ["10", "10", "10", "10", "500"]);
     const out = file("short.json");
     const run = await cli([
@@ -177,15 +176,14 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
       file("q1.seed"),
     ]);
     expect(run.code).toBe(1);
-    expect(run.stdout).toMatch(/^Transaction 1 of \d+ landed/m);
+    expect(run.stdout).not.toMatch(/landed/);
     expect(run.stderr).toContain(
-      "A native script the transaction runs needs more signatures than the wallets given hold",
+      "The quorum signs with 2 of its 3 members, and the wallets given hold 1: give the " +
+        "wallets of 1 more of",
     );
-    expect(run.stderr).toContain(`${file("short.incomplete.json")} holds what was published`);
-    expect(run.stderr).toContain("close --wallet-gone");
     expect(existsSync(out)).toBe(false);
-    const incomplete = loadDeployment(file("short.incomplete.json"))!;
-    expect(Object.keys(incomplete.refs)).toEqual(expect.arrayContaining(["wallet", "vesting"]));
+    expect(existsSync(file("short.incomplete.json"))).toBe(false);
+    expect(await lovelaceAt(payer.address)).toBe(540n * ONE_ADA);
   }, 600_000);
 
   it("deposits, pays a payee and pays payroll that the employee claims", async () => {
@@ -265,36 +263,46 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
   }, 120_000);
 
   it("never prints a seed phrase or the provider's key", async () => {
-    const claiming = (employeeFile: string) => [
-      "claim",
-      "--vesting",
-      `${"ab".repeat(32)}#0`,
-      "--employee",
-      employeeFile,
-      "--vesting-ref",
-      `${"cd".repeat(32)}#0`,
+    const phrase = await seedFile("phrase.seed", MeshWallet.brew() as string[]);
+    const commands = [
+      [
+        "claim",
+        "--vesting",
+        `${"ab".repeat(32)}#0`,
+        "--employee",
+        phrase,
+        "--vesting-ref",
+        `${"cd".repeat(32)}#0`,
+      ],
+      ["create", "--input", phrase, "--out", file("phrase.json"), "--payer", phrase],
+      ["deposit", "--account", phrase, "--funder", phrase, "ada=1"],
     ];
     const keys = ["dmtr_fake123", "blockfrostFAKEkey12345"];
     const away = { INDEXER_URL: "", CARDANO_NETWORK: "preview" };
-    const phrase = await seedFile("phrase.seed", MeshWallet.brew() as string[]);
-    const first = await cli(claiming(phrase), { env: { ...away, DEMETER_API_KEY: keys[0]! } });
-    expect(first.code).toBe(1);
+    const vocabulary = new Set<string>();
+    for (const args of commands) {
+      const first = await cli(args, { env: { ...away, DEMETER_API_KEY: keys[0]! } });
+      expect(first.code).toBe(1);
+      for (const word of wordsOf(first.stdout + first.stderr)) vocabulary.add(word);
+    }
 
     // A seed word can also be an ordinary word of the error, so the phrase is drawn to avoid
-    // every word the same command printed before.
-    const vocabulary = wordsOf(first.stdout + first.stderr);
+    // every word the same commands printed before.
     let words: string[];
     do words = MeshWallet.brew() as string[];
     while (words.some((word) => vocabulary.has(word)));
     await seedFile("phrase.seed", words);
 
     for (const key of keys) {
-      const run = await cli(claiming(phrase), { env: { ...away, DEMETER_API_KEY: key } });
-      expect(run.code).toBe(1);
-      expect(run.stderr).not.toBe("");
-      const printed = run.stdout + run.stderr;
-      expect(printed).not.toContain(key);
-      expect(words.filter((word) => wordsOf(printed).has(word))).toEqual([]);
+      for (const args of commands) {
+        const run = await cli(args, { env: { ...away, DEMETER_API_KEY: key } });
+        expect(run.code).toBe(1);
+        expect(run.stderr).not.toBe("");
+        const printed = run.stdout + run.stderr;
+        expect(printed).not.toContain(key);
+        expect(words.filter((word) => wordsOf(printed).has(word))).toEqual([]);
+      }
     }
-  }, 120_000);
+    expect(existsSync(file("phrase.json"))).toBe(false);
+  }, 300_000);
 });

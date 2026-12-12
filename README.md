@@ -276,16 +276,20 @@ npm start -- claim --vesting <tx hash>#<index> --employee ~/keys/employee.seed \
   id and asset name in hex as the `unit`, with the amount as a string;
   `off-chain/src/inputs.ts` reads it. The payer pays every transaction and
   needs at least four outputs, and the `--sign` wallets are as many members of
-  the quorum as its threshold. Each transaction is sent once the provider
-  shows the one before it, and `account.json` is written once the last one
-  landed. If one fails after others landed, `account.incomplete.json` keeps
-  what was published, which the quorum takes back by closing that account
-  with its wallet gone ([§6.9](spec/imprest.md#69-close-the-quorum)).
+  the quorum as its threshold; `create` refuses to start without them. Every
+  transaction is signed before the first is sent, each is sent once the
+  provider shows the one before it, and `account.json` is written once the
+  last one landed. If one fails after others landed, `account.incomplete.json`
+  keeps what was published, which the quorum takes back by closing that
+  account with its wallet gone ([§6.9](spec/imprest.md#69-close-the-quorum));
+  `create` will not start again with that file in place.
 - `deposit` checks that the funder is one of the policy's funders and that
   every token has a budget before it builds anything.
 - `pay` and `payroll` are signed by the hot key. A payroll vesting starts a
   minute after the last block, and the command prints its output reference
   for the employee's `claim`.
+- `claim` takes the `linear_vesting` reference script from the account file,
+  or from `--vesting-ref <tx hash>#<index>` for an employee without one.
 
 On the command line an amount is `ada=<ADA>`, `lovelace=<n>` or
 `<policy id><asset name>=<n>`, and a duration is a whole number with `ms`,

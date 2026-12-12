@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { parseAmount, parseDuration, parseOutRef, parsePayee } from "./commands.js";
+import { afterAll, describe, expect, it } from "vitest";
+
+import { parseAmount, parseDuration, parseOutRef, parsePayee, runCommand } from "./commands.js";
 import { ADA, ADDRESSES, USDM } from "./testing/fixture.js";
 
 const USDM_UNIT = USDM.policyId + USDM.assetName;
@@ -58,5 +62,32 @@ describe("the values the CLI reads from its arguments", () => {
       `"${ADDRESSES.vendor}" names no amount: give it as "<address> <amount>..."`,
     );
     expect(() => parsePayee("nowhere ada=1")).toThrow(`"nowhere" is not a bech32 address`);
+  });
+});
+
+describe("the commands that refuse before reaching the chain", () => {
+  const dir = mkdtempSync(join(tmpdir(), "imprest-commands-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("takes the vesting reference script from exactly one of the account file or --vesting-ref", async () => {
+    const claim = ["--vesting", `${TX_HASH}#0`, "--employee", join(dir, "employee.seed")];
+    const either = [["--account", join(dir, "account.json")], ["--vesting-ref", `${TX_HASH}#1`]];
+    for (const args of [claim, [...claim, ...either[0]!, ...either[1]!]]) {
+      await expect(runCommand("claim", args)).rejects.toThrow(
+        "Give exactly one of --account <account.json> or --vesting-ref <tx hash>#<index>",
+      );
+    }
+  });
+
+  it("refuses to create over the record a create that stopped midway left", async () => {
+    const out = join(dir, "account.json");
+    const incomplete = join(dir, "account.incomplete.json");
+    writeFileSync(incomplete, "{}\n");
+    const args = ["--out", out, "--input", join(dir, "create.json"), "--payer", "payer.seed"];
+    await expect(runCommand("create", args)).rejects.toThrow(
+      `${incomplete} already exists: it keeps what an earlier create published before it stopped`,
+    );
+    expect(readFileSync(incomplete, "utf-8")).toBe("{}\n");
+    expect(existsSync(out)).toBe(false);
   });
 });

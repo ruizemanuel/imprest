@@ -18,6 +18,7 @@ import {
 const outRef = (byte: string, outputIndex = 0) => ({ txHash: byte.repeat(32), outputIndex });
 
 const STRANGER = "b1".repeat(28);
+const PHRASE = "abandon ability able about above absent absorb abstract absurd abuse access";
 
 function deployment(): AccountDeployment {
   return {
@@ -284,6 +285,10 @@ describe("the account file codec", () => {
     expect(() => accountFromJson("{")).toThrow(/not valid JSON/);
     expect(() => accountFromJson("[]")).toThrow(/The account must be a JSON object/);
   });
+
+  it("never repeats a seed phrase given in place of the account", () => {
+    expect(() => accountFromJson(PHRASE)).toThrow(/^The account is not valid JSON$/);
+  });
 });
 
 describe("the account file on disk", () => {
@@ -302,5 +307,27 @@ describe("the account file on disk", () => {
     const path = join(dir, "broken.json");
     writeFileSync(path, edited((j) => (j.hotKey = "nope")));
     expect(() => loadDeployment(path)).toThrow(`${path}: hotKey must be 28 bytes`);
+
+    const seed = join(dir, "seed");
+    writeFileSync(seed, `${PHRASE}\n`);
+    const refusal = (() => {
+      try {
+        loadDeployment(seed);
+      } catch (error) {
+        return (error as Error).message;
+      }
+    })();
+    expect(refusal).toBe(`${seed}: The account is not valid JSON`);
+  });
+
+  it("writes an account where no file is, and leaves a file that is there as it was", () => {
+    const path = join(dir, "kept.json");
+    saveDeployment(deployment(), path, { exclusive: true });
+    expect(loadDeployment(path)).toEqual(deployment());
+    const other = { ...deployment(), hotKey: STRANGER };
+    expect(() => saveDeployment(other, path, { exclusive: true })).toThrow(
+      `${path} already exists, and it is not overwritten`,
+    );
+    expect(loadDeployment(path)).toEqual(deployment());
   });
 });

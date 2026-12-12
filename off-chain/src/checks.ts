@@ -1,4 +1,5 @@
 import type { AssetAmount, PolicyConfig } from "./data.js";
+import type { Quorum } from "./quorum.js";
 
 const unitOf = ({ policyId, assetName }: AssetAmount["asset"]) =>
   policyId === "" ? "ADA" : policyId + assetName;
@@ -35,4 +36,15 @@ export function depositProblems(
     }
   }
   return problems;
+}
+
+export function quorumProblems(quorum: Quorum, keys: readonly string[]): string[] {
+  const held = quorum.members.filter((member) => keys.includes(member));
+  if (held.length >= quorum.threshold) return [];
+  const others = quorum.members.filter((member) => !keys.includes(member));
+  return [
+    `The quorum signs with ${quorum.threshold} of its ${quorum.members.length} members, and ` +
+      `the wallets given hold ${held.length}: give the wallets of ` +
+      `${quorum.threshold - held.length} more of ${others.join(", ")}.`,
+  ];
 }

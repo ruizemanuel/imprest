@@ -136,8 +136,19 @@ export function loadDeployment(path = DEPLOYMENT_FILE): AccountDeployment | null
   }
 }
 
-export function saveDeployment(deployment: AccountDeployment, path = DEPLOYMENT_FILE): void {
-  writeFileSync(path, `${accountToJson(deployment)}\n`);
+export function saveDeployment(
+  deployment: AccountDeployment,
+  path = DEPLOYMENT_FILE,
+  o: { exclusive?: boolean } = {},
+): void {
+  try {
+    writeFileSync(path, `${accountToJson(deployment)}\n`, { flag: o.exclusive ? "wx" : "w" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(`${path} already exists, and it is not overwritten`);
+    }
+    throw error;
+  }
 }
 
 export async function createWalletFromEnv(env: ImprestEnv): Promise<{
