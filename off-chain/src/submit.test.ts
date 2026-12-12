@@ -24,7 +24,13 @@ import { describe, expect, it } from "vitest";
 import { boundHttp } from "./http.js";
 import type { ChainProvider } from "./node.js";
 import { quorumScript } from "./quorum.js";
-import { MissingSignerError, signNeeded, submitAndAwait, submitChain } from "./submit.js";
+import {
+  awaitIndexed,
+  MissingSignerError,
+  signNeeded,
+  submitAndAwait,
+  submitChain,
+} from "./submit.js";
 import { ADDRESSES } from "./testing/fixture.js";
 
 const ONE_ADA = 1_000_000n;
@@ -57,11 +63,16 @@ const inputsOf = (txHex: string) =>
 
 type Indexer = ReturnType<typeof fakeIndexer>;
 
-// The indexer shows a submitted transaction on the n-th address read after its submit.
-function fakeIndexer(o: { showOnRead?: number[]; hideFromTxQuery?: boolean } = {}) {
+const answer = (status: number) =>
+  JSON.stringify({ data: { status_code: status }, headers: {}, status });
+
+// The indexer shows a submitted transaction on the n-th read after its submit, and its
+// transaction query answers 404 for the first `txQueryLag` asks after that, as Demeter does.
+function fakeIndexer(o: { showOnRead?: number[]; txQueryLag?: number } = {}) {
   const utxos: UTxO[] = [];
   const spent = new Set<string>();
   const pending: { txHash: string; reads: number; showOn: number }[] = [];
+  const lagging = new Map<string, number>();
   const events: string[] = [];
   const submitted: string[] = [];
   const addressReads: string[] = [];
@@ -69,6 +80,21 @@ function fakeIndexer(o: { showOnRead?: number[]; hideFromTxQuery?: boolean } = {
   let failSubmit: unknown;
 
   const isShown = (txHash: string) => !pending.some((p) => p.txHash === txHash);
+  const read = () => {
+    for (const p of [...pending]) {
+      p.reads += 1;
+      if (p.reads < p.showOn) {
+        events.push(`hidden ${p.txHash}`);
+        continue;
+      }
+      events.push(`shown ${p.txHash}`);
+      pending.splice(pending.indexOf(p), 1);
+      lagging.set(p.txHash, o.txQueryLag ?? 0);
+      for (const ref of inputsOf(submitted.find((tx) => resolveTxHash(tx) === p.txHash)!)) {
+        spent.add(ref);
+      }
+    }
+  };
   const fetcher: Partial<IFetcher> & Pick<ChainProvider, "submitTx"> = {
     fetchProtocolParameters: async () => ({ ...DEFAULT_PROTOCOL_PARAMETERS }),
     fetchCostModels: async () => [
@@ -81,26 +107,23 @@ function fakeIndexer(o: { showOnRead?: number[]; hideFromTxQuery?: boolean } = {
       throw new Error(`unexpected GET ${url}`);
     },
     fetchUTxOs: async (hash, index) => {
-      const ours = submitted.some((tx) => resolveTxHash(tx) === hash);
-      if (!isShown(hash) || (o.hideFromTxQuery === true && ours)) return [];
+      if (submitted.some((tx) => resolveTxHash(tx) === hash)) {
+        if (!isShown(hash)) read();
+        const lag = lagging.get(hash) ?? 0;
+        if (!isShown(hash) || lag > 0) {
+          lagging.set(hash, lag - 1);
+          events.push(`query ${hash} 404`);
+          throw answer(404);
+        }
+        events.push(`query ${hash}`);
+      }
       return utxos.filter(
         (u) => u.input.txHash === hash && (index === undefined || u.input.outputIndex === index),
       );
     },
     fetchAddressUTxOs: async (address) => {
       addressReads.push(address);
-      for (const p of [...pending]) {
-        p.reads += 1;
-        if (p.reads < p.showOn) {
-          events.push(`hidden ${p.txHash}`);
-          continue;
-        }
-        events.push(`shown ${p.txHash}`);
-        pending.splice(pending.indexOf(p), 1);
-        for (const ref of inputsOf(submitted.find((tx) => resolveTxHash(tx) === p.txHash)!)) {
-          spent.add(ref);
-        }
-      }
+      read();
       return utxos.filter(
         (u) => u.output.address === address && isShown(u.input.txHash) && !spent.has(outRef(u)),
       );
@@ -168,7 +191,7 @@ async function timedOutSubmit(): Promise<unknown> {
 
 describe("a chain of transactions sent to an indexer that lags", () => {
   it("sends a chained transaction only after the indexer shows its parent", async () => {
-    const indexer = fakeIndexer({ showOnRead: [3, 1] });
+    const indexer = fakeIndexer({ showOnRead: [3, 1], txQueryLag: 1 });
     const payer = await walletOn(indexer, [100n]);
     const [first, second] = await chainedPayments(indexer, payer.wallet);
     expect(inputsOf(second!.tx)).toContain(`${first!.txHash}#1`);
@@ -186,7 +209,13 @@ describe("a chain of transactions sent to an indexer that lags", () => {
     const { events } = indexer;
     const shown = events.indexOf(`shown ${first!.txHash}`);
     expect(events.slice(0, shown).filter((e) => e === `hidden ${first!.txHash}`)).toHaveLength(2);
-    expect(events.indexOf(`submit ${second!.txHash}`)).toBeGreaterThan(shown);
+    expect(events.indexOf(`query ${first!.txHash} 404`)).toBeGreaterThan(shown);
+    expect(events.indexOf(`submit ${second!.txHash}`)).toBeGreaterThan(
+      events.indexOf(`query ${first!.txHash}`),
+    );
+    expect(events.indexOf(`query ${first!.txHash}`)).toBeGreaterThan(
+      events.indexOf(`query ${first!.txHash} 404`),
+    );
     for (const tx of indexer.submitted) {
       expect(await signedKeyHashes(tx)).toEqual([payer.keyHash]);
     }
@@ -207,8 +236,8 @@ describe("a chain of transactions sent to an indexer that lags", () => {
     expect(indexer.submitted).toHaveLength(1);
   }, 60_000);
 
-  it("waits on the payer's address instead of the transaction query", async () => {
-    const indexer = fakeIndexer({ showOnRead: [2], hideFromTxQuery: true });
+  it("watches the payer's address, and asks the transaction query only once the address shows the transaction", async () => {
+    const indexer = fakeIndexer({ showOnRead: [2], txQueryLag: 2 });
     const payer = await walletOn(indexer, [100n]);
     const [first] = await chainedPayments(indexer, payer.wallet);
     const signed = await signNeeded({ provider: indexer.provider }, first!.tx, [payer.wallet]);
@@ -217,7 +246,147 @@ describe("a chain of transactions sent to an indexer that lags", () => {
       first!.txHash,
     );
     expect(indexer.addressReads.at(-1)).toBe(payer.address);
+    const { events } = indexer;
+    const asked = events.filter((e) => e.startsWith(`query ${first!.txHash}`));
+    expect(asked).toEqual([
+      `query ${first!.txHash} 404`,
+      `query ${first!.txHash} 404`,
+      `query ${first!.txHash}`,
+    ]);
+    expect(events.indexOf(asked[0]!)).toBeGreaterThan(events.indexOf(`shown ${first!.txHash}`));
   }, 30_000);
+
+  it("watches no address that the transaction only pays to", async () => {
+    const indexer = fakeIndexer({ showOnRead: [2] });
+    const payer = await walletOn(indexer, [100n]);
+    const elsewhere = await walletOn(indexer);
+    const builder = new TxBuilder({ network: "preprod", provider: indexer.provider });
+    const built = await builder.build(
+      [output({ address: ADDRESSES.vendor, value: { lovelace: 2n * ONE_ADA } })],
+      {
+        payer: { changeAddress: elsewhere.address, utxos: await payer.wallet.getUtxos() },
+      },
+    );
+    const signed = await signNeeded({ provider: indexer.provider }, built.tx, [payer.wallet]);
+
+    await expect(submitAndAwait({ provider: indexer.provider }, signed)).resolves.toBe(
+      built.txHash,
+    );
+    expect(indexer.addressReads).not.toContain(elsewhere.address);
+    expect(indexer.addressReads).not.toContain(ADDRESSES.vendor);
+    expect(indexer.events.at(-1)).toBe(`query ${built.txHash}`);
+  }, 30_000);
+
+  it("signs every transaction of a chain before it sends the first", async () => {
+    const indexer = fakeIndexer();
+    const payer = await walletOn(indexer, [100n]);
+    const member = await walletOn(indexer);
+    const quorum = quorumScript({ members: [member.keyHash], threshold: 1 });
+    const locked: UTxO = {
+      input: { txHash: "6e".repeat(32), outputIndex: 0 },
+      output: {
+        address: core.scriptHashToBech32(quorum.hash, undefined, 0),
+        amount: [{ unit: "lovelace", quantity: String(10n * ONE_ADA) }],
+      },
+    };
+    indexer.utxos.push(locked);
+    const builder = new TxBuilder({ network: "preprod", provider: indexer.provider });
+    const first = await builder.build(
+      [output({ address: ADDRESSES.vendor, value: { lovelace: 2n * ONE_ADA } })],
+      { payer: payer.wallet },
+    );
+    const second = await builder.build(
+      [
+        spend.native({ utxo: locked, script: quorum.cbor }),
+        output({ address: ADDRESSES.vendor, value: { lovelace: 12n * ONE_ADA } }),
+      ],
+      { payer: payer.wallet, after: [first] },
+    );
+    expect(inputsOf(second.tx)).toContain(`${first.txHash}#1`);
+
+    const refused = await submitChain({ provider: indexer.provider }, [first.tx, second.tx], [
+      payer.wallet,
+    ]).then(
+      () => expect.unreachable("sent a chain it cannot sign"),
+      (error: unknown) => error as MissingSignerError,
+    );
+    expect(refused).toBeInstanceOf(MissingSignerError);
+    expect(refused.missing).toEqual([member.keyHash]);
+    expect(refused.message).toMatch(
+      /^None of the 2 transactions was sent, as transaction 2 cannot be signed\. A native script/,
+    );
+    expect(indexer.submitted).toEqual([]);
+  }, 60_000);
+});
+
+describe("waiting for the provider to show a transaction", () => {
+  const TX = "7a".repeat(32);
+  const shown: UTxO = {
+    input: { txHash: TX, outputIndex: 0 },
+    output: { address: ADDRESSES.vendor, amount: [{ unit: "lovelace", quantity: "2000000" }] },
+  };
+
+  function provider(answers: { address: () => UTxO[]; tx: () => UTxO[] }) {
+    const asked: string[] = [];
+    const fetcher = {
+      fetchAddressUTxOs: async () => {
+        asked.push("address");
+        return answers.address();
+      },
+      fetchUTxOs: async () => {
+        asked.push("tx");
+        return answers.tx();
+      },
+    };
+    return { asked, fetcher: fetcher as unknown as IFetcher };
+  }
+
+  it("returns only once the transaction query shows what the address shows", async () => {
+    let queries = 0;
+    const { asked, fetcher } = provider({
+      address: () => [shown],
+      tx: () => {
+        queries += 1;
+        if (queries <= 2) throw answer(404);
+        return [shown];
+      },
+    });
+    await awaitIndexed(fetcher, TX, { address: ADDRESSES.vendor, pollMs: 1, timeoutMs: 10_000 });
+    expect(asked).toEqual(["address", "tx", "tx", "tx"]);
+  });
+
+  it("stops at once when the transaction query refuses the key", async () => {
+    const { asked, fetcher } = provider({
+      address: () => [shown],
+      tx: () => {
+        throw answer(403);
+      },
+    });
+    await expect(
+      awaitIndexed(fetcher, TX, { address: ADDRESSES.vendor, pollMs: 1, timeoutMs: 60_000 }),
+    ).rejects.toBe(answer(403));
+    expect(asked).toEqual(["address", "tx"]);
+  });
+
+  it("asks the transaction query once more before it reports a transaction as not seen", async () => {
+    const { asked, fetcher } = provider({ address: () => [], tx: () => [shown] });
+    await awaitIndexed(fetcher, TX, { address: ADDRESSES.vendor, pollMs: 5, timeoutMs: 30 });
+    expect(asked.filter((call) => call === "tx")).toEqual(["tx"]);
+    expect(asked.at(-1)).toBe("tx");
+
+    const { fetcher: neither } = provider({
+      address: () => [],
+      tx: () => {
+        throw answer(404);
+      },
+    });
+    await expect(
+      awaitIndexed(neither, TX, { address: ADDRESSES.vendor, pollMs: 5, timeoutMs: 30 }),
+    ).rejects.toThrow(
+      `The provider has not shown ${TX} at ${ADDRESSES.vendor} after 0 s: check the chain ` +
+        "for it before sending it again",
+    );
+  });
 });
 
 describe("the signatures a transaction needs", () => {

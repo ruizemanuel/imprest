@@ -17,6 +17,7 @@ import {
 import { submitAccountTx } from "./account.js";
 import { isNotFound, type TxContext } from "./chain.js";
 import { describeError, UNKNOWN_OUTCOME } from "./http.js";
+import { scriptStoreAddress } from "./scripts.js";
 
 export const INDEX_TIMEOUT_MS = 300_000;
 export const INDEX_POLL_MS = 3_000;
@@ -36,6 +37,8 @@ export class MissingSignerError extends Error {
     this.name = "MissingSignerError";
   }
 }
+
+class NotIndexedError extends Error {}
 
 const refText = ({ txHash, outputIndex }: OutRef) => `${txHash}#${outputIndex}`;
 
@@ -86,15 +89,35 @@ async function utxosOf(wallet: SigningWallet): Promise<Utxo[]> {
   }
 }
 
+const inputRefs = (inputs: Iterable<core.TransactionInput>): OutRef[] =>
+  [...inputs].map((input) => ({
+    txHash: String(input.transactionId()),
+    outputIndex: Number(input.index()),
+  }));
+
+function outputsOf(txHex: string): Utxo[] {
+  const txHash = core.TransactionId(resolveTxHash(txHex));
+  return core
+    .deserializeTx(txHex)
+    .body()
+    .outputs()
+    .map((output, index) =>
+      toUtxo(
+        new core.TransactionUnspentOutput(
+          new core.TransactionInput(txHash, BigInt(index)),
+          output,
+        ).toCbor(),
+      ),
+    );
+}
+
 async function spentUtxos(
   ctx: Pick<TxContext, "provider">,
   txHex: string,
   known: Map<string, Utxo>,
 ): Promise<Utxo[]> {
   const body = core.deserializeTx(txHex).body();
-  const refs = [...body.inputs().values(), ...(body.collateral()?.values() ?? [])].map(
-    (input) => ({ txHash: String(input.transactionId()), outputIndex: Number(input.index()) }),
-  );
+  const refs = inputRefs([...body.inputs().values(), ...(body.collateral()?.values() ?? [])]);
   const unknown = new Set(refs.filter((ref) => !known.has(refText(ref))).map((r) => r.txHash));
   for (const txHash of unknown) {
     const outputs = await ctx.provider
@@ -114,13 +137,9 @@ async function spentUtxos(
   });
 }
 
-// The fee prices a witness for every key a native script names, so signing with each of them
-// at hand, beyond the threshold, keeps the transaction within its fee.
-export async function signNeeded(
-  ctx: Pick<TxContext, "provider">,
-  txHex: string,
-  wallets: readonly SigningWallet[],
-): Promise<string> {
+type Holders = { holders: Map<string, SigningWallet>; known: Map<string, Utxo> };
+
+async function holdersOf(wallets: readonly SigningWallet[]): Promise<Holders> {
   const holders = new Map<string, SigningWallet>();
   const known = new Map<string, Utxo>();
   for (const wallet of wallets) {
@@ -128,10 +147,18 @@ export async function signNeeded(
     if (key !== undefined && !holders.has(key)) holders.set(key, wallet);
     for (const utxo of await utxosOf(wallet)) known.set(refText(utxo), utxo);
   }
-  const { keyHashes, nativeScripts } = requiredSigners(
-    txHex,
-    await spentUtxos(ctx, txHex, known),
-  );
+  return { holders, known };
+}
+
+// The fee prices a witness for every key a native script names, so signing with each of them
+// at hand, beyond the threshold, keeps the transaction within its fee.
+async function signedWith(
+  ctx: Pick<TxContext, "provider">,
+  txHex: string,
+  { holders, known }: Holders,
+): Promise<{ tx: string; spent: Utxo[] }> {
+  const spent = await spentUtxos(ctx, txHex, known);
+  const { keyHashes, nativeScripts } = requiredSigners(txHex, spent);
   const missing = keyHashes.filter((key) => !holders.has(key));
   if (missing.length > 0) throw new MissingSignerError(missing);
 
@@ -153,9 +180,29 @@ export async function signNeeded(
     if (signed.has(key) || !(keyHashes.includes(key) || named.has(key))) continue;
     tx = await addWitnesses(tx, await signWitnesses(wallet, tx, [key]));
   }
-  return tx;
+  return { tx, spent };
 }
 
+export async function signNeeded(
+  ctx: Pick<TxContext, "provider">,
+  txHex: string,
+  wallets: readonly SigningWallet[],
+): Promise<string> {
+  return (await signedWith(ctx, txHex, await holdersOf(wallets))).tx;
+}
+
+async function outputsShown(provider: IFetcher, txHash: string): Promise<boolean> {
+  try {
+    return (await provider.fetchUTxOs(txHash)).length > 0;
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
+  }
+}
+
+// Demeter shows a new transaction at an address about a second after its block, but keeps a
+// 404 for its transaction query for about 20 s, so that query waits for the address. The next
+// transaction looks its parent up through that query, so a seen transaction must answer it.
 export async function awaitIndexed(
   provider: IFetcher,
   txHash: string,
@@ -163,52 +210,72 @@ export async function awaitIndexed(
 ): Promise<void> {
   const { address, timeoutMs = INDEX_TIMEOUT_MS, pollMs = INDEX_POLL_MS } = o;
   const deadline = Date.now() + timeoutMs;
+  let atAddress = address === undefined;
   for (;;) {
     await sleep(pollMs);
-    const seen = await (address !== undefined
-      ? provider.fetchAddressUTxOs(address).then((utxos) =>
-          utxos.some((utxo) => utxo.input.txHash === txHash),
-        )
-      : provider.fetchUTxOs(txHash).then((utxos) => utxos.length > 0)
-    ).catch(() => false);
-    if (seen) {
+    if (!atAddress && address !== undefined) {
+      atAddress = await provider
+        .fetchAddressUTxOs(address)
+        .then((utxos) => utxos.some((utxo) => utxo.input.txHash === txHash))
+        .catch(() => false);
+    }
+    const last = Date.now() >= deadline;
+    if ((atAddress || last) && (await outputsShown(provider, txHash))) {
       CachedFetcher.wrap(provider).clearVolatile();
       return;
     }
-    if (Date.now() >= deadline) {
+    if (last) {
       const where = address === undefined ? "" : ` at ${address}`;
-      throw new Error(
-        `The provider has not shown ${txHash}${where} after ${Math.round(timeoutMs / 1000)} s. ` +
-          "A provider that refuses its key answers with an empty list, so check the key as " +
-          "well as the chain",
+      throw new NotIndexedError(
+        atAddress && address !== undefined
+          ? `The provider shows ${txHash}${where}, but its transaction query has not found it ` +
+              `after ${Math.round(timeoutMs / 1000)} s`
+          : `The provider has not shown ${txHash}${where} after ${Math.round(timeoutMs / 1000)} ` +
+              "s: check the chain for it before sending it again",
       );
     }
   }
 }
 
-// Demeter shows a new transaction at an address about a second after its block, but keeps a
-// 404 for its transaction query for about 20 s.
-function watchedAddress(txHex: string): string | undefined {
-  const outputs = core.deserializeTx(txHex).body().outputs();
-  for (const output of [...outputs].reverse()) {
-    const address = output.address();
-    if (keyOf(address.toBech32()) !== undefined) return address.toBech32();
+// Only an address the transaction spends from is watched: a payee may spend what it gets before
+// a poll sees it, and script_store holds over a thousand outputs.
+function watchedAddress(txHex: string, spent: readonly Utxo[]): string | undefined {
+  const body = core.deserializeTx(txHex).body();
+  const addressOf = new Map(spent.map((utxo) => [refText(utxo), utxo.address]));
+  const from = new Set(inputRefs(body.inputs().values()).map((ref) => addressOf.get(refText(ref))));
+  const stores = new Set([scriptStoreAddress(0), scriptStoreAddress(1)]);
+  const back = body
+    .outputs()
+    .map((output) => output.address().toBech32())
+    .filter((address) => from.has(address) && !stores.has(address))
+    .reverse();
+  return back.find((address) => keyOf(address) !== undefined) ?? back[0];
+}
+
+async function lookedUpInputs(ctx: Pick<TxContext, "provider">, txHex: string): Promise<Utxo[]> {
+  const refs = inputRefs(core.deserializeTx(txHex).body().inputs().values());
+  const found: Utxo[] = [];
+  for (const txHash of new Set(refs.map((ref) => ref.txHash))) {
+    const outputs = await ctx.provider.fetchUTxOs(txHash).catch(() => []);
+    found.push(...outputs.map((utxo) => toUtxo(utxo)));
   }
-  return undefined;
+  return found;
 }
 
 export async function submitAndAwait(
   ctx: Pick<TxContext, "provider">,
   signedTx: string,
+  o: { spent?: readonly Utxo[] } = {},
 ): Promise<string> {
   const txHash = resolveTxHash(signedTx);
-  const address = watchedAddress(signedTx);
+  const address = watchedAddress(signedTx, o.spent ?? (await lookedUpInputs(ctx, signedTx)));
   try {
     await submitAccountTx(ctx, signedTx);
   } catch (error) {
     if (!describeError(error).includes(UNKNOWN_OUTCOME)) throw error;
     await awaitIndexed(ctx.provider, txHash, { address, timeoutMs: UNKNOWN_OUTCOME_WAIT_MS }).catch(
-      () => {
+      (notSeen: unknown) => {
+        if (!(notSeen instanceof NotIndexedError)) throw notSeen;
         throw new Error(
           `The submit of ${txHash} got no answer, and the transaction has not shown up in ` +
             `${UNKNOWN_OUTCOME_WAIT_MS / 1000} s: check the chain for it before sending it again`,
@@ -221,15 +288,32 @@ export async function submitAndAwait(
   return txHash;
 }
 
+// A chain that stops midway leaves what it published behind, so every transaction is signed
+// before the first is sent.
 export async function submitChain(
   ctx: Pick<TxContext, "provider">,
   txs: readonly string[],
   wallets: readonly SigningWallet[],
   o: { onLanded?: (txHash: string, k: number) => void } = {},
 ): Promise<string[]> {
-  const hashes: string[] = [];
+  const holders = await holdersOf(wallets);
+  const signed: { tx: string; spent: Utxo[] }[] = [];
   for (const [k, tx] of txs.entries()) {
-    const txHash = await submitAndAwait(ctx, await signNeeded(ctx, tx, wallets));
+    try {
+      signed.push(await signedWith(ctx, tx, holders));
+    } catch (error) {
+      if (!(error instanceof MissingSignerError) || txs.length === 1) throw error;
+      throw new MissingSignerError(
+        error.missing,
+        `None of the ${txs.length} transactions was sent, as transaction ${k + 1} cannot be ` +
+          `signed. ${error.message}`,
+      );
+    }
+    for (const utxo of outputsOf(tx)) holders.known.set(refText(utxo), utxo);
+  }
+  const hashes: string[] = [];
+  for (const [k, { tx, spent }] of signed.entries()) {
+    const txHash = await submitAndAwait(ctx, tx, { spent });
     hashes.push(txHash);
     o.onLanded?.(txHash, k);
   }
