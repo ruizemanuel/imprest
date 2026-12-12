@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { YaciProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { boundHttp } from "./http.js";
+import { boundHttp, redactSecrets } from "./http.js";
 
 const STAKE = "stake_test17q47p4u2au0xy2sndx05q0tvf5r394rn7t8z2n7xs8u9srg7sryv0";
 const ACCOUNT = { pool_id: null, active: false, active_epoch: null, withdrawable_amount: 7 };
@@ -85,6 +85,41 @@ describe("the bounded writes of a provider", () => {
     const { provider, seen } = await indexer((_n, res) => answer(res, 500, {}));
     await expect(provider.submitTx(TX)).rejects.toMatch('"status":500');
     expect(seen()).toBe(1);
+  });
+});
+
+describe("an error shown to a person", () => {
+  it("redacts the API key from a Demeter host and from a bare key", () => {
+    const rest = ".cardano-preprod.blockfrost-m1.demeter.run";
+    expect(redactSecrets(`getaddrinfo ENOTFOUND dmtr_blockfrost1abc${rest}`)).toBe(
+      `getaddrinfo ENOTFOUND ***${rest}`,
+    );
+    expect(redactSecrets(`GET https://k3y${rest}/api/v0/blocks/latest`)).toBe(
+      `GET https://***${rest}/api/v0/blocks/latest`,
+    );
+    expect(redactSecrets("key dmtr_blockfrost1xyz9 rejected")).toBe("key dmtr_*** rejected");
+    expect(redactSecrets("a dmtr_utxorpc1q on a.b.demeter.run, and dmtr_x9 again")).toBe(
+      "a dmtr_*** on ***.b.demeter.run, and dmtr_*** again",
+    );
+    const untouched = "No UTxO at addr_test1qz... holds the wallet NFT";
+    expect(redactSecrets(untouched)).toBe(untouched);
+    expect(redactSecrets("GET https://demeter.run/docs failed")).toBe(
+      "GET https://demeter.run/docs failed",
+    );
+  });
+
+  it("redacts the secrets it is given wherever they appear, and ignores one under eight characters", () => {
+    const key = "blockfrostAbC123xyz9";
+    expect(redactSecrets(`GET failed, project_id ${key} invalid`, [key])).toBe(
+      "GET failed, project_id *** invalid",
+    );
+    expect(redactSecrets(`${key}/a?k=${key}`, [key])).toBe("***/a?k=***");
+    expect(redactSecrets("a+b.c*d? failed, a+b.c*d?", [" a+b.c*d? "])).toBe("*** failed, ***");
+    expect(redactSecrets("key abcdefgh12 inside abcdefgh", ["abcdefgh", "abcdefgh12"])).toBe(
+      "key *** inside ***",
+    );
+    expect(redactSecrets("key abcdefg and ", ["abcdefg", ""])).toBe("key abcdefg and ");
+    expect(redactSecrets(`project_id ${key} invalid`)).toBe(`project_id ${key} invalid`);
   });
 });
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import type { AccountDeployment } from "./account.js";
-import { accountFromJson, accountToJson } from "./deployment.js";
+import { ACCOUNT_FILE_VERSION, accountFromJson, accountToJson } from "./deployment.js";
 import { loadDeployment, saveDeployment } from "./node.js";
 import {
   ADDRESSES,
@@ -85,6 +85,7 @@ describe("the account file codec", () => {
     expect(json.networkId).toBe(0);
     expect(json.wallet.seed).toEqual({ txHash: "11".repeat(32), outputIndex: 2 });
     expect(Object.keys(json)).toEqual([
+      "version",
       "networkId",
       "quorum",
       "hotKey",
@@ -97,6 +98,19 @@ describe("the account file codec", () => {
       "refs",
       "retiredRefs",
     ]);
+  });
+
+  it("writes version 1 first and refuses a file without it or with another", () => {
+    expect(ACCOUNT_FILE_VERSION).toBe(1);
+    expect(accountToJson(deployment()).startsWith('{\n  "version": 1,\n')).toBe(true);
+    expect(() => accountFromJson(edited((j) => delete j.version))).toThrow(
+      /has no version.*reads version 1/,
+    );
+    for (const version of [0, 2, "1", null]) {
+      expect(() => accountFromJson(edited((j) => (j.version = version)))).toThrow(
+        new RegExp(`is version ${JSON.stringify(version)}.*reads version 1`),
+      );
+    }
   });
 
   it("keeps an account that has published nothing yet", () => {

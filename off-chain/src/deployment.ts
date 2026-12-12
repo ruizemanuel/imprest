@@ -12,6 +12,8 @@ import {
 } from "./data.js";
 import type { Quorum } from "./quorum.js";
 
+export const ACCOUNT_FILE_VERSION = 1;
+
 type Fields = Record<string, unknown>;
 
 const DECIMAL = /^(0|[1-9][0-9]*)$/;
@@ -250,8 +252,16 @@ function assertAgreeing(d: AccountDeployment): void {
   }
 }
 
+function assertVersion(version: unknown): void {
+  if (version === ACCOUNT_FILE_VERSION) return;
+  const found = version === undefined ? "has no version" : `is version ${show(version)}`;
+  throw new Error(`The account file ${found}; this build reads version ${ACCOUNT_FILE_VERSION}`);
+}
+
 function accountOf(value: unknown): AccountDeployment {
+  assertVersion(objectOf("", value).version);
   const fields = fieldsOf("", value, [
+    "version",
     "networkId",
     "quorum",
     "hotKey",
@@ -321,6 +331,7 @@ export function accountToJson(d: AccountDeployment): string {
   });
   return JSON.stringify(
     {
+      version: ACCOUNT_FILE_VERSION,
       networkId: d.networkId,
       quorum: { members: d.quorum.members, threshold: d.quorum.threshold },
       hotKey: d.hotKey,

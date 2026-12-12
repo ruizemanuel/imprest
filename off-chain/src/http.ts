@@ -4,6 +4,23 @@ export const WRITE_TIMEOUT_MS = 60_000;
 
 export type HttpLimits = { readTimeoutMs: number; tries: number; writeTimeoutMs: number };
 
+// A Demeter key can be the first label of the provider's host, and a network error repeats it.
+const DEMETER_HOST = /(?<![\w.-])[\w-]+((?:\.[\w-]+)*\.demeter\.run)(?![\w-])/gi;
+const DEMETER_KEY = /dmtr_[A-Za-z0-9]+/g;
+// A shorter secret would also match inside ordinary words.
+const MIN_SECRET_LENGTH = 8;
+
+export function redactSecrets(text: string, secrets: readonly string[] = []): string {
+  const known = secrets
+    .map((secret) => secret.trim())
+    .filter((secret) => secret.length >= MIN_SECRET_LENGTH)
+    .sort((a, b) => b.length - a.length);
+  return known
+    .reduce((rest, secret) => rest.replaceAll(secret, "***"), text)
+    .replace(DEMETER_HOST, "***$1")
+    .replace(DEMETER_KEY, "dmtr_***");
+}
+
 type HttpConfig = { method?: string; url?: string; tries?: number; timeout?: number };
 type HttpError = {
   code?: string;

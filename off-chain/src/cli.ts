@@ -1,6 +1,9 @@
+import { inspect } from "node:util";
+
 import type { AccountDeployment } from "./account.js";
 import { findValidator, hasBundledBlueprint } from "./blueprint.js";
 import { chainTime } from "./chain.js";
+import { redactSecrets } from "./http.js";
 import {
   createProvider,
   DEPLOYMENT_FILE,
@@ -73,6 +76,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
+  const text = err instanceof Error ? err.message : typeof err === "string" ? err : inspect(err);
+  console.error(redactSecrets(text, [process.env.DEMETER_API_KEY ?? ""]));
   process.exit(1);
 });
