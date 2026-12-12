@@ -206,11 +206,20 @@ export const MIN_PAY_WINDOW_MS = 60_000;
 export class PayWindowError extends Error {
   override readonly name = "PayWindowError";
 
-  constructor(
-    message: string,
-    readonly remainingMs: number,
-  ) {
-    super(message);
+  constructor(readonly remainingMs: number) {
+    const need = `${MIN_PAY_WINDOW_MS / 1000} s`;
+    const ends =
+      remainingMs <= 0
+        ? "has already ended"
+        : remainingMs < 1000
+          ? `ends in under a second, under the ${need} it needs to land`
+          : `ends in ${Math.floor(remainingMs / 1000)} s, under the ${need} it needs to land`;
+    super(
+      `The Pay's validity window ${ends}. If the last block is old, build it again after a new ` +
+        `block. A new block does not help when the current period ends in under ${need}, so ` +
+        "build it once the next period starts, nor when the policy's payroll startMargin is " +
+        `under ${need}, which caps the window of a Pay with payroll.`,
+    );
   }
 }
 
@@ -559,8 +568,9 @@ export async function createAccountTxs(
   ctx: TxContext,
   d: AccountDeployment,
   i: CreateAccountInput,
+  o: { vestingRef?: TxInput } = {},
 ): Promise<string[]> {
-  const prepared = await preparedAccount(ctx, d, i);
+  const prepared = await preparedAccount(ctx, d, i, o);
   await prepared.build(
     [prepared.quorumWitness(), mintingWallet(d, prepared.refs, valueOf(i.initialFunds))],
     [],
@@ -572,11 +582,17 @@ export async function prepareMigrationTxs(
   ctx: TxContext,
   next: AccountDeployment,
   i: CreateAccountInput,
+  o: { vestingRef?: TxInput } = {},
 ): Promise<string[]> {
-  return (await preparedAccount(ctx, next, i)).txs();
+  return (await preparedAccount(ctx, next, i, o)).txs();
 }
 
-async function preparedAccount(ctx: TxContext, d: AccountDeployment, i: CreateAccountInput) {
+async function preparedAccount(
+  ctx: TxContext,
+  d: AccountDeployment,
+  i: CreateAccountInput,
+  o: { vestingRef?: TxInput },
+) {
   const scripts = accountScripts(d);
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const { params } = await builder.chain();
@@ -585,7 +601,11 @@ async function preparedAccount(ctx: TxContext, d: AccountDeployment, i: CreateAc
   const keeping = (reserved: TxInput[]) => (utxo: Utxo) =>
     !reserved.some((ref) => sameRef(ref, utxo));
 
-  let stored: TxInput | undefined = (await storedVestingReference(ctx, d.networkId))?.input;
+  let stored: TxInput | undefined = (
+    o.vestingRef !== undefined
+      ? await hintedVestingReference(ctx, o.vestingRef)
+      : await storedVestingReference(ctx, d.networkId)
+  )?.input;
   if (stored === undefined) {
     const { built, refs } = await publishReferenceScripts(ctx, [vestingScript()], {
       after: [...chain],
@@ -749,6 +769,21 @@ async function storedVestingReference(
   return stored.find((utxo) => utxo.output.scriptHash === hash);
 }
 
+function holdingVesting(utxo: UTxO): UTxO {
+  const hash = scriptHash(vestingScript());
+  if (utxo.output.scriptHash !== hash) {
+    const { txHash, outputIndex } = utxo.input;
+    throw new Error(
+      `${txHash}#${outputIndex} does not hold the linear_vesting reference script ${hash}`,
+    );
+  }
+  return utxo;
+}
+
+async function hintedVestingReference(ctx: TxContext, hint: TxInput): Promise<UTxO> {
+  return holdingVesting((await fetchReferenceUtxos(ctx, [hint]))[0]!);
+}
+
 function signableBy(
   hotKey: string,
   walletConfig: { members: string[]; threshold: number },
@@ -776,14 +811,7 @@ function checkedOutput(what: string, part: OutputPart, lovelace: bigint, params:
 // stale block leaves less than the window's length to land in.
 function assertPayWindowOpen(until: number): void {
   const remainingMs = until - Date.now();
-  if (remainingMs >= MIN_PAY_WINDOW_MS) return;
-  const left = Math.max(0, Math.floor(remainingMs / 1000));
-  throw new PayWindowError(
-    `The Pay's validity window ends in ${left} s, under the ${MIN_PAY_WINDOW_MS / 1000} s it ` +
-      "needs to land: the last block is old or the period is about to end, so build it again " +
-      "after a new block",
-    remainingMs,
-  );
+  if (remainingMs < MIN_PAY_WINDOW_MS) throw new PayWindowError(remainingMs);
 }
 
 export async function buildPay(
@@ -1123,6 +1151,7 @@ export async function buildClaim(
   vestingUtxo: UTxO,
   employee: TxWallet,
   now?: number,
+  o: { vestingRef?: TxInput } = {},
 ): Promise<BuiltTx> {
   const datum = vestingDatumOf(vestingUtxo);
   if (datum.beneficiary.kind !== "key") {
@@ -1139,7 +1168,10 @@ export async function buildClaim(
   if (datum.vesting.every((asset) => vested(asset) === 0n)) {
     throw new Error(`Nothing has vested at ${validFrom}: the vesting starts at ${datum.startTime}`);
   }
-  const reference = await storedVestingReference(ctx, networkId);
+  const reference =
+    o.vestingRef !== undefined
+      ? await hintedVestingReference(ctx, o.vestingRef)
+      : await storedVestingReference(ctx, networkId);
   if (reference === undefined) {
     throw new Error(
       "The linear_vesting reference script is not at script_store " +
@@ -1194,7 +1226,7 @@ export async function buildCancel(
         `${datum.recoveryTime}`,
     );
   }
-  const [reference] = await referenceUtxos(ctx, d, ["vesting"]);
+  const reference = holdingVesting((await referenceUtxos(ctx, d, ["vesting"]))[0]!);
   const rewards = await rewardBalance(ctx, quorumRewardAddress(d.quorum, d.networkId));
   const { params } = await builder.chain();
   const recovered = totalValue([vestingUtxo]);
@@ -1204,7 +1236,7 @@ export async function buildCancel(
       throughReference(
         cancelParts({ vestingUtxo, datum, validFrom, authorizer: QUORUM_AUTHORIZER }),
         vestingUtxo,
-        reference!,
+        reference,
         cancelRedeemer(),
       ),
       quorumWitnessParts(d.quorum, d.networkId, rewards),

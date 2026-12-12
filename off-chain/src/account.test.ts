@@ -174,6 +174,25 @@ it("warns when the payroll start margin is under five minutes", () => {
   expect(configWarnings(noEmployees, OTHER_KEY)).toEqual([]);
 });
 
+it("says when a Pay's window has already ended, and names the causes a new block does not fix", () => {
+  const open = new PayWindowError(59_000);
+  expect(open.remainingMs).toBe(59_000);
+  expect(open.message).toMatch(
+    /^The Pay's validity window ends in 59 s, under the 60 s it needs to land\. /,
+  );
+  expect(new PayWindowError(400).message).toMatch(/window ends in under a second/);
+  for (const remainingMs of [0, -1_000]) {
+    expect(new PayWindowError(remainingMs).message).toMatch(
+      /^The Pay's validity window has already ended\. /,
+    );
+  }
+  for (const { message } of [open, new PayWindowError(-1_000)]) {
+    expect(message).toMatch(/build it again after a new block/);
+    expect(message).toMatch(/the current period ends in under 60 s/);
+    expect(message).toMatch(/the policy's payroll startMargin is under 60 s/);
+  }
+});
+
 const QUORUM: Quorum = { members: ["a1", "a2", "a3"].map((b) => b.repeat(28)), threshold: 2 };
 
 function offlineLedger() {
@@ -823,6 +842,110 @@ describe("a cancel built offline", () => {
     expect(toPayer.map(({ tokens }) => tokens)).toEqual(toPayer.map(() => ({})));
     const change = toPayer.reduce((sum, { lovelace }) => sum + lovelace, 0n);
     expect(fromPayer - change).toBe(BigInt(body.fee()));
+  }, 120_000);
+});
+
+describe("the linear_vesting reference found from a hint", () => {
+  const vesting = vestingScript();
+  const HINT = { txHash: "e9".repeat(32), outputIndex: 0 };
+  const ELSEWHERE = { txHash: "e8".repeat(32), outputIndex: 2 };
+  const notVesting = new RegExp(
+    `${ELSEWHERE.txHash}#2 does not hold the linear_vesting reference script`,
+  );
+
+  async function hinted() {
+    const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    ledger.registered.add(quorumRewardAddress(QUORUM, 0));
+    ledger.registered.add(serializeRewardAddress(allQuorumScript(QUORUM).hash, true, 0));
+    ledger.utxos.push(
+      toMeshUtxo({
+        ...HINT,
+        address: scriptStoreAddress(0),
+        value: { lovelace: 30n * ONE_ADA },
+        script: { type: "plutus", version: "V3", code: vesting.code, hash: scriptHash(vesting) },
+      }),
+      {
+        input: ELSEWHERE,
+        output: {
+          address: scriptStoreAddress(0),
+          amount: [{ unit: "lovelace", quantity: "9000000" }],
+          scriptHash: "00".repeat(28),
+        },
+      },
+    );
+    const listing = ledger.provider.fetchAddressUTxOs.bind(ledger.provider);
+    Object.assign(ledger.provider, {
+      fetchAddressUTxOs: async (address: string, asset?: string) => {
+        if (address === scriptStoreAddress(0)) throw new Error("script_store was listed");
+        return listing(address, asset);
+      },
+    });
+    const d = await planAccount(ctx, input);
+    const payerKey = deserializeAddress(await ctx.payer.getChangeAddress()).pubKeyHash;
+    const datum: VestingDatum = {
+      beneficiary: { kind: "key", hash: payerKey },
+      locker: d.budgetParams.quorum,
+      vesting: [{ policyId: "", assetName: "", total: 5n * ONE_ADA }],
+      startTime: START,
+      endTime: START + DAY,
+      recoveryTime: START + 2 * DAY,
+    };
+    const locked: UTxO = {
+      input: { txHash: "ab".repeat(32), outputIndex: 0 },
+      output: {
+        address: vestingScriptAddress(0),
+        amount: [{ unit: "lovelace", quantity: String(5n * ONE_ADA) }],
+        plutusData: serializeData(vestingDatumToData(datum)),
+      },
+    };
+    ledger.utxos.push(locked);
+    return { ctx, input, d, datum, locked };
+  }
+
+  const referenced = (txHex: string) =>
+    (core.deserializeTx(txHex).body().referenceInputs()?.values() ?? []).map(
+      (i) => `${i.transactionId()}#${Number(i.index())}`,
+    );
+
+  it("finds the vesting reference from its hint without listing script_store", async () => {
+    const { ctx, input, d, locked } = await hinted();
+    const txs = await createAccountTxs(ctx, d, input, { vestingRef: HINT });
+    expect(txs).toHaveLength(4);
+    expect(d.refs.vesting).toEqual(HINT);
+
+    const claim = await buildClaim(ctx, locked, ctx.payer, START + DAY / 2, { vestingRef: HINT });
+    expect(referenced(claim.tx)).toEqual([`${HINT.txHash}#0`]);
+    await expect(buildClaim(ctx, locked, ctx.payer, START + DAY / 2)).rejects.toThrow(
+      /script_store was listed/,
+    );
+  }, 120_000);
+
+  it("refuses a vesting hint that points at an output without linear_vesting, or at none", async () => {
+    const { ctx, input, d, locked } = await hinted();
+    await expect(createAccountTxs(ctx, d, input, { vestingRef: ELSEWHERE })).rejects.toThrow(
+      notVesting,
+    );
+    expect(d.refs).toEqual({});
+    const at = START + DAY / 2;
+    await expect(
+      buildClaim(ctx, locked, ctx.payer, at, { vestingRef: ELSEWHERE }),
+    ).rejects.toThrow(notVesting);
+    const missing = { txHash: "e7".repeat(32), outputIndex: 0 };
+    await expect(buildClaim(ctx, locked, ctx.payer, at, { vestingRef: missing })).rejects.toThrow(
+      `Reference script UTxO ${missing.txHash}#0 not found on chain`,
+    );
+  }, 120_000);
+
+  it("buildCancel refuses an account whose vesting reference does not hold linear_vesting", async () => {
+    const { ctx, d, datum, locked } = await hinted();
+    d.refs.vesting = ELSEWHERE;
+    await expect(buildCancel(ctx, d, locked, datum.recoveryTime + DAY)).rejects.toThrow(
+      notVesting,
+    );
+    d.refs.vesting = HINT;
+    await expect(buildCancel(ctx, d, locked, datum.recoveryTime + DAY)).resolves.toBeTypeOf(
+      "string",
+    );
   }, 120_000);
 });
 
