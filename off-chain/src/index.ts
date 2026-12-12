@@ -5,6 +5,7 @@ export * from "./chain.js";
 export * from "./data.js";
 export * from "./deployment.js";
 export * from "./http.js";
+export * from "./inputs.js";
 export * from "./limits.js";
 export * from "./params.js";
 export * from "./quorum.js";

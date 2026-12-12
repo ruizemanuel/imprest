@@ -1,23 +1,23 @@
 import type { Credential } from "@contracts-library/meshjs";
-import { core, type TxInput } from "@meshsdk/core";
+import type { TxInput } from "@meshsdk/core";
 
 import type { AccountDeployment, RefName } from "./account.js";
+import type { AssetAmount, AssetClass, BudgetParams, DepositParams } from "./data.js";
 import {
-  type AssetAmount,
-  type AssetClass,
-  type BudgetParams,
-  checkedAssetName,
-  checkedHash,
-  type DepositParams,
-} from "./data.js";
-import type { Quorum } from "./quorum.js";
+  addressOf,
+  bigintOf,
+  field,
+  hashOf,
+  integerOf,
+  item,
+  listOf,
+  nameOf,
+  parsedJson,
+  show,
+  strictJson,
+} from "./json.js";
 
 export const ACCOUNT_FILE_VERSION = 1;
-
-type Fields = Record<string, unknown>;
-
-const DECIMAL = /^(0|[1-9][0-9]*)$/;
-const TX_HASH = /^[0-9a-f]{64}$/;
 
 const REF_NAMES: Record<RefName, true> = {
   wallet: true,
@@ -28,103 +28,10 @@ const REF_NAMES: Record<RefName, true> = {
   vesting: true,
 };
 
-const show = (value: unknown): string => JSON.stringify(value) ?? String(value);
-
-const field = (path: string, name: string): string => (path === "" ? name : `${path}.${name}`);
-const item = (path: string, index: number): string => `${path}[${index}]`;
-
-const hashOf = (path: string, value: unknown): string => checkedHash(path, value as string);
-const nameOf = (path: string, value: unknown): string => checkedAssetName(path, value as string);
-
-function objectOf(path: string, value: unknown): Fields {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    const what = path === "" ? "The account" : path;
-    throw new Error(`${what} must be a JSON object, got ${show(value)}`);
-  }
-  return value as Fields;
-}
-
-function fieldsOf(path: string, value: unknown, names: readonly string[]): Fields {
-  const fields = objectOf(path, value);
-  for (const name of names) {
-    if (!Object.hasOwn(fields, name)) throw new Error(`${field(path, name)} is missing`);
-  }
-  for (const name of Object.keys(fields)) {
-    if (!names.includes(name)) throw new Error(`${field(path, name)} is not a field of an account`);
-  }
-  return fields;
-}
-
-function listOf(path: string, value: unknown): unknown[] {
-  if (!Array.isArray(value)) throw new Error(`${path} must be a list, got ${show(value)}`);
-  return value;
-}
-
-function integerOf(path: string, value: unknown, min: number): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) {
-    throw new Error(`${path} must be a whole number of at least ${min}, got ${show(value)}`);
-  }
-  return value;
-}
-
-function bigintOf(path: string, value: unknown): bigint {
-  if (typeof value !== "string" || !DECIMAL.test(value)) {
-    throw new Error(`${path} must be a decimal string, got ${show(value)}`);
-  }
-  return BigInt(value);
-}
-
-function addressOf(path: string, value: unknown, networkId: 0 | 1): string {
-  let found: number;
-  try {
-    found = core.Address.fromBech32(value as string).getNetworkId();
-  } catch {
-    throw new Error(`${path} must be a bech32 address, got ${show(value)}`);
-  }
-  if (found !== networkId) {
-    throw new Error(`${path} is on network ${found}, but the account is on network ${networkId}`);
-  }
-  return value as string;
-}
-
-function txInputOf(path: string, value: unknown): TxInput {
-  const fields = fieldsOf(path, value, ["txHash", "outputIndex"]);
-  const { txHash } = fields;
-  if (typeof txHash !== "string" || !TX_HASH.test(txHash)) {
-    throw new Error(
-      `${field(path, "txHash")} must be 32 bytes of lowercase hex, got ${show(txHash)}`,
-    );
-  }
-  return { txHash, outputIndex: integerOf(field(path, "outputIndex"), fields.outputIndex, 0) };
-}
-
-function credentialOf(path: string, value: unknown): Credential {
-  const fields = fieldsOf(path, value, ["kind", "hash"]);
-  const { kind } = fields;
-  if (kind !== "key" && kind !== "script") {
-    throw new Error(`${field(path, "kind")} must be "key" or "script", got ${show(kind)}`);
-  }
-  return { kind, hash: hashOf(field(path, "hash"), fields.hash) };
-}
-
-function quorumOf(path: string, value: unknown): Quorum {
-  const fields = fieldsOf(path, value, ["members", "threshold"]);
-  const membersPath = field(path, "members");
-  const members = listOf(membersPath, fields.members).map((member, k) =>
-    hashOf(item(membersPath, k), member),
-  );
-  if (members.length === 0) throw new Error(`${membersPath} must not be empty`);
-  if (new Set(members).size !== members.length) {
-    throw new Error(`${membersPath} must not repeat a key`);
-  }
-  const threshold = integerOf(field(path, "threshold"), fields.threshold, 1);
-  if (threshold > members.length) {
-    throw new Error(
-      `${field(path, "threshold")} must be at most the ${members.length} members, got ${threshold}`,
-    );
-  }
-  return { members, threshold };
-}
+const { objectOf, fieldsOf, txInputOf, credentialOf, quorumOf } = strictJson(
+  "an account",
+  "The account",
+);
 
 function settingsOf(path: string, value: unknown): { seed: TxInput; scriptHash: string } {
   const fields = fieldsOf(path, value, ["seed", "scriptHash"]);
@@ -304,13 +211,7 @@ function accountOf(value: unknown): AccountDeployment {
 }
 
 export function accountFromJson(json: string): AccountDeployment {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch (error) {
-    throw new Error(`The account is not valid JSON: ${(error as Error).message}`);
-  }
-  return accountOf(parsed);
+  return accountOf(parsedJson(json, "The account"));
 }
 
 const txInputToJson = ({ txHash, outputIndex }: TxInput) => ({ txHash, outputIndex });
