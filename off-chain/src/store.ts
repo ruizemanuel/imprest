@@ -20,6 +20,7 @@ export async function publishReferenceScripts(
   scripts: PlutusScript[],
   { address, ...options }: PublishOptions = {},
 ): Promise<{ built: BuiltTx; refs: TxInput[] }> {
+  if (scripts.length === 0) throw new Error("There are no scripts to publish: pass at least one");
   const networkId = networkConfig(ctx.network).networkId === 1 ? 1 : 0;
   const at = address ?? scriptStoreAddress(networkId);
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
