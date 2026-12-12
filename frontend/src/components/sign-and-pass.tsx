@@ -1,18 +1,22 @@
 "use client";
 
+import { resolveTxHash } from "@meshsdk/core";
 import {
   type AccountDeployment,
   describeError,
   envelopeToJson,
+  type ResolvedInput,
+  resolveInputs,
   signAsMember,
+  SpendsOwnFundsError,
   submitSigned,
   type TxEnvelope,
 } from "imprest-off-chain";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { browserProvider, sending } from "@/lib/chain";
 import { clockText, timeText } from "@/lib/format";
-import { type EnvelopeView, envelopeFileName, passState, readEnvelope } from "@/lib/quorum-view";
+import { type EnvelopeView, envelopeFileName, ownSpendNote, passState, readEnvelope } from "@/lib/quorum-view";
 import { ACCOUNT_CHANGED, isAccountChange, sendFailure } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
@@ -23,6 +27,7 @@ import { Landed, Unsure, WalletConnect } from "./wallet-connect";
 type Step =
   | { kind: "idle"; problem?: string }
   | { kind: "signing" }
+  | { kind: "own-funds"; note: string }
   | { kind: "sending" }
   | { kind: "unsure"; txHash: string; message: string }
   | { kind: "landed"; txHash: string; applyAfter?: number };
@@ -55,6 +60,7 @@ export function SignAndPass({
   const [view, setView] = useState<EnvelopeView | undefined>(undefined);
   const [readProblem, setReadProblem] = useState<string | undefined>(undefined);
   const [step, setStep] = useState<Step>({ kind: "idle" });
+  const inputsRead = useRef(new Map<string, readonly ResolvedInput[]>());
   const current = queue[0];
 
   useEffect(() => {
@@ -63,7 +69,16 @@ export function SignAndPass({
       setView(undefined);
       return;
     }
-    readEnvelope(envelopeToJson(current), d).then(
+    const resolved = async (): Promise<readonly ResolvedInput[]> => {
+      const txHash = resolveTxHash(current.tx);
+      const known = inputsRead.current.get(txHash);
+      if (known !== undefined) return known;
+      const read = await resolveInputs(visitor, current.tx).catch(() => undefined);
+      if (read === undefined) return [];
+      inputsRead.current.set(txHash, read);
+      return read;
+    };
+    resolved().then((inputs) => readEnvelope(envelopeToJson(current), d, inputs)).then(
       (read) => {
         if (stale) return;
         setView(read);
@@ -78,7 +93,7 @@ export function SignAndPass({
     return () => {
       stale = true;
     };
-  }, [current, d]);
+  }, [current, d, visitor]);
 
   const load = async (text: string) => {
     setStep({ kind: "idle" });
@@ -92,15 +107,17 @@ export function SignAndPass({
     }
   };
 
-  const sign = async () => {
+  const sign = async (spendOwn = false) => {
     if (connected === undefined || current === undefined) return;
     setStep({ kind: "signing" });
     try {
-      const { tx } = await signAsMember(connected.api, current.tx, d.quorum);
+      const { tx } = await signAsMember(connected.api, current.tx, d.quorum, { spendOwn });
       setQueue([{ ...current, tx }, ...queue.slice(1)]);
       setStep({ kind: "idle" });
     } catch (error) {
-      if (isAccountChange(error)) {
+      if (error instanceof SpendsOwnFundsError) {
+        setStep({ kind: "own-funds", note: ownSpendNote(error) });
+      } else if (isAccountChange(error)) {
         disconnect(ACCOUNT_CHANGED);
         setStep({ kind: "idle" });
       } else setStep({ kind: "idle", problem: describeError(error) });
@@ -124,7 +141,7 @@ export function SignAndPass({
   };
 
   const state = view === undefined || now === undefined ? undefined : passState(view, connected?.key, now);
-  const busy = step.kind === "signing" || step.kind === "sending";
+  const busy = step.kind === "signing" || step.kind === "sending" || step.kind === "own-funds";
 
   return (
     <section className="wallet-form" aria-labelledby="pass-title">
@@ -255,6 +272,19 @@ export function SignAndPass({
             <p className="problem" role="alert">
               {step.problem}
             </p>
+          ) : null}
+          {step.kind === "own-funds" ? (
+            <div role="alert">
+              <p className="warning">{step.note}</p>
+              <p className="actions">
+                <button type="button" className="button" onClick={() => void sign(true)}>
+                  Sign and pay from this wallet
+                </button>
+                <button type="button" className="button-quiet" onClick={() => setStep({ kind: "idle" })}>
+                  Do not sign
+                </button>
+              </p>
+            </div>
           ) : null}
           <p className="actions">
             <button type="button" className="button" disabled={busy || state?.canSign !== true} onClick={() => void sign()}>

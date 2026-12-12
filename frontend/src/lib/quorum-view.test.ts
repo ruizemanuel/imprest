@@ -9,6 +9,7 @@ import {
   draftOf,
   type EnvelopeView,
   envelopeFileName,
+  ownSpendNote,
   passState,
   readEnvelope,
   reviewDraft,
@@ -151,11 +152,32 @@ describe("an envelope passed between members", () => {
     const view = await readEnvelope(envelopeToJson(envelope()), d);
     expect(view.headline).toBe("A transaction the account file does not describe.");
     expect(view.details).toContain("Network fee: 0 ADA.");
+    expect(view.details.indexOf("Inputs:")).toBeLessThan(view.details.indexOf("Outputs:"));
     expect(view.signed).toEqual([]);
     expect(view.missing).toEqual([FIRST, SECOND, THIRD]);
     expect([view.threshold, view.enough]).toEqual([2, false]);
     expect(view.validUntil).toBe(timeAt("preprod", 100_000_000));
     expect(envelopeFileName(view)).toBe(`other-${view.txHash.slice(0, 8)}.json`);
+  });
+
+  it("says what leaves the connected wallet when a transaction spends its outputs", () => {
+    const ref = `${"ab".repeat(32)}#0`;
+    const tUsd = { policyId: TEST_USD.slice(0, 56), assetName: TEST_USD.slice(56) };
+    const note = ownSpendNote({
+      refs: [ref, `${"ab".repeat(32)}#1`],
+      leaves: [
+        { asset: { policyId: "", assetName: "" }, amount: 1_250_000n },
+        { asset: tUsd, amount: 40n },
+      ],
+    });
+    expect(note).toBe(
+      "Signing this transaction also pays from the connected wallet: it spends 2 of this wallet's outputs, " +
+        "and 1.25 ADA, 40 TestUSD leave it, on top of its signature for the quorum. Sign it only if you " +
+        "built it or agree to that payment.",
+    );
+    expect(ownSpendNote({ refs: [ref], leaves: [] })).toContain(
+      "it spends one of this wallet's outputs, and nothing leaves it beyond what comes back,",
+    );
   });
 
   it("refuses an envelope for another network or another account", async () => {

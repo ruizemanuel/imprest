@@ -9,7 +9,9 @@ import {
   formatTxSummary,
   type PolicyConfig,
   policyConfigFromText,
+  type ResolvedInput,
   signatureProgress,
+  type SpendsOwnFundsError,
   type TxEnvelope,
   type TxSummary,
   txValidUntil,
@@ -231,12 +233,16 @@ export type EnvelopeView = {
   validUntil?: number;
 };
 
-export async function readEnvelope(text: string, d: AccountDeployment): Promise<EnvelopeView> {
+export async function readEnvelope(
+  text: string,
+  d: AccountDeployment,
+  resolved: readonly ResolvedInput[] = [],
+): Promise<EnvelopeView> {
   const envelope = envelopeFromJson(text);
   if (envelope.network !== "preprod") {
     throw new Error(`This file is a transaction for ${envelope.network}, and this page works on preprod.`);
   }
-  const summary = envelopeSummary(envelope, d, "preprod");
+  const summary = envelopeSummary(envelope, d, "preprod", resolved);
   const [headline = "", ...details] = formatTxSummary(summary).split("\n");
   const progress = await signatureProgress(envelope.tx, d.quorum);
   const validUntil = txValidUntil(envelope.tx, "preprod");
@@ -249,6 +255,18 @@ export async function readEnvelope(text: string, d: AccountDeployment): Promise<
     ...progress,
     ...(validUntil === undefined ? {} : { validUntil }),
   };
+}
+
+export function ownSpendNote({ refs, leaves }: Pick<SpendsOwnFundsError, "refs" | "leaves">): string {
+  const outputs =
+    refs.length === 1 ? "one of this wallet's outputs" : `${refs.length} of this wallet's outputs`;
+  const amounts = leaves.map(amountView).map(({ quantity, asset }) => `${quantity} ${asset}`);
+  const leaving =
+    amounts.length === 0 ? "nothing leaves it beyond what comes back" : `${amounts.join(", ")} leave it`;
+  return (
+    `Signing this transaction also pays from the connected wallet: it spends ${outputs}, and ${leaving}, ` +
+    "on top of its signature for the quorum. Sign it only if you built it or agree to that payment."
+  );
 }
 
 export type PassState = {
