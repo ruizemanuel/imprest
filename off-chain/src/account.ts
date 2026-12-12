@@ -1462,17 +1462,6 @@ export async function proposePolicy(
 ): Promise<SettingsProposal> {
   const problems = configProblems(config);
   if (problems.length > 0) throw new ConfigInvalidError(problems);
-  return proposePolicyUnchecked(ctx, d, config, now, ttlMs);
-}
-
-// Skips configProblems, so a test can show policy_settings refusing what that check catches.
-export async function proposePolicyUnchecked(
-  ctx: TxContext,
-  d: AccountDeployment,
-  config: PolicyConfig,
-  now?: number,
-  ttlMs?: number,
-): Promise<SettingsProposal> {
   assertConfigWithinLimits(config);
   const window = proposeTtlMs(ctx, ttlMs);
   return proposeSettings(ctx, d, "policySettings", policyConfigToData(config), window, now);

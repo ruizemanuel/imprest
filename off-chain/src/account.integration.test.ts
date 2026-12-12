@@ -26,7 +26,7 @@ import {
   type UTxO,
   type YaciProvider,
 } from "@meshsdk/core";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   type AccountDeployment,
@@ -50,14 +50,13 @@ import {
   prepareMigrationTxs,
   proposeAccountConfig,
   proposePolicy,
-  proposePolicyUnchecked,
   publishInstanceTx,
   type SettingsProposal,
   submitAccountTx,
   totalValue,
 } from "./account.js";
 import { feeForCap, type Payment, periodEnd } from "./accounting.js";
-import { ConfigInvalidError } from "./checks.js";
+import { ConfigInvalidError, configProblems } from "./checks.js";
 import {
   chainTime,
   DEVNET_PROPOSE_TTL_MS,
@@ -97,6 +96,13 @@ import {
 } from "./testing/devnet.js";
 import { ADA, certificatesOf } from "./testing/fixture.js";
 import { minFee, StaleAccountError } from "./txbuild.js";
+
+// The mirror of config_valid is turned off for one call below, so the validator's own refusal
+// of the same configs stays tested.
+vi.mock("./checks.js", async (importOriginal) => {
+  const checks = await importOriginal<typeof import("./checks.js")>();
+  return { ...checks, configProblems: vi.fn(checks.configProblems) };
+});
 
 const ONE_ADA = 1_000_000n;
 const DAY = 86_400_000;
@@ -941,7 +947,8 @@ const settingsNfts = (d: AccountDeployment) =>
 
       for (const config of [duplicatedPayee, capBelowFee]) {
         await expect(proposePolicy(governing, d, config)).rejects.toBeInstanceOf(ConfigInvalidError);
-        await expect(proposePolicyUnchecked(governing, d, config)).rejects.toMatchObject({
+        vi.mocked(configProblems).mockReturnValueOnce([]);
+        await expect(proposePolicy(governing, d, config)).rejects.toMatchObject({
           code: "EVALUATION_FAILED",
           part: "spend",
           message: expect.stringContaining(policyId),
