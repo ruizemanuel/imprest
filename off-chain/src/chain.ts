@@ -35,7 +35,7 @@ export async function chainTime(fetcher: IFetcher): Promise<number> {
   return Number(block.time) * 1000;
 }
 
-function isNotFound(error: unknown): boolean {
+export function isNotFound(error: unknown): boolean {
   if (typeof error === "object" && error !== null) {
     return (error as { status?: unknown }).status === 404;
   }

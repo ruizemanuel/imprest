@@ -1876,7 +1876,10 @@ export async function buildMigrate(
   return built.tx;
 }
 
-export async function submitAccountTx(ctx: TxContext, signedTx: string): Promise<string> {
+export async function submitAccountTx(
+  ctx: Pick<TxContext, "provider">,
+  signedTx: string,
+): Promise<string> {
   const inputs = core
     .deserializeTx(signedTx)
     .body()

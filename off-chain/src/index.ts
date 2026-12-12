@@ -11,4 +11,5 @@ export * from "./quorum.js";
 export * from "./scripts.js";
 export * from "./status.js";
 export * from "./store.js";
+export * from "./submit.js";
 export * from "./txbuild.js";

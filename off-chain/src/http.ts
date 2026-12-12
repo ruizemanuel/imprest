@@ -1,6 +1,7 @@
 export const READ_TIMEOUT_MS = 15_000;
 export const READ_TRIES = 3;
 export const WRITE_TIMEOUT_MS = 60_000;
+export const UNKNOWN_OUTCOME = "the outcome is unknown";
 
 export type HttpLimits = { readTimeoutMs: number; tries: number; writeTimeoutMs: number };
 
@@ -78,11 +79,41 @@ export function boundHttp(provider: object, limits: Partial<HttpLimits> = {}): v
         const made = attempt - 1;
         error.message = isRead
           ? `${call}: no answer in ${readTimeoutMs} ms after ${made} ${made === 1 ? "try" : "tries"}`
-          : `${call}: no answer in ${writeTimeoutMs} ms; the outcome is unknown and a transaction ` +
+          : `${call}: no answer in ${writeTimeoutMs} ms; ${UNKNOWN_OUTCOME} and a transaction ` +
             "may have been accepted, so check the chain before sending it again";
         error.request = undefined;
       }
       return Promise.reject(error);
     });
   }
+}
+
+function jsonOf(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+// Mesh's providers throw the JSON text of an HTTP error, response headers included.
+export function describeError(error: unknown): string {
+  const text =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : (JSON.stringify(error) ?? String(error));
+  const parsed = jsonOf(text);
+  if (typeof parsed !== "object" || parsed === null) return text;
+  const { status, data, message } = parsed as Record<string, unknown>;
+  if (typeof status === "number") {
+    if (typeof data === "string" && data !== "") return `HTTP ${status}: ${data}`;
+    if (typeof data === "object" && data !== null) {
+      const said = (data as { message?: unknown }).message;
+      return `HTTP ${status}: ${typeof said === "string" ? said : JSON.stringify(data)}`;
+    }
+    return `HTTP ${status}`;
+  }
+  return typeof message === "string" ? message : text;
 }

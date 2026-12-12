@@ -194,7 +194,10 @@ export function replacingOne<K extends TxPart["kind"]>(
   return result;
 }
 
-export async function assertFresh(ctx: TxContext, inputs: TxInput[]): Promise<void> {
+export async function assertFresh(
+  ctx: Pick<TxContext, "provider">,
+  inputs: TxInput[],
+): Promise<void> {
   const unspentAt = new Map<string, Set<string>>();
   const spent: TxInput[] = [];
   for (const input of inputs) {

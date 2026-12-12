@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { YaciProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { boundHttp, redactSecrets } from "./http.js";
+import { boundHttp, describeError, redactSecrets, UNKNOWN_OUTCOME } from "./http.js";
 
 const STAKE = "stake_test17q47p4u2au0xy2sndx05q0tvf5r394rn7t8z2n7xs8u9srg7sryv0";
 const ACCOUNT = { pool_id: null, active: false, active_epoch: null, withdrawable_amount: 7 };
@@ -120,6 +120,23 @@ describe("an error shown to a person", () => {
     );
     expect(redactSecrets("key abcdefg and ", ["abcdefg", ""])).toBe("key abcdefg and ");
     expect(redactSecrets(`project_id ${key} invalid`)).toBe(`project_id ${key} invalid`);
+  });
+
+  it("reads the status and the message of an HTTP error that Mesh throws as JSON text", async () => {
+    const { provider } = await indexer((_n, res) =>
+      answer(res, 400, { status_code: 400, error: "Bad Request", message: "Mempool full" }),
+    );
+    const refused = await provider.submitTx(TX).catch((error: unknown) => error);
+    expect(describeError(refused)).toBe("HTTP 400: Mempool full");
+
+    const timedOut = await (await indexer(() => {})).provider.submitTx(TX).catch((e: unknown) => e);
+    expect(describeError(timedOut)).toMatch(/^POST \/tx\/submit: no answer in 400 ms; /);
+    expect(describeError(timedOut)).toContain(UNKNOWN_OUTCOME);
+
+    expect(describeError(JSON.stringify({ data: "", headers: {}, status: 401 }))).toBe("HTTP 401");
+    expect(describeError(JSON.stringify({ data: "busy", status: 503 }))).toBe("HTTP 503: busy");
+    expect(describeError(new Error("plain"))).toBe("plain");
+    expect(describeError("not json")).toBe("not json");
   });
 });
 
