@@ -62,7 +62,7 @@ import {
 } from "./describe.js";
 import { waitUntil } from "./node.js";
 import { signInTurn } from "./quorum.js";
-import { submitSigned } from "./submit.js";
+import { SpendsOwnFundsError, submitSigned } from "./submit.js";
 import { cip30Of } from "./testing/cip30.js";
 import {
   canRunDevnet,
@@ -283,10 +283,12 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
     return settingsDatumFromCbor(plutusData!);
   }
 
-  async function signedInTurn(e: TxEnvelope, by: Funded[]): Promise<TxEnvelope> {
+  async function signedInTurn(e: TxEnvelope, by: Funded[], builder?: Funded): Promise<TxEnvelope> {
     let passed = passOn(e);
     for (const member of by) {
-      const { tx, key } = await signAsMember(cip30Of(member.wallet), passed.tx, d.quorum);
+      const { tx, key } = await signAsMember(cip30Of(member.wallet), passed.tx, d.quorum, {
+        spendOwn: member === builder,
+      });
       expect(key).toBe(member.keyHash);
       passed = passOn({ ...passed, tx });
     }
@@ -308,7 +310,19 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
     expect(envelopeSummary(passOn(envelope), d, ctx.network).action).toBe("propose-account");
     expect(await signatureProgress(envelope.tx, d.quorum)).toMatchObject({ signed: [], enough: false });
 
-    const byFirst = await signedInTurn(envelope, [first!]);
+    const asked = await signAsMember(cip30Of(first!.wallet), envelope.tx, d.quorum).catch(
+      (e: unknown) => e,
+    );
+    expect(asked).toBeInstanceOf(SpendsOwnFundsError);
+    expect((asked as SpendsOwnFundsError).key).toBe(first!.keyHash);
+    const leaves = (asked as SpendsOwnFundsError).leaves;
+    expect(leaves.map(({ asset }) => asset)).toEqual([ADA]);
+    expect(leaves[0]!.amount).toBeGreaterThanOrEqual(core.deserializeTx(envelope.tx).body().fee());
+    await expect(signAsMember(cip30Of(second!.wallet), envelope.tx, d.quorum)).resolves.toMatchObject({
+      key: second!.keyHash,
+    });
+
+    const byFirst = await signedInTurn(envelope, [first!], first);
     await expect(submitSigned(ctx, byFirst.tx, { network: ctx.network })).rejects.toThrow(
       "Nothing was sent. The quorum's script still needs more signatures",
     );
@@ -333,6 +347,7 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
     const applying = await signedInTurn(
       { ...envelope, action: "apply-account", tx: apply, applyAfter: undefined },
       [second!, first!],
+      first,
     );
     await landed(await submitSigned(ctx, applying.tx, { network: ctx.network }));
     const after = await accountConfig();
@@ -361,6 +376,7 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
         applyAfter: proposal.applyAfter,
       },
       [first!, second!],
+      first,
     );
     const until = txValidUntil(signed.tx, ctx.network)!;
     await waitUntil(provider, until);

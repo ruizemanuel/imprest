@@ -3,7 +3,14 @@ import {
   vestingScriptAddress,
   type WalletConfig,
 } from "@contracts-library/meshjs";
-import { core, type NetworkInput, signedKeyHashes, timeAt } from "@meshsdk/core";
+import {
+  core,
+  type NetworkInput,
+  resolveTxHash,
+  signedKeyHashes,
+  timeAt,
+  type UTxO,
+} from "@meshsdk/core";
 
 import type { AccountDeployment } from "./account.js";
 import { isFrozen } from "./checks.js";
@@ -51,8 +58,23 @@ export type SettingsChange =
   | { settings: "account"; current: WalletConfig; next: WalletConfig | null }
   | { settings: "policy"; current: PolicyConfig; next: PolicyConfig | null };
 
+export type InputKind = "spend" | "collateral" | "reference";
+
+export type InputSummary = {
+  ref: string;
+  kind: InputKind;
+  address?: string;
+  role?: OutputRole;
+  value?: AssetAmount[];
+};
+
+export type ResolvedInput = { ref: string; address: string; value: AssetAmount[] };
+
+export type CloseCheck = "to-quorum" | "elsewhere" | "unread";
+
 export type TxSummary = {
   action: TxAction;
+  inputs: InputSummary[];
   outputs: { address: string; role: OutputRole; value: AssetAmount[] }[];
   withdrawals: { rewardAddress: string; amount: bigint }[];
   certificates: string[];
@@ -60,7 +82,8 @@ export type TxSummary = {
   validUntil?: number;
   requiredSigners: string[];
   fee: bigint;
-  settingsChange?: SettingsChange;
+  settingsChanges: SettingsChange[];
+  closeCheck?: CloseCheck;
 };
 
 export const ENVELOPE_NETWORKS = ["preprod", "preview", "mainnet"] as const;
@@ -113,6 +136,71 @@ function valueOf(value: core.Value): AssetAmount[] {
   return [{ asset: ADA, amount: value.coin() }, ...tokens];
 }
 
+export function resolvedOf(utxo: UTxO): ResolvedInput {
+  const tokens = utxo.output.amount
+    .filter(({ unit }) => unit !== "lovelace")
+    .map(({ unit, quantity }) => ({
+      asset: { policyId: unit.slice(0, 56), assetName: unit.slice(56) },
+      amount: BigInt(quantity),
+    }))
+    .sort((a, b) =>
+      a.asset.policyId + a.asset.assetName < b.asset.policyId + b.asset.assetName ? -1 : 1,
+    );
+  const lovelace = utxo.output.amount.find(({ unit }) => unit === "lovelace")?.quantity ?? "0";
+  return {
+    ref: refText(utxo.input),
+    address: utxo.output.address,
+    value: [{ asset: ADA, amount: BigInt(lovelace) }, ...tokens],
+  };
+}
+
+export function pendingOutputs(txHex: string): ResolvedInput[] {
+  const txHash = resolveTxHash(txHex);
+  return core
+    .deserializeTx(txHex)
+    .body()
+    .outputs()
+    .map((o, outputIndex) => ({
+      ref: refText({ txHash, outputIndex }),
+      address: o.address().toBech32(),
+      value: valueOf(o.amount()),
+    }));
+}
+
+const unitOf = ({ asset }: AssetAmount) => asset.policyId + asset.assetName;
+
+function totals(values: readonly AssetAmount[][]): Map<string, bigint> {
+  const sum = new Map<string, bigint>();
+  for (const value of values) {
+    for (const entry of value) sum.set(unitOf(entry), (sum.get(unitOf(entry)) ?? 0n) + entry.amount);
+  }
+  return sum;
+}
+
+export type OwnSpend = { refs: string[]; collateral: string[]; leaves: AssetAmount[] };
+
+export function ownSpend(txHex: string, own: readonly ResolvedInput[], key: string): OwnSpend {
+  const mine = new Map(own.map((input) => [input.ref, input]));
+  const body = core.deserializeTx(txHex).body();
+  const held = (inputs: readonly core.TransactionInput[]) =>
+    inputs.map(inputText).filter((ref) => mine.has(ref));
+  const refs = held(body.inputs().values());
+  const collateral = held(body.collateral()?.values() ?? []);
+  const out = totals(refs.map((ref) => mine.get(ref)!.value));
+  const back = totals(
+    body
+      .outputs()
+      .filter((o) => paymentKey(o.address().toBech32()) === key)
+      .map((o) => valueOf(o.amount())),
+  );
+  const leaves = [...out].flatMap(([unit, amount]) => {
+    const net = amount - (back.get(unit) ?? 0n);
+    const asset = { policyId: unit.slice(0, 56), assetName: unit.slice(56) };
+    return net > 0n ? [{ asset, amount: net }] : [];
+  });
+  return { refs, collateral, leaves };
+}
+
 function paymentKey(address: string): string | undefined {
   try {
     const payment = core.Address.fromBech32(address).getProps().paymentPart;
@@ -162,6 +250,7 @@ export function describeTx(
   txHex: string,
   d: AccountDeployment,
   network: NetworkInput = defaultNetwork(d.networkId),
+  resolved: readonly ResolvedInput[] = [],
 ): TxSummary {
   const body = core.deserializeTx(txHex).body();
   const { networkId } = d;
@@ -196,13 +285,11 @@ export function describeTx(
     script: o.scriptRef()?.hash(),
   }));
 
-  let settingsChange: SettingsChange | undefined;
-  for (const { address, datum } of raw) {
+  const settingsChanges = raw.flatMap(({ address, datum }) => {
     const settings = settingsAt.get(address);
-    if (settings !== undefined && datum !== undefined) {
-      settingsChange = settingsChangeOf(d, settings, datum);
-    }
-  }
+    return settings === undefined || datum === undefined ? [] : [settingsChangeOf(d, settings, datum)];
+  });
+  const settingsChange = settingsChanges.length === 1 ? settingsChanges[0] : undefined;
   const walletNft = d.wallet.scriptHash + d.wallet.tokenName;
   const settingsBurned = [d.accountSettings.scriptHash, d.policySettings.scriptHash].some(
     (policy) => minted.get(policy + SETTINGS_TOKEN_NAME) === -1n,
@@ -233,7 +320,7 @@ export function describeTx(
         : "close"
       : settingsBurned || spendsOwnRefs
         ? "close"
-        : mintsAnything
+        : mintsAnything || settingsChanges.length > 1
           ? "other"
           : settingsChange !== undefined
             ? `${settingsChange.next === null ? "apply" : "propose"}-${settingsChange.settings}`
@@ -252,30 +339,73 @@ export function describeTx(
                         : "other";
 
   const signers = new Set(requiredSigners);
-  const roleOf = (address: string): OutputRole => {
+  const placeOf = (address: string): OutputRole => {
     if (address === d.wallet.address) return "wallet";
     if (address === quorumAt) return "quorum";
     if (address === d.budgetParams.feeAddress) return "fee";
     if (address === vestingAt) return "vesting";
     if (settingsAt.has(address)) return "settings";
     if (address === d.refAddress) return "references";
-    const key = paymentKey(address);
-    return action === "pay" && !(key !== undefined && signers.has(key)) ? "payee" : "other";
+    return "other";
   };
+  const roleOf = (address: string): OutputRole => {
+    const place = placeOf(address);
+    const key = paymentKey(address);
+    return place === "other" && action === "pay" && !(key !== undefined && signers.has(key))
+      ? "payee"
+      : place;
+  };
+
+  const origins = new Map(resolved.map((input) => [input.ref, input]));
+  const inputOf = (kind: InputKind) => (input: core.TransactionInput): InputSummary => {
+    const ref = inputText(input);
+    const origin = origins.get(ref);
+    if (origin !== undefined) {
+      return { ref, kind, address: origin.address, role: placeOf(origin.address), value: origin.value };
+    }
+    return ownRefs.has(ref) ? { ref, kind, role: "references" } : { ref, kind };
+  };
+  const inputs = [
+    ...body.inputs().values().map(inputOf("spend")),
+    ...(body.collateral()?.values() ?? []).map(inputOf("collateral")),
+    ...(body.referenceInputs()?.values() ?? []).map(inputOf("reference")),
+  ];
+  const outputs = raw.map(({ address, value }) => ({ address, role: roleOf(address), value }));
 
   const from = body.validityStartInterval();
   const until = body.ttl();
   return {
     action,
-    outputs: raw.map(({ address, value }) => ({ address, role: roleOf(address), value })),
+    inputs,
+    outputs,
     withdrawals,
     certificates,
     ...(from === undefined ? {} : { validFrom: timeAt(network, Number(from)) }),
     ...(until === undefined ? {} : { validUntil: timeAt(network, Number(until)) }),
     requiredSigners,
     fee: body.fee(),
-    ...(settingsChange === undefined ? {} : { settingsChange }),
+    settingsChanges,
+    ...(action === "close" ? { closeCheck: closeCheckOf(inputs, outputs, minted) } : {}),
   };
+}
+
+const ACCOUNT_HELD = new Set<OutputRole>(["wallet", "settings", "references"]);
+
+function closeCheckOf(
+  inputs: readonly InputSummary[],
+  outputs: readonly TxSummary["outputs"][number][],
+  minted: ReadonlyMap<string, bigint>,
+): CloseCheck {
+  const spent = inputs.filter(({ kind }) => kind === "spend");
+  if (spent.some(({ value }) => value === undefined)) return "unread";
+  const own = spent.filter(({ role }) => role !== undefined && ACCOUNT_HELD.has(role));
+  const held = totals(own.map(({ value }) => value!));
+  const received = totals(outputs.filter(({ role }) => role === "quorum").map(({ value }) => value));
+  for (const [unit, amount] of held) {
+    const left = amount + (minted.get(unit) ?? 0n);
+    if (left > 0n && (received.get(unit) ?? 0n) < left) return "elsewhere";
+  }
+  return "to-quorum";
 }
 
 export async function signatureProgress(
@@ -335,7 +465,7 @@ function policyLines(c: PolicyConfig): string[] {
 }
 
 function headline(s: TxSummary): string {
-  const change = s.settingsChange;
+  const change = s.settingsChanges.length === 1 ? s.settingsChanges[0] : undefined;
   switch (s.action) {
     case "propose-account": {
       if (change?.settings !== "account" || change.next === null) return "Propose a new hot key";
@@ -360,7 +490,11 @@ function headline(s: TxSummary): string {
     case "swap":
       return "Swap the account's budget_policy instance";
     case "close":
-      return "Close the account: everything it holds goes to the quorum";
+      return s.closeCheck === "to-quorum"
+        ? "Close the account: everything it holds goes to the quorum"
+        : s.closeCheck === "elsewhere"
+          ? "Close the account, and not everything it holds goes to the quorum: read the outputs"
+          : "Close the account. Its inputs were not read, so only the outputs show where its value goes";
     case "migrate":
       return "Migrate the account to a new quorum";
     case "sweep":
@@ -368,7 +502,9 @@ function headline(s: TxSummary): string {
     case "publish-instance":
       return "Publish the reference script of a new budget_policy instance";
     case "other":
-      return "A transaction the account file does not describe";
+      return s.settingsChanges.length > 1
+        ? "A transaction that changes both Settings at once, which no builder of this account makes"
+        : "A transaction the account file does not describe";
   }
 }
 
@@ -384,13 +520,23 @@ function changeLines(change: SettingsChange): string[] {
 export function formatTxSummary(s: TxSummary): string {
   const iso = (ms: number) => new Date(ms).toISOString();
   const lines = [`${headline(s)}.`];
-  if (s.settingsChange !== undefined) lines.push(...changeLines(s.settingsChange));
+  for (const change of s.settingsChanges) lines.push(...changeLines(change));
   if (s.validFrom !== undefined && s.validUntil !== undefined) {
     lines.push(`Valid from ${iso(s.validFrom)} until ${iso(s.validUntil)}.`);
   } else if (s.validFrom !== undefined) {
     lines.push(`Valid from ${iso(s.validFrom)}.`);
   } else if (s.validUntil !== undefined) {
     lines.push(`Valid until ${iso(s.validUntil)}.`);
+  }
+  lines.push("Inputs:");
+  for (const i of s.inputs) {
+    const origin =
+      i.address === undefined
+        ? i.role === undefined
+          ? "not read"
+          : `${i.role}, not read`
+        : `${i.role}  ${i.address}  ${i.value!.map(amountText).join(", ")}`;
+    lines.push(`  ${i.kind.padEnd(12)}${i.ref}  ${origin}`);
   }
   lines.push("Outputs:");
   for (const o of s.outputs) {
@@ -476,6 +622,7 @@ export function envelopeSummary(
   e: TxEnvelope,
   d: AccountDeployment,
   network?: NetworkInput,
+  resolved: readonly ResolvedInput[] = [],
 ): TxSummary {
   if (e.account !== d.wallet.address) {
     throw new EnvelopeMismatchError(
@@ -483,7 +630,7 @@ export function envelopeSummary(
         `${d.wallet.address}: open the file of the account it names.`,
     );
   }
-  const summary = describeTx(e.tx, d, network);
+  const summary = describeTx(e.tx, d, network, resolved);
   if (summary.action !== e.action) {
     throw new EnvelopeMismatchError(
       `The envelope calls its transaction ${e.action}, and the transaction is ${summary.action}: ` +

@@ -78,7 +78,13 @@ import {
 } from "./node.js";
 import { quorumAddress } from "./quorum.js";
 import { readAccount } from "./status.js";
-import { NothingToSignError, signAsNeeded, submitChain, submitSigned } from "./submit.js";
+import {
+  NothingToSignError,
+  resolveInputs,
+  signAsNeeded,
+  submitChain,
+  submitSigned,
+} from "./submit.js";
 
 const LOVELACE_PER_ADA = 1_000_000n;
 
@@ -752,6 +758,12 @@ const SPECS: Record<string, Spec> = {
         if (short.length > 0) throw new Error(`To launch the new account: ${short.join(" ")}`);
         next = await planAccount(q.ctx, input);
         const txs = await prepareMigrationTxs(q.ctx, next, input);
+        for (const [k, tx] of txs.entries()) {
+          console.log(`The new account's launch, transaction ${k + 1} of ${txs.length}:`);
+          const resolved = await resolveInputs(q.ctx, tx, { known: txs.slice(0, k) });
+          console.log(formatTxSummary(describeTx(tx, next, q.s.network, resolved)));
+          console.log("");
+        }
         await submitChain(q.ctx, txs, q.signers, {
           onLanded: (txHash, k) => console.log(`Transaction ${k + 1} of ${txs.length} landed: ${txHash}`),
         });
@@ -776,14 +788,19 @@ const SPECS: Record<string, Spec> = {
     summary: "Shows, signs or sends a transaction passed between signers.",
     usage:
       "tx show <tx.json> --account <account.json>\n" +
-      "       tx sign <tx.json> --wallet <wallet> --account <account.json>\n" +
+      "       tx sign <tx.json> --wallet <wallet> --account <account.json> [--spend-my-utxos]\n" +
       "       tx submit <tx.json> --account <account.json>\n\n" +
       "Works on a transaction file that a quorum command wrote with --export. show prints what\n" +
       "the transaction does, read from its bytes, who signed it and how long it can land. sign\n" +
       "adds the wallet's signature to the file, if the transaction needs it. submit sends the\n" +
       "transaction once it holds every signature it needs. sign and submit refuse a\n" +
-      "transaction whose window has passed.",
-    options: { account: { type: "string" }, wallet: { type: "string" } },
+      "transaction whose window has passed. sign also refuses one that spends the wallet's own\n" +
+      "outputs, as the member who built it does, unless --spend-my-utxos says to pay from them.",
+    options: {
+      account: { type: "string" },
+      wallet: { type: "string" },
+      "spend-my-utxos": { type: "boolean" },
+    },
     positionals: true,
     async run(values, rest) {
       const [sub, path, ...extra] = rest;
@@ -798,15 +815,18 @@ const SPECS: Record<string, Spec> = {
           `${path} is for ${envelope.network}, and CARDANO_NETWORK is ${s.env.network}`,
         );
       }
-      console.log(formatTxSummary(envelopeSummary(envelope, d, s.network)));
-      const now = await chainTime(s.provider);
       const ctx = { provider: s.provider };
+      const resolved = await resolveInputs(ctx, envelope.tx);
+      console.log(formatTxSummary(envelopeSummary(envelope, d, s.network, resolved)));
+      const now = await chainTime(s.provider);
       if (sub === "show") {
         await printProgress(envelope, d, now, s.network);
       } else if (sub === "sign") {
         assertUnexpired(envelope.tx, now, s.network);
         const wallet = await walletAt(s, required(values, "wallet"));
-        const { tx, added } = await signAsNeeded(ctx, envelope.tx, [wallet]);
+        const { tx, added } = await signAsNeeded(ctx, envelope.tx, [wallet], {
+          spendOwn: values["spend-my-utxos"] === true,
+        });
         writeFileSync(path, envelopeToJson({ ...envelope, tx }));
         console.log(`Signed with ${added.join(", ")}, written to ${path}.`);
         await printProgress({ ...envelope, tx }, d, now, s.network);
@@ -876,7 +896,8 @@ async function finish(
 ): Promise<void> {
   for (const [k, tx] of txs.entries()) {
     if (txs.length > 1) console.log(`Transaction ${k + 1} of ${txs.length}:`);
-    console.log(formatTxSummary(describeTx(tx, q.d, q.s.network)));
+    const resolved = await resolveInputs(q.ctx, tx, { known: txs.slice(0, k) });
+    console.log(formatTxSummary(describeTx(tx, q.d, q.s.network, resolved)));
     console.log("");
   }
   if (q.out === undefined) {
@@ -892,7 +913,7 @@ async function finish(
     if (existsSync(path)) throw new Error(`${path} already exists, and --export never overwrites a file`);
     let tx = unsigned;
     try {
-      tx = (await signAsNeeded(q.ctx, unsigned, [q.payer], { known: txs.slice(0, k) })).tx;
+      tx = (await signAsNeeded(q.ctx, unsigned, [q.payer], { known: txs.slice(0, k), spendOwn: true })).tx;
     } catch (error) {
       if (!(error instanceof NothingToSignError)) throw error;
     }

@@ -1,4 +1,13 @@
-import { core, deserializeAddress, type IFetcher, type UTxO } from "@meshsdk/core";
+import {
+  core,
+  deserializeAddress,
+  type IFetcher,
+  MeshWallet,
+  output,
+  spend,
+  TxBuilder,
+  type UTxO,
+} from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,9 +17,14 @@ import {
   NoUtxosError,
   OtherTestnetError,
   pickCollateral,
+  signAsMember,
   WrongNetworkError,
 } from "./cip30.js";
+import { quorumScript } from "./quorum.js";
+import { SpendsOwnFundsError } from "./submit.js";
+import { cip30Of } from "./testing/cip30.js";
 import { ADDRESSES, USDM } from "./testing/fixture.js";
+import { type Ledger, offlineLedger } from "./testing/offline.js";
 
 const ONE_ADA = 1_000_000n;
 const FUNDED_TX = "4f".repeat(32);
@@ -132,5 +146,53 @@ describe("a CIP-30 wallet", () => {
       { txHash: FUNDED_TX, outputIndex: 0 },
     ]);
     expect(pickCollateral(connected.utxos).output.amount).toEqual([ada(20n)]);
+  });
+});
+
+describe("a quorum member signing in a CIP-30 wallet", () => {
+  async function member(ledger: Ledger) {
+    const wallet = new MeshWallet({
+      networkId: 0,
+      fetcher: ledger.provider,
+      key: { type: "mnemonic", words: MeshWallet.brew() as string[] },
+    });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    return { wallet, address, key: deserializeAddress(address).pubKeyHash };
+  }
+
+  it("signs from a wallet that holds nothing, and pays from the signer's own outputs only when told to", async () => {
+    const ledger = offlineLedger();
+    const [builder, other, third] = [await member(ledger), await member(ledger), await member(ledger)];
+    ledger.utxos.push(utxo(0, [ada(100n)], builder.address));
+    const quorum = { members: [builder.key, other.key, third.key], threshold: 2 };
+    const script = quorumScript(quorum);
+    const locked = {
+      input: { txHash: "71".repeat(32), outputIndex: 0 },
+      output: { address: core.scriptHashToBech32(script.hash, undefined, 0), amount: [ada(10n)] },
+    };
+    ledger.utxos.push(locked);
+    const built = await new TxBuilder({ network: "preprod", provider: ledger.provider }).build(
+      [
+        spend.native({ utxo: locked, script: script.cbor }),
+        output({ address: ADDRESSES.vendor, value: { lovelace: 12n * ONE_ADA } }),
+      ],
+      { payer: builder.wallet },
+    );
+
+    const asked = await signAsMember(cip30Of(builder.wallet), built.tx, quorum).catch((e: unknown) => e);
+    expect(asked).toBeInstanceOf(SpendsOwnFundsError);
+    expect((asked as SpendsOwnFundsError).refs).toEqual([`${"ab".repeat(32)}#0`]);
+    const fee = core.deserializeTx(built.tx).body().fee();
+    expect((asked as SpendsOwnFundsError).leaves).toEqual([
+      { asset: { policyId: "", assetName: "" }, amount: 2n * ONE_ADA + fee },
+    ]);
+
+    await expect(signAsMember(cip30Of(other.wallet), built.tx, quorum)).resolves.toMatchObject({
+      key: other.key,
+    });
+    await expect(
+      signAsMember(cip30Of(builder.wallet), built.tx, quorum, { spendOwn: true }),
+    ).resolves.toMatchObject({ key: builder.key });
   });
 });

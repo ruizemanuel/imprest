@@ -31,6 +31,7 @@ import {
   MissingSignerError,
   NothingToSignError,
   signAsNeeded,
+  SpendsOwnFundsError,
   signNeeded,
   submitAndAwait,
   submitChain,
@@ -523,7 +524,7 @@ describe("the signatures a transaction needs", () => {
     const { indexer, members, built, ctx } = await quorumSpend("70", 3);
     const [first, second] = members;
 
-    const byFirst = await signAsNeeded(ctx, built.tx, [first!.wallet]);
+    const byFirst = await signAsNeeded(ctx, built.tx, [first!.wallet], { spendOwn: true });
     expect(byFirst.added).toEqual([first!.keyHash]);
     const signed = await signNeeded(ctx, byFirst.tx, [second!.wallet]);
     expect((await signedKeyHashes(signed)).sort()).toEqual(
@@ -545,7 +546,7 @@ describe("the signatures a transaction needs", () => {
     const UNTIL = 1_800_000_060_000;
     const { indexer, members, built, ctx } = await quorumSpend("71", 2, { until: UNTIL });
     const [first, second] = members;
-    const byFirst = (await signAsNeeded(ctx, built.tx, [first!.wallet])).tx;
+    const byFirst = (await signAsNeeded(ctx, built.tx, [first!.wallet], { spendOwn: true })).tx;
     await expect(submitSigned(ctx, byFirst, { now: UNTIL - 60_000 })).rejects.toThrow(
       "Nothing was sent. The quorum's script still needs more signatures, from among " +
         `${second!.keyHash}.`,
@@ -555,5 +556,53 @@ describe("the signatures a transaction needs", () => {
     expect(indexer.submitted).toEqual([]);
     await expect(submitSigned(ctx, both, { now: UNTIL - 1_000 })).resolves.toBe(built.txHash);
     expect(indexer.submitted).toHaveLength(1);
+  }, 60_000);
+
+  it("signs as a member alone, and pays from the signer's own outputs only when told to", async () => {
+    const { indexer, members, built, ctx } = await quorumSpend("72", 3);
+    const [payer, second] = members;
+    const own = indexer.utxos.filter(({ output }) => output.address === payer!.address);
+
+    const refused = await signAsNeeded(ctx, built.tx, [payer!.wallet]).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(SpendsOwnFundsError);
+    expect((refused as SpendsOwnFundsError).key).toBe(payer!.keyHash);
+    expect((refused as SpendsOwnFundsError).refs).toEqual(
+      own.map(({ input }) => `${input.txHash}#${input.outputIndex}`),
+    );
+    expect(await signedKeyHashes(built.tx)).toEqual([]);
+
+    expect((await signAsNeeded(ctx, built.tx, [payer!.wallet], { spendOwn: true })).added).toEqual([
+      payer!.keyHash,
+    ]);
+    expect((await signAsNeeded(ctx, built.tx, [second!.wallet])).added).toEqual([second!.keyHash]);
+  }, 60_000);
+
+  it("signs the second transaction of a chain while the first is not on chain yet", async () => {
+    const { indexer, members, built, ctx } = await quorumSpend("73", 3);
+    const [payer, second] = members;
+    const quorum = quorumScript({ members: members.map(({ keyHash }) => keyHash), threshold: 2 });
+    const locked: UTxO = {
+      input: { txHash: "74".repeat(32), outputIndex: 0 },
+      output: {
+        address: core.scriptHashToBech32(quorum.hash, undefined, 0),
+        amount: [{ unit: "lovelace", quantity: String(10n * ONE_ADA) }],
+      },
+    };
+    indexer.utxos.push(locked);
+    const builder = new TxBuilder({ network: "preprod", provider: indexer.provider });
+    const next = await builder.build(
+      [
+        spend.native({ utxo: locked, script: quorum.cbor }),
+        output({ address: ADDRESSES.vendor, value: { lovelace: 12n * ONE_ADA } }),
+      ],
+      { payer: payer!.wallet, after: [built] },
+    );
+    const spent = core.deserializeTx(next.tx).body().inputs().values();
+    expect(spent.some((input) => String(input.transactionId()) === built.txHash)).toBe(true);
+
+    expect((await signAsNeeded(ctx, next.tx, [second!.wallet])).added).toEqual([second!.keyHash]);
+    await expect(signAsNeeded(ctx, next.tx, [payer!.wallet], { known: [built.tx] })).rejects.toBeInstanceOf(
+      SpendsOwnFundsError,
+    );
   }, 60_000);
 });

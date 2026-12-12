@@ -1,18 +1,21 @@
-import { core, deserializeAddress, MeshWallet } from "@meshsdk/core";
+import { settingsDatumToData, walletConfigToData } from "@contracts-library/meshjs";
+import { core, deserializeAddress, MeshWallet, output, spend, TxBuilder } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { freezeConfig, proposeAccountConfig } from "./account.js";
 import { PROPOSE_TTL_MS } from "./chain.js";
+import { policyConfigToData } from "./data.js";
 import {
   describeTx,
   envelopeFromJson,
   envelopeToJson,
   formatTxSummary,
+  resolvedOf,
   signatureProgress,
   type TxEnvelope,
   txExpired,
 } from "./describe.js";
-import { type Quorum, quorumRewardAddress, signInTurn } from "./quorum.js";
+import { allQuorumScript, type Quorum, quorumAddress, quorumRewardAddress, signInTurn } from "./quorum.js";
 import { ACTIVE_CONFIG, governedAccount } from "./testing/offline.js";
 
 const START = 1_800_000_000_000;
@@ -33,9 +36,9 @@ async function members(n: number): Promise<{ wallet: MeshWallet; key: string }[]
 async function freezeProposal() {
   const quorumWallets = await members(3);
   const quorum: Quorum = { members: quorumWallets.map(({ key }) => key), threshold: 2 };
-  const { ctx, d, account } = await governedAccount({ quorum });
+  const { ledger, ctx, d, account, policy, config } = await governedAccount({ quorum });
   const proposal = await proposeAccountConfig(ctx, d, freezeConfig(), START);
-  return { quorumWallets, quorum, ctx, d, account, proposal };
+  return { quorumWallets, quorum, ledger, ctx, d, account, policy, config, proposal };
 }
 
 describe("a quorum transaction described from its bytes and the account file", () => {
@@ -44,11 +47,9 @@ describe("a quorum transaction described from its bytes and the account file", (
     const summary = describeTx(proposal.unsignedTx, d);
 
     expect(summary.action).toBe("propose-account");
-    expect(summary.settingsChange).toEqual({
-      settings: "account",
-      current: ACTIVE_CONFIG,
-      next: freezeConfig(),
-    });
+    expect(summary.settingsChanges).toEqual([
+      { settings: "account", current: ACTIVE_CONFIG, next: freezeConfig() },
+    ]);
     expect([summary.validFrom, summary.validUntil]).toEqual([START, START + PROPOSE_TTL_MS]);
     expect(summary.validUntil).toBe(proposal.applyAfter);
     const settings = summary.outputs.filter(({ role }) => role === "settings");
@@ -71,6 +72,109 @@ describe("a quorum transaction described from its bytes and the account file", (
       `Valid from ${new Date(START).toISOString()} until ${new Date(START + PROPOSE_TTL_MS).toISOString()}.`,
     );
     expect(text).toContain(`settings    ${account.address}`);
+  }, 120_000);
+
+  it("lists every input it spends, takes as collateral or reads, with the place of each output it is given", async () => {
+    const { ledger, d, account, proposal } = await freezeProposal();
+    const settingsRef = `${"c1".repeat(32)}#0`;
+    const scriptRef = `${"b1".repeat(32)}#0`;
+
+    const unread = describeTx(proposal.unsignedTx, d);
+    expect(unread.inputs.find(({ ref }) => ref === settingsRef)).toEqual({ ref: settingsRef, kind: "spend" });
+    expect(unread.inputs.find(({ ref }) => ref === scriptRef)).toEqual({
+      ref: scriptRef,
+      kind: "reference",
+      role: "references",
+    });
+    expect(formatTxSummary(unread)).toContain(`  reference   ${scriptRef}  references, not read`);
+
+    const summary = describeTx(proposal.unsignedTx, d, undefined, ledger.utxos.map(resolvedOf));
+    expect(summary.inputs.every(({ address }) => address !== undefined)).toBe(true);
+    expect(summary.inputs.find(({ ref }) => ref === settingsRef)).toMatchObject({
+      kind: "spend",
+      address: account.address,
+      role: "settings",
+    });
+    expect(summary.inputs.find(({ ref }) => ref === scriptRef)).toMatchObject({
+      kind: "reference",
+      address: d.refAddress,
+      role: "references",
+    });
+    const collateral = summary.inputs.filter(({ kind }) => kind === "collateral");
+    expect(collateral.length).toBeGreaterThan(0);
+    expect(collateral.map(({ role }) => role)).toEqual(collateral.map(() => "other"));
+
+    const text = formatTxSummary(summary);
+    expect(text.indexOf("Inputs:")).toBeLessThan(text.indexOf("Outputs:"));
+    expect(text).toMatch(new RegExp(`^ {2}spend {7}${settingsRef}  settings  ${account.address}  \\d+(\\.\\d+)? ADA, `, "m"));
+  }, 120_000);
+
+  it("shows each Settings change of a transaction that changes both, and says no builder makes it", async () => {
+    const { ctx, d, account, policy, config } = await freezeProposal();
+    const datum = (current: Parameters<typeof settingsDatumToData>[0]["current"], next: typeof current) => ({
+      type: "inline" as const,
+      data: settingsDatumToData({ current, next, nextApply: START }),
+    });
+    const both = await new TxBuilder({ network: ctx.network, provider: ctx.provider }).build(
+      [
+        output({
+          address: account.address,
+          value: { lovelace: 5_000_000n },
+          datum: datum(walletConfigToData(ACTIVE_CONFIG), walletConfigToData(freezeConfig())),
+        }),
+        output({
+          address: policy.address,
+          value: { lovelace: 5_000_000n },
+          datum: datum(policyConfigToData(config), policyConfigToData(config)),
+        }),
+      ],
+      { payer: ctx.payer },
+    );
+
+    const summary = describeTx(both.tx, d);
+    expect(summary.action).toBe("other");
+    expect(summary.settingsChanges.map(({ settings }) => settings)).toEqual(["account", "policy"]);
+    expect(summary.settingsChanges[0]).toEqual({ settings: "account", current: ACTIVE_CONFIG, next: freezeConfig() });
+    const text = formatTxSummary(summary);
+    expect(text).toMatch(/^A transaction that changes both Settings at once, which no builder of this account makes\.$/m);
+    expect(text).toContain("Proposed: frozen, no key can pay.");
+    expect(text).toContain("Proposed policy:");
+  }, 120_000);
+
+  it("says a close sends everything to the quorum only when the quorum's outputs hold what it spends", async () => {
+    const { ledger, ctx, d, quorum } = await freezeProposal();
+    const refs = ledger.utxos.filter(({ output }) => output.address === d.refAddress);
+    const held = refs.reduce(
+      (sum, { output }) => sum + BigInt(output.amount.find(({ unit }) => unit === "lovelace")!.quantity),
+      0n,
+    );
+    const custody = allQuorumScript(quorum).cbor;
+    const reclaim = (lovelace: bigint) =>
+      new TxBuilder({ network: ctx.network, provider: ctx.provider }).build(
+        [
+          refs.map((utxo) => spend.native({ utxo, script: custody })),
+          output({ address: quorumAddress(quorum, d.networkId), value: { lovelace } }),
+        ],
+        { payer: ctx.payer },
+      );
+    const all = await reclaim(held);
+    const short = await reclaim(held - 1_000_000n);
+    const resolved = ledger.utxos.map(resolvedOf);
+
+    const toQuorum = describeTx(all.tx, d, undefined, resolved);
+    const elsewhere = describeTx(short.tx, d, undefined, resolved);
+    const unread = describeTx(all.tx, d);
+    expect([toQuorum, elsewhere, unread].map(({ action }) => action)).toEqual(["close", "close", "close"]);
+    expect([toQuorum, elsewhere, unread].map(({ closeCheck }) => closeCheck)).toEqual([
+      "to-quorum",
+      "elsewhere",
+      "unread",
+    ]);
+    expect(formatTxSummary(toQuorum)).toMatch(/^Close the account: everything it holds goes to the quorum\.$/m);
+    expect(formatTxSummary(elsewhere)).toMatch(
+      /^Close the account, and not everything it holds goes to the quorum: read the outputs\.$/m,
+    );
+    expect(formatTxSummary(unread)).toMatch(/^Close the account\. Its inputs were not read/m);
   }, 120_000);
 
   it("counts the quorum signatures on a partly signed transaction", async () => {

@@ -17,7 +17,8 @@ import {
 
 import { submitAccountTx } from "./account.js";
 import { chainTime, isNotFound, type TxContext } from "./chain.js";
-import { assertUnexpired } from "./describe.js";
+import type { AssetAmount } from "./data.js";
+import { assertUnexpired, pendingOutputs, type ResolvedInput, resolvedOf } from "./describe.js";
 import { describeError, httpStatus, UNKNOWN_OUTCOME } from "./http.js";
 import { scriptStoreAddress } from "./scripts.js";
 
@@ -130,15 +131,66 @@ async function lookedUp(
   return refs;
 }
 
+const UNREAD_ADDRESS = core.Address.fromBech32(core.scriptHashToBech32("00".repeat(28), undefined, 0));
+
 // An input whose output is not on chain yet, such as the change of a transaction still being
-// signed, names no signer here; the node checks every witness when the transaction is sent.
-async function knownSpent(
+// signed, stands in as an output of a script no one has, so it names no key; the keys the
+// witnessed native scripts and the read inputs name are still found.
+async function spentOrUnread(
   ctx: Pick<TxContext, "provider">,
   txHex: string,
   known: Map<string, Utxo>,
 ): Promise<Utxo[]> {
   const refs = await lookedUp(ctx, txHex, known);
-  return refs.flatMap((ref) => known.get(refText(ref)) ?? []);
+  return refs.map(
+    (ref) =>
+      known.get(refText(ref)) ??
+      toUtxo(
+        new core.TransactionUnspentOutput(
+          new core.TransactionInput(core.TransactionId(ref.txHash), BigInt(ref.outputIndex)),
+          new core.TransactionOutput(UNREAD_ADDRESS, new core.Value(0n)),
+        ).toCbor(),
+      ),
+  );
+}
+
+export async function resolveInputs(
+  ctx: Pick<TxContext, "provider">,
+  txHex: string,
+  o: { known?: readonly string[] } = {},
+): Promise<ResolvedInput[]> {
+  const pending = (o.known ?? []).flatMap(pendingOutputs);
+  const have = new Set(pending.map(({ ref }) => ref));
+  const body = core.deserializeTx(txHex).body();
+  const refs = inputRefs([
+    ...body.inputs().values(),
+    ...(body.collateral()?.values() ?? []),
+    ...(body.referenceInputs()?.values() ?? []),
+  ]);
+  const read: ResolvedInput[] = [];
+  for (const txHash of new Set(refs.filter((ref) => !have.has(refText(ref))).map((r) => r.txHash))) {
+    const outputs = await ctx.provider
+      .fetchUTxOs(txHash)
+      .catch((error: unknown) => (isNotFound(error) ? [] : Promise.reject(error)));
+    read.push(...outputs.map(resolvedOf));
+  }
+  return [...pending, ...read];
+}
+
+export class SpendsOwnFundsError extends Error {
+  override readonly name = "SpendsOwnFundsError";
+
+  constructor(
+    readonly key: string,
+    readonly refs: string[],
+    readonly leaves: AssetAmount[] = [],
+  ) {
+    super(
+      `The transaction spends ${refs.join(", ")}, held by the key ${key}, so signing it pays ` +
+        "from that wallet, beyond its signature for the quorum. Sign it only if you built it or " +
+        "agree to that payment (tx sign --spend-my-utxos in the CLI).",
+    );
+  }
 }
 
 async function spentUtxos(
@@ -221,20 +273,27 @@ export async function signAsNeeded(
   ctx: Pick<TxContext, "provider">,
   txHex: string,
   wallets: readonly SigningWallet[],
-  o: { known?: readonly string[] } = {},
+  o: { known?: readonly string[]; spendOwn?: boolean } = {},
 ): Promise<{ tx: string; added: string[] }> {
   const { holders, known } = await holdersOf(wallets);
   for (const tx of o.known ?? []) {
     for (const utxo of outputsOf(tx)) known.set(refText(utxo), utxo);
   }
-  const spent = await knownSpent(ctx, txHex, known);
-  const { keyHashes, nativeScripts } = requiredSigners(txHex, spent);
-  const needed = new Set([...keyHashes, ...nativeScripts.flatMap(scriptKeys)]);
+  const spent = await spentOrUnread(ctx, txHex, known);
+  const { keys, nativeScripts } = requiredSigners(txHex, spent);
+  const needed = new Set([...keys.map(({ keyHash }) => keyHash), ...nativeScripts.flatMap(scriptKeys)]);
+  const paying = new Set(
+    keys.filter(({ roles }) => roles.includes("input") || roles.includes("collateral")).map((k) => k.keyHash),
+  );
   const signed = new Set(await signedKeyHashes(txHex));
   let tx = txHex;
   const added: string[] = [];
   for (const [key, wallet] of holders) {
     if (signed.has(key) || !needed.has(key)) continue;
+    if (paying.has(key) && o.spendOwn !== true) {
+      const own = spent.filter(({ address }) => keyOf(address) === key);
+      throw new SpendsOwnFundsError(key, own.map(refText));
+    }
     tx = await addWitnesses(tx, await signWitnesses(wallet, tx, [key]));
     added.push(key);
   }

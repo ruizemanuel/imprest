@@ -30,8 +30,9 @@ import {
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
+import { ownSpend, resolvedOf } from "./describe.js";
 import type { Quorum } from "./quorum.js";
-import { submitAndAwait } from "./submit.js";
+import { SpendsOwnFundsError, submitAndAwait } from "./submit.js";
 import type { WalletOnlyTx } from "./txbuild.js";
 
 export type Cip30Api = Cip30WalletApi;
@@ -181,11 +182,18 @@ export async function signAsMember(
   api: Cip30Api,
   txHex: string,
   quorum: Quorum,
+  o: { spendOwn?: boolean } = {},
 ): Promise<{ tx: string; key: string }> {
   const key = await walletKeyHash(api);
   if (!quorum.members.includes(key)) throw new NotAMemberError(key);
   if ((await signedKeyHashes(txHex)).includes(key)) {
     throw new Error(`The key ${key} has already signed this transaction.`);
+  }
+  if (o.spendOwn !== true) {
+    const own = ((await api.getUtxos()) ?? []).map((cbor) => resolvedOf(toMeshUtxo(cbor)));
+    const spend = ownSpend(txHex, own, key);
+    const refs = [...spend.refs, ...spend.collateral];
+    if (refs.length > 0) throw new SpendsOwnFundsError(key, refs, spend.leaves);
   }
   const tx = await signPartial(api, txHex);
   if (!(await signedKeyHashes(tx)).includes(key)) {

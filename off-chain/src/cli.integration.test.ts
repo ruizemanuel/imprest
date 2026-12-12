@@ -6,13 +6,15 @@ import { join } from "node:path";
 import { MeshWallet, type YaciProvider } from "@meshsdk/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { type CreateAccountInput, totalValue } from "./account.js";
+import { type CreateAccountInput, freezeConfig, proposeAccountConfig, totalValue } from "./account.js";
 import { accountFromJson } from "./deployment.js";
+import { envelopeFromJson, envelopeToJson } from "./describe.js";
 import { createInputToJson } from "./inputs.js";
 import { waitUntil } from "./node.js";
 import { quorumAddress } from "./quorum.js";
 import {
   canRunDevnet,
+  devnetNetwork,
   devnetPayTime,
   devnetProvider,
   freshWallet,
@@ -61,6 +63,7 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
   let accountPath: string;
   let payee: string;
   let employee: { address: string; keyHash: string };
+  let quorumMembers: Awaited<ReturnType<typeof freshWallet>>[];
 
   const lovelaceAt = async (address: string) =>
     totalValue(await provider.fetchAddressUTxOs(address)).lovelace ?? 0n;
@@ -78,6 +81,7 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
     const payer = await freshWallet(provider, ["10", "10", "10", "10", "2000"]);
     const members = [];
     for (let i = 0; i < 3; i++) members.push(await freshWallet(provider, []));
+    quorumMembers = members;
     const funder = await freshWallet(provider, ["500"]);
     const employed = await freshWallet(provider, ["10"]);
     employee = employed;
@@ -386,6 +390,43 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
     expect(status.stdout).toMatch(/^Pending changes:\n {2}none$/m);
   }, 600_000);
 
+  it("lists what a passed transaction spends, and signs one that spends the member's own outputs only when told to", async () => {
+    const account = ["--account", accountPath];
+    const d = accountFromJson(readFileSync(accountPath, "utf-8"));
+    const member = quorumMembers[1]!;
+    await fund(provider, member.address, ["10", "10"]);
+    const ctx = { provider, network: await devnetNetwork(provider), payer: member.wallet };
+    const { unsignedTx, applyAfter } = await proposeAccountConfig(ctx, d, freezeConfig(), undefined, 120_000);
+    const { network } = envelopeFromJson(readFileSync(file("rotate.json"), "utf-8"));
+    const path = file("spends-member.json");
+    writeFileSync(
+      path,
+      envelopeToJson({
+        version: 1,
+        network,
+        account: d.wallet.address,
+        action: "propose-account",
+        tx: unsignedTx,
+        applyAfter,
+      }),
+    );
+
+    const shown = await cli(["tx", "show", path, ...account]);
+    succeeded(shown);
+    expect(shown.stdout).toMatch(new RegExp(`^ {2}spend +[0-9a-f]{64}#\\d+ {2}other {2}${member.address} {2}10 ADA$`, "m"));
+    expect(shown.stdout).toMatch(/^ {2}spend +[0-9a-f]{64}#\d+ {2}settings {2}addr_test1\w+ {2}/m);
+    expect(shown.stdout).toMatch(new RegExp(`^ {2}collateral +[0-9a-f]{64}#\\d+ {2}other {2}${member.address} `, "m"));
+
+    const refused = await cli(["tx", "sign", path, "--wallet", file("q2.seed"), ...account]);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(`held by the key ${member.keyHash}, so signing it pays from that wallet`);
+    expect(envelopeFromJson(readFileSync(path, "utf-8")).tx).toBe(unsignedTx);
+
+    const agreed = await cli(["tx", "sign", path, "--wallet", file("q2.seed"), "--spend-my-utxos", ...account]);
+    succeeded(agreed);
+    expect(agreed.stdout).toContain(`Signed with ${member.keyHash}`);
+  }, 300_000);
+
   it("swaps the instance in two steps, publishing the reference first", async () => {
     const quorum = ["--payer", file("payer.seed"), "--sign", file("q1.seed"), "--sign", file("q2.seed")];
     const account = ["--account", accountPath];
@@ -426,27 +467,33 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
     accountPath = swapped;
   }, 600_000);
 
-  it("closes the account and sends everything to the quorum", async () => {
+  it("closes the account and sends everything to the quorum, its second transaction signed before the first lands", async () => {
     const d = accountFromJson(readFileSync(accountPath, "utf-8"));
     const at = quorumAddress(d.quorum, 0);
     const held = await lovelaceAt(d.wallet.address);
     const before = await lovelaceAt(at);
+    const account = ["--account", accountPath];
+    const first = file("close.json");
+    const second = file("close-2.json");
 
-    const close = await cli([
-      "close",
-      "--account",
-      accountPath,
-      "--payer",
-      file("payer.seed"),
-      "--sign",
-      file("q1.seed"),
-      "--sign",
-      file("q2.seed"),
-    ]);
+    const close = await cli(["close", ...account, "--payer", file("payer.seed"), "--export", first]);
     succeeded(close);
-    expect(close.stdout).toContain("Close the account: everything it holds goes to the quorum.");
-    expect(close.stdout).toMatch(/^Transaction 2 of 2 landed: [0-9a-f]{64}$/m);
-    expect(close.stdout).toContain(`Closed: everything went to ${at}.`);
+    expect(close.stdout.match(/^Close the account: everything it holds goes to the quorum\.$/gm)).toHaveLength(2);
+    expect(close.stdout).toContain(`Wrote ${second}.`);
+
+    for (const wallet of ["q1.seed", "q2.seed"]) {
+      const signed = await cli(["tx", "sign", second, "--wallet", file(wallet), ...account]);
+      succeeded(signed);
+      expect(signed.stdout).toContain("Close the account. Its inputs were not read");
+    }
+    for (const wallet of ["q1.seed", "q2.seed"]) {
+      succeeded(await cli(["tx", "sign", first, "--wallet", file(wallet), ...account]));
+    }
+    succeeded(await cli(["tx", "submit", first, ...account]));
+    const last = await cli(["tx", "submit", second, ...account]);
+    succeeded(last);
+    expect(last.stdout).toContain("Close the account: everything it holds goes to the quorum.");
+    expect(last.stdout).toMatch(/^Landed: [0-9a-f]{64}$/m);
     expect(await lovelaceAt(d.wallet.address)).toBe(0n);
     expect((await lovelaceAt(at)) - before).toBeGreaterThan(held);
     expect(await provider.fetchAddressUTxOs(d.refAddress)).toEqual([]);

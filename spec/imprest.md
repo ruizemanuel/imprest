@@ -571,14 +571,22 @@ fee and collateral and signs first; each member then adds a witness with their
 own key, and anyone sends it once the quorum's native script is satisfied.
 
 Whoever opens an envelope reads what the transaction does from its bytes and the
-account file alone: the action, every output with its role (wallet, quorum,
-fee address, payee, vesting, Settings, reference address or other), the
-withdrawals, the certificates, the validity window, the required signers, the
-network fee and, for a Settings transaction, the value in force and the value
-proposed. An envelope whose action or account differs from what its bytes say
-is refused. A member signs only a transaction that needs their key and that
-they have not signed; the tools refuse to sign or send one whose window has
-passed, which the ledger would refuse anyway, and say to build it again.
+account file: the action, every input it spends, takes as collateral or reads,
+with its address, role and value once the outputs it names are read, every
+output with its role (wallet, quorum, fee address, payee, vesting, Settings,
+reference address or other), the withdrawals, the certificates, the validity
+window, the required signers, the network fee and, for a Settings transaction,
+the value in force and the value proposed, for each Settings it changes. A
+transaction that changes both Settings is no builder's, and is described as
+such. A close is said to send everything to the quorum only when the outputs
+at the quorum's address hold, asset by asset, what the spent account outputs
+held less what is burned. An envelope whose action or account differs from what
+its bytes say is refused. A member signs only a transaction that needs their
+key and that they have not signed, and one that spends their own outputs only
+when they say to pay from them, as the member who built it does: a member's
+signature for the quorum must not also authorize a payment from their wallet.
+The tools refuse to sign or send a transaction whose window has passed, which
+the ledger would refuse anyway, and say to build it again.
 
 ## 7. Invariants
 
