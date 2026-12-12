@@ -191,10 +191,10 @@ export async function signNeeded(
   return (await signedWith(ctx, txHex, await holdersOf(wallets))).tx;
 }
 
-const NOT_YET = new Set([404, 500, 502, 503, 504]);
+const NOT_YET = new Set([404, 429, 500, 502, 503, 504]);
 
-// A 404, a server error or a dropped connection may pass before the deadline; a refused key or
-// another client error will not, so it ends the wait at once.
+// A 404, a rate limit, a server error or a dropped connection may pass before the deadline; a
+// refused key or another client error will not, so it ends the wait at once.
 async function askTxQuery(
   provider: IFetcher,
   txHash: string,
@@ -250,7 +250,11 @@ export async function awaitIndexed(
           ? `The provider shows ${txHash}${where}, but its transaction query has not found it ` +
               `${after}${answered}`
           : `The provider has not shown ${txHash}${where} ${after}${answered}: check the chain ` +
-              "for it before sending it again",
+              "for it before sending it again" +
+              (address === undefined
+                ? ""
+                : ". If the chain has it, check the provider's key: a provider that refuses " +
+                  "the key shows every address as empty"),
       );
     }
   }

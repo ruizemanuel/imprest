@@ -6,6 +6,7 @@ import { redactSecrets, UNKNOWN_OUTCOME } from "imprest-off-chain";
 
 import {
   isAllowed,
+  limitText,
   MAX_POST_BYTES,
   PROXY_LIMITS,
   RateLimiter,
@@ -80,23 +81,19 @@ async function forward(request: Request): Promise<Response> {
   if (!url.pathname.startsWith(PREFIX) || !isAllowed(method, target)) {
     return answer(403, "Forbidden", "The chain proxy forwards only the requests this app makes");
   }
-  if (!limiter.take(clientOf(request), method, Date.now())) {
-    return answer(
-      429,
-      "Too Many Requests",
-      `The chain proxy is over its request limit (${PROXY_LIMITS.get} reads and ` +
-        `${PROXY_LIMITS.post} submissions a minute per visitor): try again in a minute`,
-      { "retry-after": "60" },
-    );
+  const refusal = limiter.take(clientOf(request), method, Date.now());
+  if (refusal !== undefined) {
+    return answer(429, "Too Many Requests", limitText(refusal), { "retry-after": "60" });
   }
   const env = connectionEnv();
+  const secrets = [env.DEMETER_API_KEY ?? ""];
   let to: Upstream;
   try {
     to = upstream(env);
+    secrets.push(new URL(to.base).host);
   } catch (error) {
-    return answer(503, "Service Unavailable", failureText(error));
+    return answer(503, "Service Unavailable", redactSecrets(failureText(error), secrets));
   }
-  const secrets = [env.DEMETER_API_KEY ?? "", new URL(to.base).host];
   let body: Uint8Array<ArrayBuffer> | undefined;
   if (method === "POST") {
     body = await boundedBody(request);
@@ -108,9 +105,8 @@ async function forward(request: Request): Promise<Response> {
   const type = request.headers.get("content-type");
   if (type !== null) headers.set("content-type", type);
 
-  let reply: Response;
   try {
-    reply = await fetch(`${to.base}/${target}`, {
+    const reply = await fetch(`${to.base}/${target}`, {
       method,
       headers,
       body,
@@ -119,21 +115,21 @@ async function forward(request: Request): Promise<Response> {
       redirect: "error",
       signal: AbortSignal.timeout(method === "GET" ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS),
     });
+    const replyHeaders = {
+      "content-type": reply.headers.get("content-type") ?? "application/json",
+      "cache-control": "no-store",
+    };
+    if (reply.ok) return new Response(reply.body, { status: reply.status, headers: replyHeaders });
+    const text = redactSecrets(await reply.text(), secrets);
+    return new Response(text, { status: reply.status, headers: replyHeaders });
   } catch (error) {
+    // The network detail (addresses, ports, certificate names) is for the operator's log only.
+    console.error(`chain proxy: ${method} ${url.pathname}: ${redactSecrets(failureText(error), secrets)}`);
     const timedOut = error instanceof Error && error.name === "TimeoutError";
-    const said = redactSecrets(failureText(error), secrets);
-    console.error(`chain proxy: ${method} ${url.pathname}: ${said}`);
-    if (!timedOut) return answer(502, "Bad Gateway", `The chain provider did not answer: ${said}`);
     const outcome = method === "POST" ? `; ${UNKNOWN_OUTCOME}, so check the chain before sending it again` : "";
-    return answer(504, "Gateway Timeout", `The chain provider did not answer in time${outcome}`);
+    if (timedOut) return answer(504, "Gateway Timeout", `The chain provider did not answer in time${outcome}`);
+    return answer(502, "Bad Gateway", `The chain provider did not answer${outcome}`);
   }
-  const replyHeaders = {
-    "content-type": reply.headers.get("content-type") ?? "application/json",
-    "cache-control": "no-store",
-  };
-  if (reply.ok) return new Response(reply.body, { status: reply.status, headers: replyHeaders });
-  const text = redactSecrets(await reply.text(), secrets);
-  return new Response(text, { status: reply.status, headers: replyHeaders });
 }
 
 export async function GET(request: Request): Promise<Response> {

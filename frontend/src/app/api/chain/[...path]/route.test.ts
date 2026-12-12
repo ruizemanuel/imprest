@@ -47,7 +47,9 @@ describe("chain proxy route", () => {
     for (let k = 0; k < 120; k++) expect((await GET(call("blocks/latest"))).status).toBe(200);
     const limited = await GET(call("blocks/latest"));
     expect(limited.status).toBe(429);
-    expectNoUpstream(await limited.text());
+    const said = await limited.text();
+    expectNoUpstream(said);
+    expect(JSON.parse(said).message).toContain("over its limit for this visitor");
     expect(upstreamFetch).toHaveBeenCalledTimes(120);
   });
 
@@ -82,6 +84,61 @@ describe("chain proxy route", () => {
     expect(JSON.parse(text)).toMatchObject({ status_code: 502 });
     expect(log).toHaveBeenCalledTimes(1);
     expectNoUpstream(String(log.mock.calls[0]?.[0]));
+    log.mockRestore();
+  });
+
+  it("tells the browser only that the provider did not answer, and a submission that its outcome is unknown", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("fetch failed", {
+          cause: new Error(`connect ECONNREFUSED 203.0.113.7:443, Host: ${HOST}. is not in the cert's altnames`),
+        });
+      }),
+    );
+    const read = await GET(call("blocks/latest"));
+    expect(read.status).toBe(502);
+    expect(await read.json()).toEqual({
+      status_code: 502,
+      error: "Bad Gateway",
+      message: "The chain provider did not answer",
+    });
+    const sent = await POST(
+      call("tx/submit", { method: "POST", headers: { "content-type": "application/cbor" }, body: "84a4" }),
+    );
+    expect(sent.status).toBe(502);
+    expect((await sent.json()).message).toBe(
+      "The chain provider did not answer; the outcome is unknown, so check the chain before " +
+        "sending it again",
+    );
+    expect(log).toHaveBeenCalledTimes(2);
+    for (const [line] of log.mock.calls) {
+      expect(String(line)).toContain("ECONNREFUSED 203.0.113.7:443");
+      expectNoUpstream(String(line));
+    }
+    log.mockRestore();
+  });
+
+  it("answers in JSON when the provider's error body breaks off or the indexer URL is not a URL", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const broken = new ReadableStream({
+      start(controller) {
+        controller.error(new Error(`socket closed by ${HOST} for ${KEY}`));
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(broken, { status: 500 })));
+    const answer = await GET(call("blocks/latest"));
+    expect(answer.status).toBe(502);
+    const text = await answer.text();
+    expectNoUpstream(text);
+    expect(JSON.parse(text)).toMatchObject({ status_code: 502 });
+    expectNoUpstream(String(log.mock.calls[0]?.[0]));
+
+    vi.stubEnv("INDEXER_URL", "not a url");
+    const misread = await GET(call("blocks/latest"));
+    expect(misread.status).toBe(503);
+    expect(await misread.json()).toMatchObject({ status_code: 503, error: "Service Unavailable" });
     log.mockRestore();
   });
 

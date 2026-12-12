@@ -370,6 +370,20 @@ describe("waiting for the provider to show a transaction", () => {
     expect(asked).toEqual(["address", "tx", "tx", "tx", "tx"]);
   });
 
+  it("waits through a rate limit, which the chain proxy lifts within a minute", async () => {
+    const answers = [answer(429), answer(429)];
+    const { asked, fetcher } = provider({
+      address: () => [shown],
+      tx: () => {
+        const next = answers.shift();
+        if (next !== undefined) throw next;
+        return [shown];
+      },
+    });
+    await awaitIndexed(fetcher, TX, { address: ADDRESSES.vendor, pollMs: 1, timeoutMs: 10_000 });
+    expect(asked).toEqual(["address", "tx", "tx", "tx"]);
+  });
+
   it("stops at once when the transaction query refuses the key or the request", async () => {
     for (const status of [401, 403, 400]) {
       const { asked, fetcher } = provider({
@@ -416,7 +430,8 @@ describe("waiting for the provider to show a transaction", () => {
       awaitIndexed(neither, TX, { address: ADDRESSES.vendor, pollMs: 5, timeoutMs: 30 }),
     ).rejects.toThrow(
       `The provider has not shown ${TX} at ${ADDRESSES.vendor} after 0 s: check the chain ` +
-        "for it before sending it again",
+        "for it before sending it again. If the chain has it, check the provider's key: a " +
+        "provider that refuses the key shows every address as empty",
     );
   });
 });

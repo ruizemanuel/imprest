@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isAllowed, MAX_POST_BYTES, PROXY_LIMITS, RateLimiter, upstream } from "./proxy-policy";
+import { isAllowed, limitText, MAX_POST_BYTES, PROXY_LIMITS, RateLimiter, upstream } from "./proxy-policy";
 
 const WALLET =
   "addr_test1xqxjhkv822k3cw0ufzslzh34rkyhp07n6y5ce55jezvn6xmf384uw6tmwzw9k2k9649kjd5e5rxe6qp7jks3astwu5jsaftsqy";
@@ -57,22 +57,41 @@ describe("proxy policy", () => {
   it("lets a client make 120 reads a minute and refuses the next", () => {
     const limiter = new RateLimiter(PROXY_LIMITS);
     const start = 1_000_000;
-    for (let k = 0; k < 120; k++) expect(limiter.take("10.0.0.1", "GET", start + k)).toBe(true);
-    expect(limiter.take("10.0.0.1", "GET", start + 500)).toBe(false);
-    expect(limiter.take("10.0.0.2", "GET", start + 500)).toBe(true);
-    expect(limiter.take("10.0.0.1", "POST", start + 500)).toBe(true);
-    expect(limiter.take("10.0.0.1", "GET", start + 60_000)).toBe(true);
+    for (let k = 0; k < 120; k++) expect(limiter.take("10.0.0.1", "GET", start + k)).toBeUndefined();
+    expect(limiter.take("10.0.0.1", "GET", start + 500)).toBe("visitor");
+    expect(limiter.take("10.0.0.2", "GET", start + 500)).toBeUndefined();
+    expect(limiter.take("10.0.0.1", "POST", start + 500)).toBeUndefined();
+    expect(limiter.take("10.0.0.1", "GET", start + 60_000)).toBeUndefined();
   });
 
   it("lets a client send 10 transactions a minute, and all clients 1,200 requests", () => {
     const limiter = new RateLimiter(PROXY_LIMITS);
-    for (let k = 0; k < 10; k++) expect(limiter.take("a", "POST", k)).toBe(true);
-    expect(limiter.take("a", "POST", 10)).toBe(false);
+    for (let k = 0; k < 10; k++) expect(limiter.take("a", "POST", k)).toBeUndefined();
+    expect(limiter.take("a", "POST", 10)).toBe("visitor");
 
     const crowd = new RateLimiter({ get: 120, post: 10, global: 1_200 });
-    for (let k = 0; k < 1_200; k++) expect(crowd.take(`client-${k % 20}`, "GET", k)).toBe(true);
-    expect(crowd.take("newcomer", "GET", 1_200)).toBe(false);
-    expect(crowd.take("newcomer", "GET", 61_000)).toBe(true);
+    for (let k = 0; k < 1_200; k++) expect(crowd.take(`client-${k % 20}`, "GET", k)).toBeUndefined();
+    expect(crowd.take("newcomer", "GET", 1_200)).toBe("global");
+    expect(crowd.take("newcomer", "GET", 61_000)).toBeUndefined();
+  });
+
+  it("keeps no entry for a client whose request it refuses", () => {
+    const crowd = new RateLimiter({ get: 120, post: 10, global: 3 });
+    for (let k = 0; k < 3; k++) expect(crowd.take(`10.0.0.${k}`, "GET", k)).toBeUndefined();
+    expect(crowd.clients).toBe(3);
+    for (let k = 0; k < 500; k++) expect(crowd.take(`forged-${k}`, "GET", 10 + k)).toBe("global");
+    expect(crowd.clients).toBe(3);
+  });
+
+  it("names the limit a refused request ran into", () => {
+    expect(limitText("visitor")).toBe(
+      "The chain proxy is over its limit for this visitor (120 reads and 10 submissions a " +
+        "minute): try again in a minute",
+    );
+    expect(limitText("global")).toBe(
+      "The chain proxy is over its limit for all visitors together (1,200 requests a minute): " +
+        "try again in a minute",
+    );
   });
 
   it("points at Demeter preprod and never at another network", () => {

@@ -3,6 +3,7 @@ export const PROXY_LIMITS = Object.freeze({ get: 120, post: 10, global: 1_200 })
 export const DEMETER_PREPROD = "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0";
 
 export type Upstream = { base: string; headers: Record<string, string> };
+export type Refusal = "visitor" | "global";
 type PerMinute = { get: number; post: number; global: number };
 type Route = { method: "GET" | "POST"; path: RegExp; query: readonly string[] };
 
@@ -40,37 +41,53 @@ export function isAllowed(method: string, path: string): boolean {
 const recent = (times: number[], now: number) => times.filter((time) => time > now - WINDOW_MS);
 
 export class RateLimiter {
-  private readonly clients = new Map<string, { get: number[]; post: number[] }>();
+  private readonly byClient = new Map<string, { get: number[]; post: number[] }>();
   private global: number[] = [];
   private sweptAt = 0;
 
   constructor(private readonly perMinute: PerMinute) {}
 
-  take(client: string, method: string, now: number): boolean {
+  get clients(): number {
+    return this.byClient.size;
+  }
+
+  // A refused request leaves no entry, since a forged x-forwarded-for would otherwise grow the
+  // map with every request.
+  take(client: string, method: string, now: number): Refusal | undefined {
     this.sweep(now);
     const kind = method === "POST" ? "post" : "get";
-    const counts = this.clients.get(client) ?? { get: [], post: [] };
-    counts[kind] = recent(counts[kind], now);
+    const known = this.byClient.get(client);
+    const mine = recent(known?.[kind] ?? [], now);
     this.global = recent(this.global, now);
-    if (counts[kind].length >= this.perMinute[kind] || this.global.length >= this.perMinute.global) {
-      this.clients.set(client, counts);
-      return false;
-    }
+    if (known !== undefined) known[kind] = mine;
+    if (mine.length >= this.perMinute[kind]) return "visitor";
+    if (this.global.length >= this.perMinute.global) return "global";
+    const counts = known ?? { get: [], post: [] };
     counts[kind].push(now);
     this.global.push(now);
-    this.clients.set(client, counts);
-    return true;
+    this.byClient.set(client, counts);
+    return undefined;
   }
 
   private sweep(now: number): void {
     if (now - this.sweptAt < WINDOW_MS) return;
     this.sweptAt = now;
-    for (const [client, counts] of this.clients) {
+    for (const [client, counts] of this.byClient) {
       if (recent(counts.get, now).length === 0 && recent(counts.post, now).length === 0) {
-        this.clients.delete(client);
+        this.byClient.delete(client);
       }
     }
   }
+}
+
+const grouped = (n: number) => n.toLocaleString("en-US");
+
+export function limitText(refusal: Refusal, limits: PerMinute = PROXY_LIMITS): string {
+  const over =
+    refusal === "visitor"
+      ? `for this visitor (${grouped(limits.get)} reads and ${grouped(limits.post)} submissions a minute)`
+      : `for all visitors together (${grouped(limits.global)} requests a minute)`;
+  return `The chain proxy is over its limit ${over}: try again in a minute`;
 }
 
 // The network is fixed to preprod whatever CARDANO_NETWORK says, so the operator's
