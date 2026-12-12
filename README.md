@@ -99,9 +99,11 @@ listed under [Deployments](#deployments). Details: spec
 
 The off-chain package builds every one of them (`off-chain/src/account.ts`),
 and its command-line interface runs each one
-([below](#operating-an-account)). The frontend runs all but the swap of a
-`budget_policy` instance and the migration, which write a new account file
-([Running the frontend](#running-the-frontend)).
+([below](#operating-an-account)). The frontend runs a payment, a deposit,
+the quorum's hot-key and policy changes, the cancel of a payroll vesting and
+the close ([Running the frontend](#running-the-frontend)). Creating an
+account, claiming a vesting, sweeping, swapping the `budget_policy` instance
+and migrating are left to the CLI.
 
 ### Repository layout
 
@@ -350,11 +352,14 @@ npm start -- apply-account --account account.json --payer ~/keys/q1.seed \
   by the new quorum's members, and then moves the funds, which both quorums
   sign.
 - Every quorum command prints what the transaction does before it is signed.
-  `tx show` prints it for a transaction file, with who signed it and how long
-  it can land; `tx sign` adds a wallet's signature to the file if the
-  transaction needs it; `tx submit` sends it once it holds every signature it
-  needs. Both refuse a transaction whose window has passed. The file holds the
-  transaction and its signatures, nothing secret
+  `tx show` prints it for a transaction file, with the outputs it spends and
+  where each one sits, who signed it and how long it can land; `tx sign` adds
+  a wallet's signature to the file if the transaction needs it, and refuses
+  one that spends the wallet's own outputs unless `--spend-my-utxos` says to
+  pay from them, as the member who built it does; `tx submit` sends it once it
+  holds every signature it needs. `tx sign` and `tx submit` refuse a
+  transaction whose window has passed. The file holds the transaction and its
+  signatures, nothing secret
   ([§6.11](spec/imprest.md#611-signing-in-turn-the-quorums-members)).
 
 ### Network
@@ -428,9 +433,11 @@ transaction in the browser with the same off-chain package as the CLI
   migration needs the new quorum's wallets too.
 - **Sign and pass** takes what Quorum builds, or a transaction file pasted or
   opened from another member or from the CLI's `--export`. It shows what the
-  transaction does, read from its bytes, which members signed it, how many
-  signatures it still needs and how long it can land. **Sign** is enabled for
-  a member who has not signed yet, and **Submit** once it holds enough. The
+  transaction does, read from its bytes, what it spends, which members signed
+  it, how many signatures it still needs and how long it can land. **Sign** is
+  enabled for a member who has not signed yet, and **Submit** once it holds
+  enough. A transaction that spends the connected wallet's own outputs is
+  signed only after a confirmation that shows what leaves the wallet. The
   file can be downloaded to pass on; it holds the transaction and its
   signatures, nothing secret. A file whose window has passed says to build the
   proposal again.
