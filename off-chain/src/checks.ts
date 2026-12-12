@@ -1,3 +1,6 @@
+import type { WalletConfig } from "@contracts-library/meshjs";
+
+import { isFrozen } from "./account.js";
 import type { AssetAmount, PolicyConfig } from "./data.js";
 import type { Quorum } from "./quorum.js";
 
@@ -47,4 +50,24 @@ export function quorumProblems(quorum: Quorum, keys: readonly string[]): string[
       `the wallets given hold ${held.length}: give the wallets of ` +
       `${quorum.threshold - held.length} more of ${others.join(", ")}.`,
   ];
+}
+
+export function hotKeyProblem(config: WalletConfig, key: string): string | undefined {
+  if (isFrozen(config)) {
+    return "The account is frozen: no key can pay from it until its quorum sets a new hot key.";
+  }
+  if (!config.members.includes(key)) {
+    const hot = config.members.length === 1 ? "the account's hot key" : "one of its hot keys";
+    return (
+      `This wallet's key ${key} is not ${hot}, ${config.members.join(", ")}: connect the ` +
+      "wallet that holds the hot key."
+    );
+  }
+  if (config.threshold > 1) {
+    return (
+      `A payment from this account needs ${config.threshold} of its ${config.members.length} ` +
+      "hot keys to sign, and this page signs with one wallet."
+    );
+  }
+  return undefined;
 }

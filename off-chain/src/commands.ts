@@ -18,12 +18,14 @@ import {
   buildPay,
   configWarnings,
   createAccountTxs,
+  PAYROLL_START_DELAY_MS,
   payrollPayment,
   planAccount,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
 import { chainTime, isNotFound, type TxContext } from "./chain.js";
 import { depositProblems, quorumProblems } from "./checks.js";
+import { MIN_COLLATERAL_LOVELACE, NoCollateralError, pickCollateral } from "./cip30.js";
 import { type AssetAmount, checkedHash } from "./data.js";
 import { accountToJson } from "./deployment.js";
 import { describeError, redactSecrets } from "./http.js";
@@ -44,10 +46,6 @@ import { readAccount } from "./status.js";
 import { submitChain } from "./submit.js";
 
 const LOVELACE_PER_ADA = 1_000_000n;
-const MIN_COLLATERAL_LOVELACE = 5_000_000n;
-// The validator needs the start at or after the range's lower bound, which buildPay reads
-// again from the last block; a minute covers a block that lands in between.
-const PAYROLL_START_DELAY_MS = 60_000;
 
 const ADA_AMOUNT = /^(0|[1-9][0-9]*)(?:\.([0-9]{1,6}))?$/;
 const WHOLE = /^(0|[1-9][0-9]*)$/;
@@ -174,18 +172,15 @@ function unsaved(d: AccountDeployment, path: string): string | undefined {
 }
 
 async function collateralOf(wallet: MeshWallet): Promise<UTxO> {
-  const lovelace = (utxo: UTxO) =>
-    BigInt(utxo.output.amount.find(({ unit }) => unit === "lovelace")?.quantity ?? "0");
-  const [smallest] = (await wallet.getUtxos())
-    .filter((utxo) => utxo.output.amount.length === 1 && lovelace(utxo) >= MIN_COLLATERAL_LOVELACE)
-    .sort((a, b) => (lovelace(a) < lovelace(b) ? -1 : lovelace(a) > lovelace(b) ? 1 : 0));
-  if (smallest === undefined) {
+  try {
+    return pickCollateral(await wallet.getUtxos());
+  } catch (error) {
+    if (!(error instanceof NoCollateralError)) throw error;
     throw new Error(
       `${await wallet.getChangeAddress()} has no output of ADA alone holding at least ` +
         `${MIN_COLLATERAL_LOVELACE / LOVELACE_PER_ADA} ADA to put up as collateral: send it one`,
     );
   }
-  return smallest;
 }
 
 type Values = Record<string, string | string[] | boolean | undefined>;

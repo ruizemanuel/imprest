@@ -46,7 +46,6 @@ import {
   certificate,
   core,
   type Data,
-  deserializeAddress,
   guard,
   mConStr0,
   mConStr1,
@@ -1247,6 +1246,10 @@ export async function buildCancel(
   return built.tx;
 }
 
+// The validator needs the start at or after the range's lower bound, which buildPay reads
+// again from the last block; a minute covers a block that lands in between.
+export const PAYROLL_START_DELAY_MS = 60_000;
+
 export const FROZEN_KEY = "00".repeat(28);
 
 export function freezeConfig(): WalletConfig {
@@ -1925,12 +1928,10 @@ export async function submitAccountTx(
   return ctx.provider.submitTx(signedTx);
 }
 
+// A browser wallet gives its change address in hex, which deserializeAddress does not read.
 function paymentKeyOf(address: string): string {
-  try {
-    return deserializeAddress(address).pubKeyHash;
-  } catch {
-    return "";
-  }
+  const payment = core.Address.fromString(address)?.getProps().paymentPart;
+  return payment?.type === core.CredentialType.KeyHash ? String(payment.hash) : "";
 }
 
 export function configWarnings(

@@ -35,6 +35,23 @@ export function countdownText(ms: number): string {
   return hours > 0 ? `${hours} h ${clock}` : clock;
 }
 
+export const REFRESH_MS = 20_000;
+export const NEW_PERIOD = "A new period has started; the next read shows it.";
+
+export function resetParts(periodEnd: number, now: number): { lead: string; clock?: string } {
+  const left = periodEnd - now;
+  return left > 0 ? { lead: "Resets in", clock: countdownText(left) } : { lead: NEW_PERIOD };
+}
+
+export function resetText(periodEnd: number, now: number): string {
+  const { lead, clock } = resetParts(periodEnd, now);
+  return clock === undefined ? lead : `${lead} ${clock}`;
+}
+
+export function readIsDue(lastRead: number | undefined, now: number): boolean {
+  return lastRead === undefined || now - lastRead >= REFRESH_MS;
+}
+
 export function timeText(time: number, timeZone?: string): string {
   return new Intl.DateTimeFormat("en-GB", {
     day: "numeric",

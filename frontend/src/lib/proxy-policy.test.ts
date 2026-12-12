@@ -8,6 +8,10 @@ const SETTINGS = "addr_test1wzk70zh38w2227edy4z0x35dl5trplqal69wwmsfrlyk4qqd8jy0
 const NFT = "0d2bd98752ad1c39fc48a1f15e351d8970bfd3d1298cd292c8993d1b77616c6c6574";
 const MAINNET =
   "addr1qx2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3n0d3vllmyqwsx5wktcd8cc3sq835lu7drv2xwl2wywfgse35a3x";
+const REWARD = "stake_test17zrptyus2yu7kux2yp68het5cuutvrkufhy5ps9ymtfhzmc3ks38n";
+const MAINNET_REWARD = "stake178phkx6acpnf78fuvxn0mkew3l0fd058hzquvz7w36x4gtcccycj5";
+const TX = "3191fca2".repeat(8);
+const SCRIPT = "0d2bd98752ad1c39fc48a1f15e351d8970bfd3d1298cd292c8993d1b";
 const KEY = "blockfrostExampleKey0123456789";
 
 describe("proxy policy", () => {
@@ -17,8 +21,23 @@ describe("proxy policy", () => {
       ["GET", `addresses/${WALLET}/utxos/${NFT}?page=1`, true],
       ["GET", `addresses/${SETTINGS}/utxos?page=2`, true],
       ["POST", "tx/submit", true],
+      ["GET", "epochs/latest/parameters", true],
+      ["GET", `accounts/${REWARD}`, true],
+      ["GET", `txs/${TX}/utxos`, true],
+      ["GET", `scripts/${SCRIPT}`, true],
+      ["GET", `scripts/${SCRIPT}/cbor`, true],
+      ["GET", `scripts/${SCRIPT}/json`, true],
       ["GET", "pools", false],
-      ["GET", "accounts/stake_test17zrptyus2yu7kux2yp68het5cuutvrkufhy5ps9ymtfhzmc3ks38n/rewards", false],
+      ["GET", `accounts/${REWARD}/rewards`, false],
+      ["GET", `accounts/${REWARD}/registrations?page=1&count=100`, false],
+      ["GET", `accounts/${MAINNET_REWARD}`, false],
+      ["GET", "epochs/latest/parameters?page=1", false],
+      ["GET", "epochs/512/parameters", false],
+      ["GET", `txs/${TX}`, false],
+      ["GET", `txs/${TX.slice(2)}/utxos`, false],
+      ["GET", `scripts/${SCRIPT}/redeemers`, false],
+      ["GET", `scripts/datum/${SCRIPT}`, false],
+      ["POST", "utils/txs/evaluate", false],
       ["GET", "tx/submit", false],
       ["POST", "blocks/latest", false],
       ["DELETE", "blocks/latest", false],

@@ -1,11 +1,14 @@
 "use client";
 
 import type { AccountDeployment } from "imprest-off-chain";
+import { type KeyboardEvent, useEffect, useState } from "react";
 
-import { countdownText, durationText, explorer, timeText } from "@/lib/format";
+import { durationText, explorer, resetParts, timeText } from "@/lib/format";
 import type { PendingView, PolicyView, SignersView, StatusView } from "@/lib/status-view";
 
 import { Amounts, AssetName, BudgetMeter, Hash, ReadFailure, ReadNote } from "./bits";
+import { DepositForm } from "./deposit-form";
+import { PayForm } from "./pay-form";
 import { useAccount, useNow } from "./use-account";
 
 function Signers({ signers }: { signers: SignersView }) {
@@ -29,7 +32,7 @@ function Signers({ signers }: { signers: SignersView }) {
 }
 
 function Allowance({ view, now }: { view: StatusView; now: number | undefined }) {
-  const left = now === undefined ? undefined : view.periodEnd - now;
+  const reset = now === undefined ? undefined : resetParts(view.periodEnd, now);
   return (
     <section className="allowance" aria-labelledby="allowance-title">
       <div className="allowance-head">
@@ -37,12 +40,12 @@ function Allowance({ view, now }: { view: StatusView; now: number | undefined })
           Left to spend this period
         </h2>
         <p className="reset">
-          {left === undefined ? null : left > 0 ? (
-            <>
-              Resets in <span className="reset-clock">{countdownText(left)}</span>
-            </>
+          {reset === undefined ? null : reset.clock === undefined ? (
+            reset.lead
           ) : (
-            "A new period has started; the next read shows it."
+            <>
+              {reset.lead} <span className="reset-clock">{reset.clock}</span>
+            </>
           )}
           <span className="reset-when">
             on {timeText(view.periodEnd)}, after a period of {durationText(view.interval)}
@@ -242,6 +245,63 @@ function AccountBody({ view, d, now }: { view: StatusView; d: AccountDeployment;
   );
 }
 
+const TABS = [
+  { id: "status", label: "Status" },
+  { id: "pay", label: "Pay" },
+  { id: "deposit", label: "Deposit" },
+] as const;
+
+type Tab = (typeof TABS)[number]["id"];
+
+const tabOf = (hash: string): Tab => TABS.find(({ id }) => `#${id}` === hash)?.id ?? "status";
+
+function useTab(): [Tab, (tab: Tab) => void] {
+  const [tab, setTab] = useState<Tab>("status");
+  useEffect(() => {
+    const follow = () => setTab(tabOf(location.hash));
+    follow();
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
+  const choose = (next: Tab) => {
+    history.replaceState(null, "", next === "status" ? location.pathname + location.search : `#${next}`);
+    setTab(next);
+  };
+  return [tab, choose];
+}
+
+function Tabs({ tab, choose }: { tab: Tab; choose: (tab: Tab) => void }) {
+  const onKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const at = TABS.findIndex(({ id }) => id === tab);
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const next = TABS[(at + step + TABS.length) % TABS.length]!.id;
+    choose(next);
+    document.getElementById(`tab-${next}`)?.focus();
+  };
+  return (
+    <div className="tabs" role="tablist" aria-label="What to do with the account">
+      {TABS.map(({ id, label }) => (
+        <button
+          key={id}
+          id={`tab-${id}`}
+          type="button"
+          role="tab"
+          className="tab"
+          aria-selected={tab === id}
+          aria-controls={`panel-${id}`}
+          tabIndex={tab === id ? 0 : -1}
+          onClick={() => choose(id)}
+          onKeyDown={onKey}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function AccountPanel({
   deployment,
   name,
@@ -251,8 +311,9 @@ export function AccountPanel({
   name: string;
   about?: string;
 }) {
-  const { view, readAt, error } = useAccount(deployment);
+  const { view, readAt, error, refresh } = useAccount(deployment);
   const now = useNow();
+  const [tab, choose] = useTab();
   return (
     <article className="account">
       <header className="account-head">
@@ -261,7 +322,27 @@ export function AccountPanel({
         <ReadNote readAt={readAt} error={error} />
       </header>
       {view !== undefined ? (
-        <AccountBody view={view} d={deployment} now={now} />
+        <div className="account-tabs">
+          <Tabs tab={tab} choose={choose} />
+          {TABS.map(({ id }) => (
+            <div
+              key={id}
+              id={`panel-${id}`}
+              className="tab-panel"
+              role="tabpanel"
+              aria-labelledby={`tab-${id}`}
+              hidden={tab !== id}
+            >
+              {id === "pay" ? (
+                <PayForm d={deployment} view={view} onLanded={refresh} />
+              ) : id === "deposit" ? (
+                <DepositForm d={deployment} view={view} onLanded={refresh} />
+              ) : (
+                <AccountBody view={view} d={deployment} now={now} />
+              )}
+            </div>
+          ))}
+        </div>
       ) : error !== undefined ? (
         <ReadFailure error={error} />
       ) : (

@@ -1,12 +1,11 @@
 "use client";
 
 import type { AccountDeployment } from "imprest-off-chain";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AccountReadError, browserProvider, loadAccount } from "@/lib/chain";
+import { readIsDue, REFRESH_MS } from "@/lib/format";
 import { type StatusView, statusView } from "@/lib/status-view";
-
-export const REFRESH_MS = 20_000;
 
 export type AccountRead = {
   view: StatusView | undefined;
@@ -19,17 +18,25 @@ const NOTHING_READ: AccountRead = { view: undefined, readAt: undefined, error: u
 const asReadError = (error: unknown) =>
   error instanceof AccountReadError ? error : new AccountReadError(String(error), "other");
 
-export function useAccount(d: AccountDeployment): AccountRead {
+export function useAccount(d: AccountDeployment): AccountRead & { refresh: () => void } {
   const [read, setRead] = useState<AccountRead>(NOTHING_READ);
+  const reload = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     setRead(NOTHING_READ);
     const provider = browserProvider();
     let stopped = false;
     let busy = false;
+    let again = false;
+    let askedAt: number | undefined;
     const load = async () => {
-      if (busy || stopped || document.hidden) return;
+      if (stopped || document.hidden) return;
+      if (busy) {
+        again = true;
+        return;
+      }
       busy = true;
+      askedAt = Date.now();
       try {
         const { status, now } = await loadAccount(provider, d);
         if (!stopped) setRead({ view: statusView(status, d, now), readAt: Date.now(), error: undefined });
@@ -38,19 +45,28 @@ export function useAccount(d: AccountDeployment): AccountRead {
       } finally {
         busy = false;
       }
+      if (again) {
+        again = false;
+        void load();
+      }
     };
+    reload.current = () => void load();
     void load();
     const timer = setInterval(() => void load(), REFRESH_MS);
-    const onShow = () => void load();
+    const onShow = () => {
+      if (readIsDue(askedAt, Date.now())) void load();
+    };
     document.addEventListener("visibilitychange", onShow);
     return () => {
       stopped = true;
+      reload.current = () => undefined;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onShow);
     };
   }, [d]);
 
-  return read;
+  const refresh = useCallback(() => reload.current(), []);
+  return { ...read, refresh };
 }
 
 export function useNow(everyMs = 1_000): number | undefined {

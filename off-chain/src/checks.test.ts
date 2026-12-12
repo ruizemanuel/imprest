@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { depositProblems, quorumProblems } from "./checks.js";
+import { freezeConfig } from "./account.js";
+import { depositProblems, hotKeyProblem, quorumProblems } from "./checks.js";
 import { ADA, fixtureConfig, USDM } from "./testing/fixture.js";
 
 const FUNDER = "e1".repeat(28);
 const STRANGER = "b3".repeat(28);
+const HOT = "d4".repeat(28);
 const UNBUDGETED = { policyId: "c1".repeat(28), assetName: "4e4f" };
 
 describe("a deposit checked before it is built", () => {
@@ -56,5 +58,23 @@ describe("a create checked before anything is sent", () => {
   it("accepts wallets that hold the threshold, whoever else they hold", () => {
     expect(quorumProblems(quorum, [STRANGER, members[2]!, members[0]!])).toEqual([]);
     expect(quorumProblems(quorum, members)).toEqual([]);
+  });
+});
+
+describe("a browser wallet checked against the account's WalletConfig", () => {
+  it("says when the wallet's key is not the hot key, and when the account is frozen", () => {
+    expect(hotKeyProblem({ members: [HOT], threshold: 1 }, HOT)).toBeUndefined();
+    expect(hotKeyProblem({ members: [STRANGER, HOT], threshold: 1 }, HOT)).toBeUndefined();
+    expect(hotKeyProblem({ members: [HOT], threshold: 1 }, STRANGER)).toBe(
+      `This wallet's key ${STRANGER} is not the account's hot key, ${HOT}: connect the ` +
+        "wallet that holds the hot key.",
+    );
+    expect(hotKeyProblem(freezeConfig(), HOT)).toBe(
+      "The account is frozen: no key can pay from it until its quorum sets a new hot key.",
+    );
+    expect(hotKeyProblem({ members: [HOT, STRANGER], threshold: 2 }, HOT)).toBe(
+      "A payment from this account needs 2 of its 2 hot keys to sign, and this page signs " +
+        "with one wallet.",
+    );
   });
 });

@@ -8,10 +8,15 @@ type PerMinute = { get: number; post: number; global: number };
 type Route = { method: "GET" | "POST"; path: RegExp; query: readonly string[] };
 
 const ADDRESS = "addr_test1[02-9ac-hj-np-z]{40,120}";
+const REWARD_ADDRESS = "stake_test1[02-9ac-hj-np-z]{53}";
 const UNIT = "[0-9a-f]{56}(?:[0-9a-f]{2}){0,32}";
 const ROUTES: readonly Route[] = [
   { method: "GET", path: /^blocks\/latest$/, query: [] },
   { method: "GET", path: new RegExp(`^addresses/${ADDRESS}/utxos(?:/${UNIT})?$`), query: ["page"] },
+  { method: "GET", path: /^epochs\/latest\/parameters$/, query: [] },
+  { method: "GET", path: new RegExp(`^accounts/${REWARD_ADDRESS}$`), query: [] },
+  { method: "GET", path: /^txs\/[0-9a-f]{64}\/utxos$/, query: [] },
+  { method: "GET", path: /^scripts\/[0-9a-f]{56}(?:\/cbor|\/json)?$/, query: [] },
   { method: "POST", path: /^tx\/submit$/, query: [] },
 ];
 const SAFE_PATH = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\?[A-Za-z0-9=&]+)?$/;

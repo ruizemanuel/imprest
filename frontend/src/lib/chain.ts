@@ -65,12 +65,14 @@ export function browserProvider(origin: string = location.origin): BlockfrostPro
   return provider;
 }
 
+function proxyError(failure: Failure): AccountReadError {
+  const code = failure.status === undefined ? "" : ` (HTTP ${failure.status})`;
+  return new AccountReadError(`${failure.message}${code}`, "proxy", failure.status);
+}
+
 function readError(error: unknown, seen: Failure[]): AccountReadError {
   const failure = seen.at(-1);
-  if (failure !== undefined) {
-    const code = failure.status === undefined ? "" : ` (HTTP ${failure.status})`;
-    return new AccountReadError(`${failure.message}${code}`, "proxy", failure.status);
-  }
+  if (failure !== undefined) return proxyError(failure);
   const text = describeError(error);
   if (ACCOUNT_GONE.test(text)) {
     return new AccountReadError(
@@ -94,5 +96,38 @@ export async function loadAccount(
     return { status, now };
   } catch (error) {
     throw readError(error, seen);
+  }
+}
+
+// These errors name the real problem; any other one that follows a refused read most likely
+// comes from that read's empty answer.
+const EXPLAINED = new Set([
+  "BudgetError",
+  "PayWindowError",
+  "PayLimitError",
+  "MaxTxFeeError",
+  "RewardsPendingError",
+  "StaleAccountError",
+  "HotKeyError",
+  "DepositRefusedError",
+  "NoUtxosError",
+  "WrongNetworkError",
+  "OtherTestnetError",
+  "NoCollateralError",
+  "SignDeclinedError",
+  "TxBuildError",
+  "TxPlanError",
+  "TxPartError",
+]);
+
+export async function throughProxy<T>(provider: BlockfrostProvider, run: () => Promise<T>): Promise<T> {
+  const seen = failures.get(provider) ?? [];
+  seen.length = 0;
+  try {
+    return await run();
+  } catch (error) {
+    const failure = seen.at(-1);
+    if (failure === undefined || (error instanceof Error && EXPLAINED.has(error.name))) throw error;
+    throw proxyError(failure);
   }
 }

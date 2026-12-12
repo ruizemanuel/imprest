@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { clockText, countdownText, durationText, shortHash, timeText } from "./format";
+import {
+  clockText,
+  countdownText,
+  durationText,
+  readIsDue,
+  resetParts,
+  resetText,
+  shortHash,
+  timeText,
+} from "./format";
 
 describe("format", () => {
   it("writes the time a period ends with its time zone", () => {
@@ -26,5 +35,20 @@ describe("format", () => {
   it("shortens a hash and keeps a short one whole", () => {
     expect(shortHash("bdd9ed7181ad0a8e8c36c2ba1df5737f30f7a14460b61da09125a5d7")).toBe("bdd9ed71…9125a5d7");
     expect(shortHash("abc")).toBe("abc");
+  });
+
+  it("says a new period has started once the countdown is over, in the summary as in the panel", () => {
+    const end = Date.UTC(2026, 11, 13);
+    expect(resetParts(end, end - 65_000)).toEqual({ lead: "Resets in", clock: "01 min 05 s" });
+    expect(resetParts(end, end)).toEqual({ lead: "A new period has started; the next read shows it." });
+    expect(resetParts(end, end + 5_000)).toEqual({ lead: "A new period has started; the next read shows it." });
+    expect(resetText(end, end - 65_000)).toBe("Resets in 01 min 05 s");
+    expect(resetText(end, end)).toBe("A new period has started; the next read shows it.");
+  });
+
+  it("reads again on return to the page only once the last read is 20 seconds old", () => {
+    expect(readIsDue(undefined, 1_000)).toBe(true);
+    expect(readIsDue(1_000, 20_999)).toBe(false);
+    expect(readIsDue(1_000, 21_000)).toBe(true);
   });
 });

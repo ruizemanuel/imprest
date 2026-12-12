@@ -1,0 +1,223 @@
+"use client";
+
+import {
+  type AccountDeployment,
+  type AssetAmount,
+  type PreparedDeposit,
+  prepareDeposit,
+  sendFromWallet,
+  type TxContext,
+} from "imprest-off-chain";
+import { useEffect, useState } from "react";
+
+import { throughProxy } from "@/lib/chain";
+import { assetOf, bundleOf } from "@/lib/pay-view";
+import { type AmountView, amountView, quantityText, type StatusView } from "@/lib/status-view";
+import { useWallet } from "@/lib/wallet";
+
+import { Amounts } from "./bits";
+import { actionText, Landed, walletContext, WalletConnect } from "./wallet-connect";
+
+type Step =
+  | { kind: "editing"; problem?: string }
+  | { kind: "building" }
+  | { kind: "ready"; prepared: PreparedDeposit; adds: AmountView[]; ctx: TxContext; problem?: string }
+  | { kind: "signing"; prepared: PreparedDeposit; adds: AmountView[]; ctx: TxContext }
+  | { kind: "sending" }
+  | { kind: "landed"; txHash: string };
+
+const ADA = { policyId: "", assetName: "" };
+
+// funded_deposit never checks ADA, so ADA can be deposited with or without a budget for it.
+function depositable(view: StatusView): { unit: string; asset: string }[] {
+  const tokens = view.budgets.filter(({ unit }) => unit !== "lovelace");
+  return [{ unit: "lovelace", asset: "ADA" }, ...tokens.map(({ unit, asset }) => ({ unit, asset }))];
+}
+
+export function DepositForm({
+  d,
+  view,
+  onLanded,
+}: {
+  d: AccountDeployment;
+  view: StatusView;
+  onLanded: () => void;
+}) {
+  const { connected } = useWallet();
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [step, setStep] = useState<Step>({ kind: "editing" });
+
+  useEffect(() => {
+    setStep((last) => (last.kind === "signing" || last.kind === "sending" ? last : { kind: "editing" }));
+  }, [connected]);
+
+  const fields = depositable(view);
+  const notFunder =
+    connected !== undefined && !view.policy.funders.includes(connected.key)
+      ? `This wallet's key ${connected.key} is not one of the policy's funders, so the account ` +
+        "would refuse its deposit: connect a funder's wallet."
+      : undefined;
+
+  const review = async () => {
+    if (connected === undefined) return;
+    let assets: AssetAmount[];
+    try {
+      assets = bundleOf(fields.map(({ unit }) => ({ asset: assetOf(unit), text: amounts[unit] ?? "" })));
+    } catch (error) {
+      setStep({ kind: "editing", problem: actionText(error) });
+      return;
+    }
+    if (assets.length === 0) {
+      setStep({ kind: "editing", problem: "Fill in at least one amount." });
+      return;
+    }
+    setStep({ kind: "building" });
+    const { ctx, provider } = walletContext(connected.api);
+    try {
+      const prepared = await throughProxy(provider, () => prepareDeposit(ctx, d, connected.api, assets));
+      setStep({ kind: "ready", prepared, adds: assets.map(amountView), ctx });
+    } catch (error) {
+      setStep({ kind: "editing", problem: actionText(error) });
+    }
+  };
+
+  const send = async (prepared: PreparedDeposit, adds: AmountView[], ctx: TxContext) => {
+    if (connected === undefined) return;
+    setStep({ kind: "signing", prepared, adds, ctx });
+    try {
+      const txHash = await sendFromWallet(ctx, connected.api, prepared.unsignedTx, {
+        signer: prepared.key,
+        spent: prepared.utxos,
+        onSigned: () => setStep({ kind: "sending" }),
+      });
+      setStep({ kind: "landed", txHash });
+      onLanded();
+    } catch (error) {
+      setStep({ kind: "ready", prepared, adds, ctx, problem: actionText(error) });
+    }
+  };
+
+  return (
+    <section className="wallet-form" aria-labelledby="deposit-title">
+      <h2 id="deposit-title" className="section-title">
+        Deposit into the account
+      </h2>
+      <p className="lede-small">
+        A funder adds ADA or a budgeted token into the account with a deposit transaction, which the
+        account&apos;s scripts check. Never send anything to the account by hand: only a deposit made
+        here or from the command line adds to it, and anything else sent its way is locked for good.
+      </p>
+      <WalletConnect asks="Connect the browser wallet of one of the policy's funders. The deposit, its network fee and its collateral come from that wallet." />
+      {notFunder === undefined ? null : (
+        <p className="problem" role="alert">
+          {notFunder}
+        </p>
+      )}
+      {step.kind === "landed" ? (
+        <>
+          <Landed txHash={step.txHash} what="The deposit" />
+          <p>
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                setAmounts({});
+                setStep({ kind: "editing" });
+              }}
+            >
+              Make another deposit
+            </button>
+          </p>
+        </>
+      ) : step.kind === "sending" ? (
+        <p className="reading" role="status">
+          Signed and sent. Waiting for preprod to show it in a block, which takes about 20 seconds…
+        </p>
+      ) : step.kind === "ready" || step.kind === "signing" ? (
+        <section className="plan" aria-labelledby="deposit-plan-title">
+          <h3 id="deposit-plan-title" className="plan-title">
+            Check the deposit before you sign it
+          </h3>
+          <dl className="plan-lines">
+            <dt>Adds to the account</dt>
+            <dd>
+              <Amounts amounts={step.adds} none="Nothing." />
+            </dd>
+            <dt>Network fee</dt>
+            <dd>
+              <p>
+                <span className="figure">{quantityText(ADA, step.prepared.fee)}</span> ADA, paid by your wallet
+              </p>
+            </dd>
+            <dt>Collateral</dt>
+            <dd>
+              <p>Some of your wallet&apos;s ADA, put up in case a script fails, and not spent when they pass</p>
+            </dd>
+          </dl>
+          {step.kind === "ready" && step.problem !== undefined ? (
+            <p className="problem" role="alert">
+              {step.problem}
+            </p>
+          ) : null}
+          <p className="actions">
+            <button
+              type="button"
+              className="button"
+              disabled={step.kind === "signing"}
+              onClick={() => void send(step.prepared, step.adds, step.ctx)}
+            >
+              {step.kind === "signing" ? "Approve it in your wallet…" : "Sign and send"}
+            </button>
+            <button
+              type="button"
+              className="button-quiet"
+              disabled={step.kind === "signing"}
+              onClick={() => setStep({ kind: "editing" })}
+            >
+              Change the deposit
+            </button>
+          </p>
+        </section>
+      ) : (
+        <form
+          className="pay-rows"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void review();
+          }}
+        >
+          <div className="amount-fields">
+            {fields.map(({ unit, asset }) => (
+              <label key={unit} className="field" htmlFor={`deposit-${unit}`}>
+                <span className="field-label">{asset}</span>
+                <input
+                  id={`deposit-${unit}`}
+                  className="input"
+                  inputMode={unit === "lovelace" ? "decimal" : "numeric"}
+                  autoComplete="off"
+                  placeholder="0"
+                  value={amounts[unit] ?? ""}
+                  onChange={(event) => setAmounts((all) => ({ ...all, [unit]: event.target.value }))}
+                />
+              </label>
+            ))}
+          </div>
+          {step.kind === "editing" && step.problem !== undefined ? (
+            <p className="problem" role="alert">
+              {step.problem}
+            </p>
+          ) : null}
+          <p className="actions">
+            <button
+              type="submit"
+              className="button"
+              disabled={step.kind === "building" || connected === undefined || notFunder !== undefined}
+            >
+              {step.kind === "building" ? "Building the deposit…" : "Review the deposit"}
+            </button>
+          </p>
+        </form>
+      )}
+    </section>
+  );
+}

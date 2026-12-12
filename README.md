@@ -8,8 +8,9 @@ on IOG's [contracts-library](https://github.com/input-output-hk/contracts-librar
 v0.2.0.
 
 **Status:** the protocol is complete, tested on a local devnet, and deployed on
-preprod as two accounts ([Deployments](#deployments)), whose status a web
-frontend shows ([Running the frontend](#running-the-frontend)). It is not audited (see
+preprod as two accounts ([Deployments](#deployments)). A web frontend shows
+their status, and pays and deposits from a browser wallet
+([Running the frontend](#running-the-frontend)). It is not audited (see
 [Limitations](#limitations)). The protocol is specified in
 [`spec/imprest.md`](spec/imprest.md).
 
@@ -191,8 +192,9 @@ the hackathon.
 - The two accounts deployed on preprod, in
   [`deployments/preprod/`](deployments/preprod/), and the TestUSD test token
   that they budget (see [Deployments](#deployments)).
-- The frontend, [`frontend/`](frontend/): the account pages, their view
-  models, and the chain proxy with its request list and rate limit.
+- The frontend, [`frontend/`](frontend/): the account pages, the pay and
+  deposit screens with their browser-wallet connection, their view models,
+  and the chain proxy with its request list and rate limit.
 - The lockfiles, which pin the dependencies and the library version above:
   `on-chain/aiken.lock`, added in `7b96eb6` and changed in `a0726cd`,
   `off-chain/package-lock.json`, added in `6be1e0c`, and
@@ -333,18 +335,43 @@ frontend and serves it at http://localhost:3000 until Ctrl-C. Its pages:
 
 - `/` shows the two accounts under [Deployments](#deployments): what each can
   still spend in the current period, when the period resets, and its balance.
-- `/accounts/demo` and `/accounts/open` show an account's full status, read
-  again every 20 seconds: each budget's cap, what the period spent and what is
-  left, the balance without the wallet NFT, the protocol fee owed, the hot key
-  and whether the quorum froze it, pending Settings changes and when they
-  apply, and the payees, employees and funders.
+- `/accounts/demo` and `/accounts/open` show an account in three tabs.
+  **Status** is its full status, read again every 20 seconds: each budget's
+  cap, what the period spent and what is left, the balance without the wallet
+  NFT, the protocol fee owed, the hot key and whether the quorum froze it,
+  pending Settings changes and when they apply, and the payees, employees and
+  funders. **Pay** and **Deposit** sign with a browser wallet (below).
 - `/open` shows the same for an account file of your own, read in the browser.
   A file whose account was closed or migrated gets a message that says so.
+
+Paying and depositing take a [CIP-30](https://cips.cardano.org/cip/CIP-30)
+wallet extension, such as Lace or Eternl, set to preprod. The page asks the
+wallet for its UTxOs, its change address and a signature, and builds the
+transaction in the browser with the same off-chain package as the CLI
+(`off-chain/src/cip30.ts`). The page never sees the wallet's keys.
+
+- **Pay** is for the wallet that holds the account's hot key. It checks that
+  key against the account's current WalletConfig first, and says so when the
+  wallet holds another key or the quorum froze the account. Each payment goes
+  to one of the policy's payees, or to an employee as a vesting that starts
+  about a minute after the payment and lasts as long as you set, with the
+  grace after which the quorum can take back what is unclaimed. Before you
+  sign, the page shows what is paid, the operator's fee, a settlement when one
+  is due, the network fee and what is left of each cap; after, the
+  transaction on Cardanoscan and the account read again. The collateral, an
+  output of at least 5 ADA and nothing else, comes from the same wallet.
+- **Deposit** is for the wallet of one of the policy's funders. It checks
+  that the wallet's key is a funder's and that every token has a budget before
+  it builds anything, and the deposit, its fee and its collateral come from
+  that wallet. The page never shows the account's address as a place to send
+  funds: anything sent there outside a deposit is locked for good.
 
 The browser never sees the key. It reads the chain through the app's own
 `/api/chain` route, which runs on the server and:
 
-- forwards only the requests the pages make (the list is in
+- forwards only the requests the pages make: the latest block, the protocol
+  parameters, an address's UTxOs, a transaction's outputs, a script, a
+  reward account, and a transaction to submit (the list is in
   [`frontend/src/lib/proxy-policy.ts`](frontend/src/lib/proxy-policy.ts),
   with its test), and only to Cardano preprod, whatever `CARDANO_NETWORK`
   says; while a local devnet has `INDEXER_URL` set in `.env`, it forwards
@@ -358,8 +385,12 @@ The browser never sees the key. It reads the chain through the app's own
   Vercel, each instance counts on its own. A visitor is told apart by the
   `x-forwarded-for` header, which Vercel sets and a client elsewhere can
   forge; the overall cap holds either way;
+- says which limit a refused request ran into, the visitor's or everyone's;
 - removes the key and the provider's host from every error it returns or
-  logs, and passes a rejected transaction's error on whole.
+  logs, passes a rejected transaction's error on whole, and keeps the details
+  of a failed connection in the server's log: the browser only learns that the
+  provider did not answer, and, for a transaction, that its outcome is
+  unknown, so the page watches the chain for it instead of sending it again.
 
 `just build` builds the frontend too, and `just test` runs its tests (Vitest,
 then a type check) after the off-chain ones. The component also runs on its

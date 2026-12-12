@@ -5,6 +5,7 @@ export * from "./accounting.js";
 export * from "./blueprint.js";
 export * from "./chain.js";
 export * from "./checks.js";
+export * from "./cip30.js";
 export * from "./data.js";
 export * from "./deployment.js";
 export * from "./http.js";

@@ -67,7 +67,7 @@ export function assetName({ policyId, assetName }: AssetClass): string {
 const unitOf = ({ policyId, assetName }: AssetClass) =>
   policyId === "" ? "lovelace" : policyId + assetName;
 
-const amountView = ({ asset, amount }: AssetAmount): AmountView => ({
+export const amountView = ({ asset, amount }: AssetAmount): AmountView => ({
   unit: unitOf(asset),
   asset: assetName(asset),
   policyId: asset.policyId,

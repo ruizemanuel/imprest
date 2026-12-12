@@ -4,6 +4,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { WalletProvider } from "@/lib/wallet";
+
 export const metadata: Metadata = {
   title: { default: "Imprest", template: "%s | Imprest" },
   description: "Team accounts on Cardano with a budget per asset and per period.",
@@ -29,7 +31,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           </nav>
         </header>
         <main id="main" className="site-main">
-          {children}
+          <WalletProvider>{children}</WalletProvider>
         </main>
         <footer className="site-foot">
           <p>

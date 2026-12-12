@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AccountReadError, browserProvider, loadAccount } from "./chain";
+import { AccountReadError, browserProvider, loadAccount, throughProxy } from "./chain";
 import { DEPLOYED } from "./deployments";
 
 type Reply = { status: number; data: unknown };
@@ -57,5 +57,27 @@ describe("loadAccount", () => {
       kind: "gone",
       message: expect.stringMatching(/closed or migrated/),
     });
+  });
+});
+
+describe("throughProxy", () => {
+  it("names a refused read instead of the error it led to, and keeps an error a builder explains", async () => {
+    const provider = fakeProxy(() => refusal(429, "The chain proxy is over its limit for this visitor"));
+    const read = () => provider.fetchAddressUTxOs(DEPLOYED.demo.wallet.address);
+    const failure = await throughProxy(provider, async () => {
+      if ((await read()).length === 0) throw new Error("No UTxO at the wallet holds its NFT");
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ kind: "proxy", status: 429 });
+    expect((failure as Error).message).toContain("over its limit for this visitor");
+
+    const overCap = Object.assign(new Error("Spending 600 of lovelace exceeds its cap of 500"), {
+      name: "BudgetError",
+    });
+    await expect(
+      throughProxy(provider, async () => {
+        await read();
+        throw overCap;
+      }),
+    ).rejects.toBe(overCap);
   });
 });
