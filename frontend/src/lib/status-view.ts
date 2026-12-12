@@ -42,6 +42,7 @@ export type StatusView = {
   frozen: boolean;
   pending: PendingView[];
   policy: PolicyView;
+  config: PolicyConfig;
 };
 
 const LOVELACE_PER_ADA = 1_000_000n;
@@ -138,5 +139,6 @@ export function statusView(status: AccountStatus, d: AccountDeployment, now: num
     frozen: status.frozen,
     pending,
     policy: policyView(status.config),
+    config: status.config,
   };
 }

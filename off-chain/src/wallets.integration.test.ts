@@ -20,25 +20,49 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   type AccountDeployment,
+  applyAccountConfig,
   createAccountTxs,
   fetchAccountState,
+  freezeConfig,
   PAYROLL_START_DELAY_MS,
   planAccount,
+  proposeAccountConfig,
+  settingsUtxo,
   totalValue,
 } from "./account.js";
 import type { TxContext } from "./chain.js";
 import {
   DepositRefusedError,
   HotKeyError,
+  NotAMemberError,
   NoUtxosError,
   type PayOrder,
   prepareDeposit,
   preparePay,
   sendFromWallet,
+  signAsMember,
   WrongNetworkError,
 } from "./cip30.js";
-import { type AssetAmount, type AssetClass, vestingDatumFromCbor } from "./data.js";
+import {
+  type AssetAmount,
+  type AssetClass,
+  settingsDatumFromCbor,
+  vestingDatumFromCbor,
+  walletConfigFromJson,
+} from "./data.js";
+import {
+  envelopeFromJson,
+  envelopeSummary,
+  envelopeToJson,
+  signatureProgress,
+  type TxEnvelope,
+  TxExpiredError,
+  txExpired,
+  txValidUntil,
+} from "./describe.js";
+import { waitUntil } from "./node.js";
 import { signInTurn } from "./quorum.js";
+import { submitSigned } from "./submit.js";
 import { cip30Of } from "./testing/cip30.js";
 import {
   canRunDevnet,
@@ -73,6 +97,7 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
   let payee: string;
   let token: AssetClass;
   let d: AccountDeployment;
+  let members: Funded[];
 
   const unitOf = ({ policyId, assetName }: AssetClass) =>
     policyId === "" ? "lovelace" : policyId + assetName;
@@ -104,8 +129,8 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
     provider = devnetProvider();
     treasury = await freshWallet(provider, ["10", "10", "10", "10", "10", "1000"]);
     ctx = { provider, network: await devnetNetwork(provider), payer: treasury.wallet };
-    const members = [];
-    for (let i = 0; i < 3; i++) members.push(await freshWallet(provider, []));
+    members = [];
+    for (let i = 0; i < 3; i++) members.push(await freshWallet(provider, i === 0 ? ["10", "10"] : []));
     hot = await freshWallet(provider, ["10", "10"]);
     funder = await freshWallet(provider, ["30", "30"]);
     employee = await freshWallet(provider, ["10"]);
@@ -249,4 +274,102 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
       "The wallet is set to mainnet, and these accounts are on preprod: switch it to preprod",
     );
   }, 120_000);
+
+  const passOn = (e: TxEnvelope) => envelopeFromJson(envelopeToJson(e));
+
+  async function accountConfig() {
+    CachedFetcher.wrap(provider).clearVolatile();
+    const { plutusData } = (await settingsUtxo(ctx, d, d.accountSettings.scriptHash)).output;
+    return settingsDatumFromCbor(plutusData!);
+  }
+
+  async function signedInTurn(e: TxEnvelope, by: Funded[]): Promise<TxEnvelope> {
+    let passed = passOn(e);
+    for (const member of by) {
+      const { tx, key } = await signAsMember(cip30Of(member.wallet), passed.tx, d.quorum);
+      expect(key).toBe(member.keyHash);
+      passed = passOn({ ...passed, tx });
+    }
+    return passed;
+  }
+
+  it("freezes the account through sign-and-pass with two CIP-30 members", async () => {
+    const [first, second, third] = members;
+    const proposer = browser(cip30Of(first!.wallet));
+    const proposal = await proposeAccountConfig(proposer, d, freezeConfig(), undefined, 60_000);
+    const envelope: TxEnvelope = {
+      version: 1,
+      network: "preprod",
+      account: d.wallet.address,
+      action: "propose-account",
+      tx: proposal.unsignedTx,
+      applyAfter: proposal.applyAfter,
+    };
+    expect(envelopeSummary(passOn(envelope), d, ctx.network).action).toBe("propose-account");
+    expect(await signatureProgress(envelope.tx, d.quorum)).toMatchObject({ signed: [], enough: false });
+
+    const byFirst = await signedInTurn(envelope, [first!]);
+    await expect(submitSigned(ctx, byFirst.tx, { network: ctx.network })).rejects.toThrow(
+      "Nothing was sent. The quorum's script still needs more signatures",
+    );
+    await expect(signAsMember(cip30Of(first!.wallet), byFirst.tx, d.quorum)).rejects.toThrow(
+      `The key ${first!.keyHash} has already signed this transaction.`,
+    );
+    await expect(signAsMember(cip30Of(hot.wallet), byFirst.tx, d.quorum)).rejects.toBeInstanceOf(
+      NotAMemberError,
+    );
+    const bySecond = await signedInTurn(byFirst, [second!]);
+    expect(await signatureProgress(bySecond.tx, d.quorum)).toEqual({
+      signed: [first!.keyHash, second!.keyHash],
+      missing: [third!.keyHash],
+      threshold: 2,
+      enough: true,
+    });
+    await landed(await submitSigned(ctx, bySecond.tx, { network: ctx.network }));
+    expect((await accountConfig()).nextApply).toBe(proposal.applyAfter);
+
+    await waitUntil(provider, proposal.applyAfter);
+    const apply = await applyAccountConfig(proposer, d);
+    const applying = await signedInTurn(
+      { ...envelope, action: "apply-account", tx: apply, applyAfter: undefined },
+      [second!, first!],
+    );
+    await landed(await submitSigned(ctx, applying.tx, { network: ctx.network }));
+    const after = await accountConfig();
+    expect(walletConfigFromJson(after.current)).toEqual(freezeConfig());
+    expect(after.next).toBeNull();
+  }, 600_000);
+
+  it("refuses to submit a proposal whose window has passed", async () => {
+    const [first, second] = members;
+    const proposer = browser(cip30Of(first!.wallet));
+    const before = await accountConfig();
+    const proposal = await proposeAccountConfig(
+      proposer,
+      d,
+      { members: [employee.keyHash], threshold: 1 },
+      undefined,
+      2_000,
+    );
+    const signed = await signedInTurn(
+      {
+        version: 1,
+        network: "preprod",
+        account: d.wallet.address,
+        action: "propose-account",
+        tx: proposal.unsignedTx,
+        applyAfter: proposal.applyAfter,
+      },
+      [first!, second!],
+    );
+    const until = txValidUntil(signed.tx, ctx.network)!;
+    await waitUntil(provider, until);
+    expect(txExpired(signed.tx, until, ctx.network)).toBe(true);
+    const refused = await submitSigned(ctx, signed.tx, { network: ctx.network }).catch(
+      (e: unknown) => e,
+    );
+    expect(refused).toBeInstanceOf(TxExpiredError);
+    expect((refused as Error).message).toContain("build it again");
+    expect(await accountConfig()).toEqual(before);
+  }, 300_000);
 });

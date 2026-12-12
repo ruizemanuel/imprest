@@ -1,29 +1,17 @@
 "use client";
 
-import type { BlockfrostProvider } from "@meshsdk/core";
-import { type Cip30Api, describeError, type TxContext } from "imprest-off-chain";
+import { describeError } from "imprest-off-chain";
+import { useState } from "react";
 
 import { NO_WALLET } from "@/lib/browser-wallets";
-import { browserProvider } from "@/lib/chain";
 import { explorer } from "@/lib/format";
+import { ACCOUNT_CHANGED, isAccountChange, txLanded } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Hash } from "./bits";
 
-const ACCOUNT_CHANGE = -4;
-
-export type WalletChain = { ctx: TxContext; provider: BlockfrostProvider };
-
-export function walletContext(api: Cip30Api): WalletChain {
-  const provider = browserProvider();
-  return { ctx: { provider, network: "preprod", payer: api }, provider };
-}
-
 export function actionText(error: unknown): string {
-  if ((error as { code?: unknown } | null)?.code === ACCOUNT_CHANGE) {
-    return "The wallet changed accounts: connect it again.";
-  }
-  return describeError(error);
+  return isAccountChange(error) ? ACCOUNT_CHANGED : describeError(error);
 }
 
 export function WalletConnect({ asks }: { asks: string }) {
@@ -33,7 +21,7 @@ export function WalletConnect({ asks }: { asks: string }) {
       <div className="wallet wallet-on">
         <p>
           Connected to <strong>{connected.name}</strong>, whose key is <Hash value={connected.key} />.{" "}
-          <button type="button" className="button-quiet" onClick={disconnect}>
+          <button type="button" className="button-quiet" onClick={() => disconnect()}>
             Disconnect
           </button>
         </p>
@@ -85,6 +73,59 @@ export function Landed({ txHash, what }: { txHash: string; what: string }) {
         <Hash value={txHash} href={explorer.transaction(txHash)} keep={10} />.
       </p>
       <p className="quiet">The account is read again now, so its figures show it.</p>
+    </div>
+  );
+}
+
+// The same transaction is never offered for sending again: it may land yet, and a rebuilt one
+// could then pay twice.
+export function Unsure({
+  txHash,
+  message,
+  provider,
+  onFound,
+  onRefresh,
+}: {
+  txHash: string;
+  message: string;
+  provider: { fetchUTxOs(txHash: string): Promise<unknown[]> };
+  onFound: (txHash: string) => void;
+  onRefresh: () => void;
+}) {
+  const [looking, setLooking] = useState<"idle" | "busy" | "absent">("idle");
+  const [problem, setProblem] = useState<string | undefined>(undefined);
+  const look = async () => {
+    setLooking("busy");
+    setProblem(undefined);
+    try {
+      if (await txLanded(provider, txHash)) {
+        onFound(txHash);
+        return;
+      }
+      setLooking("absent");
+    } catch (error) {
+      setProblem(describeError(error));
+      setLooking("idle");
+    }
+  };
+  return (
+    <div className="unsure" role="alert">
+      <p className="problem">{message}</p>
+      <p>
+        Its transaction is <Hash value={txHash} href={explorer.transaction(txHash)} keep={10} />.
+      </p>
+      {looking === "absent" ? (
+        <p className="quiet">Preprod does not show it yet. It may still land; look again in a minute.</p>
+      ) : null}
+      {problem === undefined ? null : <p className="problem">{problem}</p>}
+      <p className="actions">
+        <button type="button" className="button" disabled={looking === "busy"} onClick={() => void look()}>
+          {looking === "busy" ? "Looking for it…" : "Look for it on preprod"}
+        </button>
+        <button type="button" className="button-quiet" onClick={onRefresh}>
+          Read the account again
+        </button>
+      </p>
     </div>
   );
 }

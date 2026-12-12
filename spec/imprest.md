@@ -560,6 +560,26 @@ migration that keeps the hot key gives it a fresh cap in the same period, on
 top of what it already spent. The quorum migrates after that period ends, or
 with a new hot key.
 
+### 6.11 Signing in turn (the quorum's members)
+
+The quorum's members rarely sit at one machine, so a quorum transaction travels
+between them as an envelope: a JSON file with `version` 1, the `network`, the
+wallet `account` address, the `action` it was built for, the transaction `tx`
+in CBOR hex with the witnesses it holds so far, and, for a `Propose`, the
+`applyAfter` time. It holds nothing secret. The member who builds it pays its
+fee and collateral and signs first; each member then adds a witness with their
+own key, and anyone sends it once the quorum's native script is satisfied.
+
+Whoever opens an envelope reads what the transaction does from its bytes and the
+account file alone: the action, every output with its role (wallet, quorum,
+fee address, payee, vesting, Settings, reference address or other), the
+withdrawals, the certificates, the validity window, the required signers, the
+network fee and, for a Settings transaction, the value in force and the value
+proposed. An envelope whose action or account differs from what its bytes say
+is refused. A member signs only a transaction that needs their key and that
+they have not signed; the tools refuse to sign or send one whose window has
+passed, which the ledger would refuse anyway, and say to build it again.
+
 ## 7. Invariants
 
 ### 7.1 What the library guarantees

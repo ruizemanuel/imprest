@@ -10,19 +10,7 @@ export function shortHash(text: string, keep = 8): string {
   return text.length <= keep * 2 + 1 ? text : `${text.slice(0, keep)}…${text.slice(-keep)}`;
 }
 
-const UNITS: [ms: number, one: string, many: string][] = [
-  [86_400_000, "day", "days"],
-  [3_600_000, "hour", "hours"],
-  [60_000, "minute", "minutes"],
-  [1_000, "second", "seconds"],
-];
-
-export function durationText(ms: number): string {
-  for (const [size, one, many] of UNITS) {
-    if (ms >= size && ms % size === 0) return `${ms / size} ${ms === size ? one : many}`;
-  }
-  return `${ms} ms`;
-}
+export { durationText } from "imprest-off-chain";
 
 const two = (n: number) => String(n).padStart(2, "0");
 

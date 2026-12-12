@@ -1201,6 +1201,13 @@ export async function buildClaim(
   );
 }
 
+export async function vestingUtxos(
+  ctx: Pick<TxContext, "provider">,
+  networkId: 0 | 1,
+): Promise<UTxO[]> {
+  return ctx.provider.fetchAddressUTxOs(vestingScriptAddress(networkId));
+}
+
 export async function buildCancel(
   ctx: TxContext,
   d: AccountDeployment,

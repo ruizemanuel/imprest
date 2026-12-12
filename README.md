@@ -97,11 +97,11 @@ listed under [Deployments](#deployments). Details: spec
 | Close the account | the quorum | yes | [§6.9](spec/imprest.md#69-close-the-quorum) |
 | Migrate to a new quorum | both quorums | yes | [§6.10](spec/imprest.md#610-migrate-to-a-new-quorum-both-quorums) |
 
-The off-chain package builds every one of them (`off-chain/src/account.ts`).
-Its command-line interface creates an account, deposits, pays, pays payroll,
-claims a vesting and reads an account
-([below](#operating-an-account)); the quorum's other transactions are built
-from code for now.
+The off-chain package builds every one of them (`off-chain/src/account.ts`),
+and its command-line interface runs each one
+([below](#operating-an-account)). The frontend runs all but the swap of a
+`budget_policy` instance and the migration, which write a new account file
+([Running the frontend](#running-the-frontend)).
 
 ### Repository layout
 
@@ -180,8 +180,9 @@ the hackathon.
   (`config.ak`) and the types.
 - The off-chain package [`off-chain/src/`](off-chain/src/): builders for every
   transaction above, the Plutus `Data` codecs, the account file, the quorum's
-  native multisig, the measured transaction limits, the account status reader
-  and the CLI.
+  native multisig, the measured transaction limits, the account status reader,
+  the description of a transaction read from its bytes, the transaction file
+  that carries it between the quorum's members, and the CLI.
 - The tests: Aiken unit and property tests, the Aiken attack suite
   [`budget_attacks.test.ak`](on-chain/lib/imprest/budget_attacks.test.ak),
   the off-chain unit tests, and the end-to-end suites against the devnet,
@@ -192,9 +193,10 @@ the hackathon.
 - The two accounts deployed on preprod, in
   [`deployments/preprod/`](deployments/preprod/), and the TestUSD test token
   that they budget (see [Deployments](#deployments)).
-- The frontend, [`frontend/`](frontend/): the account pages, the pay and
-  deposit screens with their browser-wallet connection, their view models,
-  and the chain proxy with its request list and rate limit.
+- The frontend, [`frontend/`](frontend/): the account pages, the pay,
+  deposit, quorum and sign-and-pass screens with their browser-wallet
+  connection, their view models, and the chain proxy with its request list
+  and rate limit.
 - The lockfiles, which pin the dependencies and the library version above:
   `on-chain/aiken.lock`, added in `7b96eb6` and changed in `a0726cd`,
   `off-chain/package-lock.json`, added in `6be1e0c`, and
@@ -309,6 +311,52 @@ On the command line an amount is `ada=<ADA>`, `lovelace=<n>` or
 `<policy id><asset name>=<n>`, and a duration is a whole number with `ms`,
 `s`, `m`, `h` or `d`.
 
+The quorum's commands take the account file, a `--payer` wallet that pays the
+fee and puts up the collateral, and either `--sign` with as many members'
+wallets as the threshold, to sign and send at once, or `--export <tx.json>`, to
+write the transaction for the members to sign in turn:
+
+```bash
+npm start -- freeze --account account.json --payer ~/keys/q1.seed --export freeze.json
+npm start -- tx show freeze.json --account account.json
+npm start -- tx sign freeze.json --wallet ~/keys/q2.seed --account account.json
+npm start -- tx submit freeze.json --account account.json
+npm start -- apply-account --account account.json --payer ~/keys/q1.seed \
+  --sign ~/keys/q2.seed
+```
+
+- `freeze`, `rotate --hot-key <hash>` and `unfreeze --hot-key <hash>` propose
+  a change to the hot key, and `apply-account` applies it once the proposal's
+  window has passed. `propose-policy --policy <file>` proposes a new policy,
+  written as the `config` of a create input; it lists every problem the
+  validator would refuse it for, and every warning, and builds nothing while
+  there is a problem. `apply-policy` applies it. A proposal's window is ten
+  minutes, or `--window <duration>`, and it applies once the window closes.
+- `cancel --vesting <tx hash>#<index>` takes back what is left of a payroll
+  vesting once its recovery time has passed. `sweep --to <address>` sweeps
+  stray staking rewards, and anyone may send it.
+- Changing the period or the fee terms takes two steps:
+  `publish-instance --changes <file>` publishes the new `budget_policy`
+  instance, signed by the payer alone, and `swap --changes <file> --out
+  <account.json>` swaps it in on a frozen account and writes the account file
+  for the new instance. The changes file holds any of `interval`, `feeBps`,
+  `feeAddress`, `settleThresholds` and `settleMinLovelace`.
+- `close` sends everything the account holds to the quorum's address, in two
+  transactions; with `--export` the second goes to `<tx>-2.json`, to send once
+  the first has landed. `--wallet-gone` closes what is left of an account
+  whose wallet is already gone, such as a create that stopped midway.
+- `migrate --input <create.json> --out <account.json>` moves the account to
+  the quorum and policy of a create input: it launches the new account, signed
+  by the new quorum's members, and then moves the funds, which both quorums
+  sign.
+- Every quorum command prints what the transaction does before it is signed.
+  `tx show` prints it for a transaction file, with who signed it and how long
+  it can land; `tx sign` adds a wallet's signature to the file if the
+  transaction needs it; `tx submit` sends it once it holds every signature it
+  needs. Both refuse a transaction whose window has passed. The file holds the
+  transaction and its signatures, nothing secret
+  ([§6.11](spec/imprest.md#611-signing-in-turn-the-quorums-members)).
+
 ### Network
 
 The off-chain code reads `CARDANO_NETWORK` from the root [`.env`](.env), which
@@ -335,12 +383,13 @@ frontend and serves it at http://localhost:3000 until Ctrl-C. Its pages:
 
 - `/` shows the two accounts under [Deployments](#deployments): what each can
   still spend in the current period, when the period resets, and its balance.
-- `/accounts/demo` and `/accounts/open` show an account in three tabs.
+- `/accounts/demo` and `/accounts/open` show an account in five tabs.
   **Status** is its full status, read again every 20 seconds: each budget's
   cap, what the period spent and what is left, the balance without the wallet
   NFT, the protocol fee owed, the hot key and whether the quorum froze it,
   pending Settings changes and when they apply, and the payees, employees and
-  funders. **Pay** and **Deposit** sign with a browser wallet (below).
+  funders. **Pay**, **Deposit**, **Quorum** and **Sign and pass** sign with a
+  browser wallet (below).
 - `/open` shows the same for an account file of your own, read in the browser.
   A file whose account was closed or migrated gets a message that says so.
 
@@ -365,6 +414,32 @@ transaction in the browser with the same off-chain package as the CLI
   it builds anything, and the deposit, its fee and its collateral come from
   that wallet. The page never shows the account's address as a place to send
   funds: anything sent there outside a deposit is locked for good.
+- **Quorum** is for the wallet of one of the quorum's members, which pays the
+  fee and the collateral of what it builds and signs it first. It proposes
+  freezing the hot key, a new hot key (typed in, or the connected wallet's
+  own), or a new policy, and applies a proposal once its time has come, with a
+  countdown until then. The policy form starts from the policy in force, with
+  the budgets, payees, employees and funders as lists, and shows as you type
+  every problem the validator would refuse it for and every warning. It also
+  finds the payroll vestings of the policy's employees that the quorum can
+  take back, and closes the account after a confirmation that everything goes
+  to the quorum's address. Swapping the `budget_policy` instance and migrating
+  are left to the command line, since both write a new account file and the
+  migration needs the new quorum's wallets too.
+- **Sign and pass** takes what Quorum builds, or a transaction file pasted or
+  opened from another member or from the CLI's `--export`. It shows what the
+  transaction does, read from its bytes, which members signed it, how many
+  signatures it still needs and how long it can land. **Sign** is enabled for
+  a member who has not signed yet, and **Submit** once it holds enough. The
+  file can be downloaded to pass on; it holds the transaction and its
+  signatures, nothing secret. A file whose window has passed says to build the
+  proposal again.
+
+After a transaction is sent, the page reads the account again. When the
+chain proxy cannot confirm the outcome, it never offers the same transaction
+again: it shows the transaction's hash and offers to look for it on preprod.
+When a wallet switches accounts while it signs, the page asks to connect it
+again rather than keep the old key.
 
 The browser never sees the key. It reads the chain through the app's own
 `/api/chain` route, which runs on the server and:
@@ -464,6 +539,12 @@ that the node must reject in the expected script
   (`settle_thresholds`) with an indefinite length, so `aiken blueprint apply`
   gives another hash for the same parameters. Hashes come from the off-chain
   package (`budgetPolicyScript` in `off-chain/src/scripts.ts`).
+- **Browser wallets and the quorum's script.** A member's key appears in a
+  quorum transaction only inside the quorum's native script, and a CIP-30
+  wallet may decline to sign for a key it does not see in `required_signers`.
+  The page checks after each signature that the wallet's key signed, and says
+  so when it did not; the tests sign with a wallet that does. The CLI's `tx
+  sign` signs with any wallet file.
 - **Library helpers attach scripts inline.** Several contracts-library MeshJS
   helpers attach the scripts to the transaction. The builders replace those
   parts with by-reference ones, so a new library version means running the

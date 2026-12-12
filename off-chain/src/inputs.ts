@@ -1,6 +1,6 @@
 import type { Credential } from "@contracts-library/meshjs";
 
-import type { CreateAccountInput } from "./account.js";
+import type { CreateAccountInput, InstanceChanges } from "./account.js";
 import type { AssetAmount, PayrollRules, PolicyConfig } from "./data.js";
 import {
   addressOf,
@@ -165,4 +165,41 @@ export function createInputToJson(i: CreateAccountInput): string {
 
 export function policyConfigToText(c: PolicyConfig): string {
   return JSON.stringify(policyToJson(c), null, 2);
+}
+
+const CHANGES = strictJson("an instance change", "The instance change");
+const CHANGE_FIELDS = [
+  "interval",
+  "feeBps",
+  "feeAddress",
+  "settleThresholds",
+  "settleMinLovelace",
+] as const;
+
+export function instanceChangesFromText(text: string, networkId: 0 | 1): InstanceChanges {
+  const json = CHANGES;
+  const value = parsedJson(text, "The instance change");
+  const given = Object.keys(json.objectOf("", value));
+  for (const name of given) {
+    if (!(CHANGE_FIELDS as readonly string[]).includes(name)) {
+      throw new Error(`${name} is not a field of an instance change: give ${CHANGE_FIELDS.join(", ")}`);
+    }
+  }
+  if (given.length === 0) {
+    throw new Error(`The instance change names no field: give any of ${CHANGE_FIELDS.join(", ")}`);
+  }
+  const fields = json.fieldsOf("", value, given);
+  const changes: InstanceChanges = {};
+  if ("interval" in fields) changes.interval = integerOf("interval", fields.interval, 1);
+  if ("feeBps" in fields) changes.feeBps = integerOf("feeBps", fields.feeBps, 0);
+  if ("feeAddress" in fields) {
+    changes.feeAddress = addressOf("feeAddress", fields.feeAddress, networkId);
+  }
+  if ("settleThresholds" in fields) {
+    changes.settleThresholds = amountsOf(json, "settleThresholds", fields.settleThresholds);
+  }
+  if ("settleMinLovelace" in fields) {
+    changes.settleMinLovelace = bigintOf("settleMinLovelace", fields.settleMinLovelace);
+  }
+  return changes;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import type { AccountDeployment } from "imprest-off-chain";
+import type { AccountDeployment, TxEnvelope } from "imprest-off-chain";
 import { type KeyboardEvent, useEffect, useState } from "react";
 
 import { durationText, explorer, resetParts, timeText } from "@/lib/format";
@@ -9,6 +9,8 @@ import type { PendingView, PolicyView, SignersView, StatusView } from "@/lib/sta
 import { Amounts, AssetName, BudgetMeter, Hash, ReadFailure, ReadNote } from "./bits";
 import { DepositForm } from "./deposit-form";
 import { PayForm } from "./pay-form";
+import { QuorumActions } from "./quorum-actions";
+import { SignAndPass } from "./sign-and-pass";
 import { useAccount, useNow } from "./use-account";
 
 function Signers({ signers }: { signers: SignersView }) {
@@ -249,6 +251,8 @@ const TABS = [
   { id: "status", label: "Status" },
   { id: "pay", label: "Pay" },
   { id: "deposit", label: "Deposit" },
+  { id: "quorum", label: "Quorum" },
+  { id: "sign", label: "Sign and pass" },
 ] as const;
 
 type Tab = (typeof TABS)[number]["id"];
@@ -314,6 +318,7 @@ export function AccountPanel({
   const { view, readAt, error, refresh } = useAccount(deployment);
   const now = useNow();
   const [tab, choose] = useTab();
+  const [passing, setPassing] = useState<TxEnvelope[]>([]);
   return (
     <article className="account">
       <header className="account-head">
@@ -337,6 +342,17 @@ export function AccountPanel({
                 <PayForm d={deployment} view={view} onLanded={refresh} />
               ) : id === "deposit" ? (
                 <DepositForm d={deployment} view={view} onLanded={refresh} />
+              ) : id === "quorum" ? (
+                <QuorumActions
+                  d={deployment}
+                  view={view}
+                  onBuilt={(envelopes) => {
+                    setPassing(envelopes);
+                    choose("sign");
+                  }}
+                />
+              ) : id === "sign" ? (
+                <SignAndPass d={deployment} queue={passing} setQueue={setPassing} onLanded={refresh} />
               ) : (
                 <AccountBody view={view} d={deployment} now={now} />
               )}

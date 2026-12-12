@@ -7,15 +7,17 @@ import {
   prepareDeposit,
   sendFromWallet,
 } from "imprest-off-chain";
+import { resolveTxHash } from "@meshsdk/core";
 import { useEffect, useState } from "react";
 
-import { throughProxy } from "@/lib/chain";
+import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { assetOf, bundleOf } from "@/lib/pay-view";
 import { type AmountView, amountView, quantityText, type StatusView } from "@/lib/status-view";
+import { sendFailure } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Amounts } from "./bits";
-import { actionText, Landed, type WalletChain, walletContext, WalletConnect } from "./wallet-connect";
+import { actionText, Landed, Unsure, WalletConnect } from "./wallet-connect";
 
 type Step =
   | { kind: "editing"; problem?: string }
@@ -23,6 +25,7 @@ type Step =
   | { kind: "ready"; prepared: PreparedDeposit; adds: AmountView[]; chain: WalletChain; problem?: string }
   | { kind: "signing"; prepared: PreparedDeposit; adds: AmountView[]; chain: WalletChain }
   | { kind: "sending" }
+  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain }
   | { kind: "landed"; txHash: string };
 
 const ADA = { policyId: "", assetName: "" };
@@ -42,12 +45,12 @@ export function DepositForm({
   view: StatusView;
   onLanded: () => void;
 }) {
-  const { connected } = useWallet();
+  const { connected, disconnect } = useWallet();
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [step, setStep] = useState<Step>({ kind: "editing" });
 
   useEffect(() => {
-    setStep((last) => (last.kind === "signing" || last.kind === "sending" ? last : { kind: "editing" }));
+    setStep((last) => (["signing", "sending", "unsure"].includes(last.kind) ? last : { kind: "editing" }));
   }, [connected]);
 
   const fields = depositable(view);
@@ -71,7 +74,7 @@ export function DepositForm({
       return;
     }
     setStep({ kind: "building" });
-    const chain = walletContext(connected.api);
+    const { chain } = connected;
     try {
       const prepared = await throughProxy(chain.provider, () => prepareDeposit(chain.ctx, d, connected.api, assets));
       setStep({ kind: "ready", prepared, adds: assets.map(amountView), chain });
@@ -84,7 +87,7 @@ export function DepositForm({
     if (connected === undefined) return;
     setStep({ kind: "signing", prepared, adds, chain });
     try {
-      const txHash = await throughProxy(chain.provider, () =>
+      const txHash = await sending(chain, () =>
         sendFromWallet(chain.ctx, connected.api, prepared.unsignedTx, {
           signer: prepared.key,
           spent: prepared.utxos,
@@ -94,7 +97,11 @@ export function DepositForm({
       setStep({ kind: "landed", txHash });
       onLanded();
     } catch (error) {
-      setStep({ kind: "ready", prepared, adds, chain, problem: actionText(error) });
+      const failure = sendFailure(error);
+      if (failure.kind === "account-changed") disconnect(failure.message);
+      else if (failure.kind === "unknown" || failure.kind === "maybe-landed") {
+        setStep({ kind: "unsure", txHash: resolveTxHash(prepared.unsignedTx), message: failure.message, chain });
+      } else setStep({ kind: "ready", prepared, adds, chain, problem: failure.message });
     }
   };
 
@@ -134,6 +141,17 @@ export function DepositForm({
         <p className="reading" role="status">
           Signed and sent. Waiting for preprod to show it in a block, which takes about 20 seconds…
         </p>
+      ) : step.kind === "unsure" ? (
+        <Unsure
+          txHash={step.txHash}
+          message={step.message}
+          provider={step.chain.provider}
+          onFound={(txHash) => {
+            setStep({ kind: "landed", txHash });
+            onLanded();
+          }}
+          onRefresh={onLanded}
+        />
       ) : step.kind === "ready" || step.kind === "signing" ? (
         <section className="plan" aria-labelledby="deposit-plan-title">
           <h3 id="deposit-plan-title" className="plan-title">

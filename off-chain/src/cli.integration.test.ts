@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,7 +7,10 @@ import { MeshWallet, type YaciProvider } from "@meshsdk/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { type CreateAccountInput, totalValue } from "./account.js";
+import { accountFromJson } from "./deployment.js";
 import { createInputToJson } from "./inputs.js";
+import { waitUntil } from "./node.js";
+import { quorumAddress } from "./quorum.js";
 import {
   canRunDevnet,
   devnetPayTime,
@@ -305,4 +308,147 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
     }
     expect(existsSync(file("phrase.json"))).toBe(false);
   }, 300_000);
+
+  const applyAfterIn = (stdout: string) =>
+    Date.parse(/It applies from (\S+): run/.exec(stdout)![1]!);
+
+  const quorumOf = (path: string) => accountFromJson(readFileSync(path, "utf-8")).quorum;
+
+  it("rotates the hot key with propose and apply, exporting the transaction and signing it in turn", async () => {
+    const keygen = await cli(["keygen", "--out", file("hot2.skey")]);
+    succeeded(keygen);
+    const newKey = /Key hash: ([0-9a-f]{56})/.exec(keygen.stdout)![1]!;
+    const proposal = file("rotate.json");
+    const account = ["--account", accountPath];
+
+    const exported = await cli([
+      "rotate",
+      ...account,
+      "--payer",
+      file("payer.seed"),
+      "--hot-key",
+      newKey,
+      "--export",
+      proposal,
+      "--window",
+      "2m",
+    ]);
+    succeeded(exported);
+    expect(exported.stdout).toContain("Propose a new hot key.");
+    expect(exported.stdout).toContain(`Proposed: ${newKey}, 1 of 1 signs a payment.`);
+    expect(exported.stdout).not.toMatch(/Landed/);
+    const applyAfter = applyAfterIn(exported.stdout);
+
+    const shown = await cli(["tx", "show", proposal, ...account]);
+    succeeded(shown);
+    expect(shown.stdout).toContain("Quorum signatures: 0 of the 2 it needs.");
+    const early = await cli(["tx", "submit", proposal, ...account]);
+    expect(early.code).toBe(1);
+    expect(early.stderr).toContain(
+      "Nothing was sent. The quorum's script still needs more signatures",
+    );
+
+    const [first, second] = quorumOf(accountPath).members;
+    const byFirst = await cli(["tx", "sign", proposal, "--wallet", file("q1.seed"), ...account]);
+    succeeded(byFirst);
+    expect(byFirst.stdout).toContain(`Signed with ${first}`);
+    expect(byFirst.stdout).toContain(`Quorum signatures: 1 of the 2 it needs, from ${first}.`);
+    const again = await cli(["tx", "sign", proposal, "--wallet", file("q1.seed"), ...account]);
+    expect(again.code).toBe(1);
+    expect(again.stderr).toContain(`The key ${first} has already signed this transaction.`);
+    const bySecond = await cli(["tx", "sign", proposal, "--wallet", file("q2.seed"), ...account]);
+    succeeded(bySecond);
+    expect(bySecond.stdout).toContain(`Signed with ${second}`);
+    expect(bySecond.stdout).toContain("It holds enough to send.");
+
+    const sent = await cli(["tx", "submit", proposal, ...account]);
+    succeeded(sent);
+    expect(sent.stdout).toMatch(/^Landed: [0-9a-f]{64}$/m);
+    expect((await cli(["status", accountPath])).stdout).toContain(
+      `account config, applies after ${new Date(applyAfter).toISOString()}: ${newKey}`,
+    );
+
+    await waitUntil(provider, applyAfter);
+    const applied = await cli([
+      "apply-account",
+      ...account,
+      "--payer",
+      file("payer.seed"),
+      "--sign",
+      file("q2.seed"),
+      "--sign",
+      file("q1.seed"),
+    ]);
+    succeeded(applied);
+    expect(applied.stdout).toContain("Apply the hot key the quorum proposed.");
+    const status = await cli(["status", accountPath]);
+    expect(status.stdout).toContain(`Signers: ${newKey} (1 of 1 must sign)`);
+    expect(status.stdout).toMatch(/^Pending changes:\n {2}none$/m);
+  }, 600_000);
+
+  it("swaps the instance in two steps, publishing the reference first", async () => {
+    const quorum = ["--payer", file("payer.seed"), "--sign", file("q1.seed"), "--sign", file("q2.seed")];
+    const account = ["--account", accountPath];
+    const freeze = await cli(["freeze", ...account, ...quorum]);
+    succeeded(freeze);
+    expect(freeze.stdout).toContain("Propose freezing the hot key.");
+    await waitUntil(provider, applyAfterIn(freeze.stdout));
+    succeeded(await cli(["apply-account", ...account, ...quorum]));
+    expect((await cli(["status", accountPath])).stdout).toContain(
+      "Signers: frozen, no key can sign for the account",
+    );
+
+    writeFileSync(file("changes.json"), `${JSON.stringify({ interval: 2 * DAY })}\n`);
+    const changes = ["--changes", file("changes.json")];
+    const swapped = file("account-swapped.json");
+    const unpublished = await cli(["swap", ...account, ...changes, "--out", swapped, ...quorum]);
+    expect(unpublished.code).toBe(1);
+    expect(unpublished.stderr).toContain("publish it first with publishInstanceTx");
+    expect(existsSync(swapped)).toBe(false);
+
+    const published = await cli(["publish-instance", ...account, ...changes, "--payer", file("payer.seed")]);
+    succeeded(published);
+    expect(published.stdout).toContain("Publish the reference script of a new budget_policy instance.");
+    expect(published.stdout).toMatch(/^Landed: [0-9a-f]{64}$/m);
+    const twice = await cli(["publish-instance", ...account, ...changes, "--payer", file("payer.seed")]);
+    succeeded(twice);
+    expect(twice.stdout).toContain("already at");
+
+    const swap = await cli(["swap", ...account, ...changes, "--out", swapped, ...quorum]);
+    succeeded(swap);
+    expect(swap.stdout).toContain("Swap the account's budget_policy instance.");
+    expect(swap.stdout).toContain(`Account written to ${swapped}: use it from now on.`);
+    const next = accountFromJson(readFileSync(swapped, "utf-8"));
+    expect(next.budgetParams.interval).toBe(2 * DAY);
+    const status = await cli(["status", swapped]);
+    succeeded(status);
+    expect(status.stdout).toMatch(/^Balance: \d+(\.\d+)? ADA$/m);
+    accountPath = swapped;
+  }, 600_000);
+
+  it("closes the account and sends everything to the quorum", async () => {
+    const d = accountFromJson(readFileSync(accountPath, "utf-8"));
+    const at = quorumAddress(d.quorum, 0);
+    const held = await lovelaceAt(d.wallet.address);
+    const before = await lovelaceAt(at);
+
+    const close = await cli([
+      "close",
+      "--account",
+      accountPath,
+      "--payer",
+      file("payer.seed"),
+      "--sign",
+      file("q1.seed"),
+      "--sign",
+      file("q2.seed"),
+    ]);
+    succeeded(close);
+    expect(close.stdout).toContain("Close the account: everything it holds goes to the quorum.");
+    expect(close.stdout).toMatch(/^Transaction 2 of 2 landed: [0-9a-f]{64}$/m);
+    expect(close.stdout).toContain(`Closed: everything went to ${at}.`);
+    expect(await lovelaceAt(d.wallet.address)).toBe(0n);
+    expect((await lovelaceAt(at)) - before).toBeGreaterThan(held);
+    expect(await provider.fetchAddressUTxOs(d.refAddress)).toEqual([]);
+  }, 600_000);
 });

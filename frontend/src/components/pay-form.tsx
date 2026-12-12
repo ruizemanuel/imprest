@@ -9,17 +9,19 @@ import {
   preparePay,
   sendFromWallet,
 } from "imprest-off-chain";
+import { resolveTxHash } from "@meshsdk/core";
 import { useEffect, useRef, useState } from "react";
 
-import { throughProxy } from "@/lib/chain";
+import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { clockText, timeText } from "@/lib/format";
 import { type DurationUnit, ordersOf, type PlanView, planView, type Row, splitDuration } from "@/lib/pay-view";
 import { assetName, quantityText, type StatusView } from "@/lib/status-view";
+import { sendFailure } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Amounts, BudgetMeter, Hash } from "./bits";
 import { useNow } from "./use-account";
-import { actionText, Landed, type WalletChain, walletContext, WalletConnect } from "./wallet-connect";
+import { actionText, Landed, Unsure, WalletConnect } from "./wallet-connect";
 
 type Step =
   | { kind: "editing"; problem?: string }
@@ -27,6 +29,7 @@ type Step =
   | { kind: "ready"; prepared: PreparedPay; plan: PlanView; chain: WalletChain; problem?: string }
   | { kind: "signing"; prepared: PreparedPay; plan: PlanView; chain: WalletChain }
   | { kind: "sending" }
+  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain }
   | { kind: "landed"; txHash: string };
 
 const UNITS: DurationUnit[] = ["minutes", "hours", "days"];
@@ -312,14 +315,14 @@ export function PayForm({
   view: StatusView;
   onLanded: () => void;
 }) {
-  const { connected } = useWallet();
+  const { connected, disconnect } = useWallet();
   const nextId = useRef(2);
   const [rows, setRows] = useState<Row[]>(() => [firstRow(view, 1)]);
   const [step, setStep] = useState<Step>({ kind: "editing" });
   const now = useNow();
 
   useEffect(() => {
-    setStep((last) => (last.kind === "signing" || last.kind === "sending" ? last : { kind: "editing" }));
+    setStep((last) => (["signing", "sending", "unsure"].includes(last.kind) ? last : { kind: "editing" }));
   }, [connected]);
 
   const signers = view.frozen
@@ -339,7 +342,7 @@ export function PayForm({
       return;
     }
     setStep({ kind: "building" });
-    const chain = walletContext(connected.api);
+    const { chain } = connected;
     try {
       const prepared = await throughProxy(chain.provider, () => preparePay(chain.ctx, d, connected.api, orders));
       setStep({ kind: "ready", prepared, plan: planView(prepared, d.budgetParams.feeBps), chain });
@@ -352,7 +355,7 @@ export function PayForm({
     if (connected === undefined) return;
     setStep({ kind: "signing", prepared, plan, chain });
     try {
-      const txHash = await throughProxy(chain.provider, () =>
+      const txHash = await sending(chain, () =>
         sendFromWallet(chain.ctx, connected.api, prepared.unsignedTx, {
           signer: prepared.key,
           onSigned: () => setStep({ kind: "sending" }),
@@ -361,7 +364,11 @@ export function PayForm({
       setStep({ kind: "landed", txHash });
       onLanded();
     } catch (error) {
-      setStep({ kind: "ready", prepared, plan, chain, problem: actionText(error) });
+      const failure = sendFailure(error);
+      if (failure.kind === "account-changed") disconnect(failure.message);
+      else if (failure.kind === "unknown" || failure.kind === "maybe-landed") {
+        setStep({ kind: "unsure", txHash: resolveTxHash(prepared.unsignedTx), message: failure.message, chain });
+      } else setStep({ kind: "ready", prepared, plan, chain, problem: failure.message });
     }
   };
 
@@ -403,6 +410,17 @@ export function PayForm({
         <p className="reading" role="status">
           Signed and sent. Waiting for preprod to show it in a block, which takes about 20 seconds…
         </p>
+      ) : step.kind === "unsure" ? (
+        <Unsure
+          txHash={step.txHash}
+          message={step.message}
+          provider={step.chain.provider}
+          onFound={(txHash) => {
+            setStep({ kind: "landed", txHash });
+            onLanded();
+          }}
+          onRefresh={onLanded}
+        />
       ) : step.kind === "ready" || step.kind === "signing" ? (
         <section className="plan" aria-labelledby="plan-title">
           <h3 id="plan-title" className="plan-title">

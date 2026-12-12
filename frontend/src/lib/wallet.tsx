@@ -4,8 +4,9 @@ import { assertTestnet, type Cip30Api, describeError, walletKeyHash } from "impr
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import { type BrowserWallet, browserWallets, connectionError } from "./browser-wallets";
+import { type WalletChain, walletChain } from "./chain";
 
-export type ConnectedWallet = { id: string; name: string; api: Cip30Api; key: string };
+export type ConnectedWallet = { id: string; name: string; api: Cip30Api; key: string; chain: WalletChain };
 
 export type WalletState = {
   wallets: BrowserWallet[] | undefined;
@@ -13,7 +14,7 @@ export type WalletState = {
   connecting: string | undefined;
   error: string | undefined;
   connect: (id: string) => Promise<void>;
-  disconnect: () => void;
+  disconnect: (why?: string) => void;
 };
 
 // Extensions add themselves to window.cardano at their own pace, some after the page loads.
@@ -53,7 +54,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       }
       try {
         await assertTestnet(api);
-        setConnected({ id, name: wallet.name, api, key: await walletKeyHash(api) });
+        setConnected({ id, name: wallet.name, api, key: await walletKeyHash(api), chain: walletChain(api) });
       } catch (failed) {
         setConnected(undefined);
         setError(describeError(failed));
@@ -64,9 +65,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     [wallets],
   );
 
-  const disconnect = useCallback(() => {
+  const disconnect = useCallback((why?: string) => {
     setConnected(undefined);
-    setError(undefined);
+    setError(why);
   }, []);
 
   const state = useMemo(

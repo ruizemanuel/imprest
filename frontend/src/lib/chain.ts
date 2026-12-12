@@ -1,11 +1,13 @@
-import { BlockfrostProvider } from "@meshsdk/core";
+import { BlockfrostProvider, CachedFetcher } from "@meshsdk/core";
 import {
   type AccountDeployment,
   type AccountStatus,
+  type Cip30Api,
   boundHttp,
   chainTime,
   describeError,
   readAccount,
+  type TxContext,
   UNKNOWN_OUTCOME,
 } from "imprest-off-chain";
 
@@ -149,6 +151,11 @@ const EXPLAINED = new Set([
   "TxBuildError",
   "TxPlanError",
   "TxPartError",
+  "TxExpiredError",
+  "NotAMemberError",
+  "NothingToSignError",
+  "ConfigInvalidError",
+  "EnvelopeMismatchError",
 ]);
 
 function unknownOutcome(failure: Failure | undefined): UnknownOutcomeError {
@@ -174,5 +181,27 @@ export async function throughProxy<T>(provider: BlockfrostProvider, run: () => P
     if (seen.submission === "unknown") throw unknownOutcome(failure);
     if (failure === undefined || (error instanceof Error && EXPLAINED.has(error.name))) throw error;
     throw proxyError(failure);
+  }
+}
+
+export type WalletChain = { ctx: TxContext; provider: BlockfrostProvider };
+
+// One provider per connected wallet keeps Mesh's cache of protocol parameters, cost models and
+// reference scripts from one build to the next.
+export function walletChain(api: Cip30Api, provider: BlockfrostProvider = browserProvider()): WalletChain {
+  return { ctx: { provider, network: "preprod", payer: api }, provider };
+}
+
+// A send may spend the account's UTxOs even when its outcome is unknown, so none read before
+// it can be trusted after it.
+export async function sending<T>(
+  chain: Pick<WalletChain, "provider">,
+  run: () => Promise<T>,
+  forget = (provider: BlockfrostProvider) => CachedFetcher.wrap(provider).clearVolatile(),
+): Promise<T> {
+  try {
+    return await throughProxy(chain.provider, run);
+  } finally {
+    forget(chain.provider);
   }
 }

@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 
-import { vestingScriptAddress } from "@contracts-library/meshjs";
+import { vestingScriptAddress, type WalletConfig } from "@contracts-library/meshjs";
 import {
   core,
   deserializeAddress,
@@ -13,23 +13,57 @@ import {
 
 import {
   type AccountDeployment,
+  applyAccountConfig,
+  applyPolicy,
+  buildCancel,
   buildClaim,
+  buildClose,
   buildDeposit,
+  buildMigrate,
   buildPay,
+  buildSwapPolicy,
+  buildSweep,
   configWarnings,
   createAccountTxs,
   PAYROLL_START_DELAY_MS,
   payrollPayment,
   planAccount,
+  prepareMigrationTxs,
+  proposeAccountConfig,
+  proposePolicy,
+  publishInstanceTx,
+  settingsUtxo,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
 import { chainTime, isNotFound, type TxContext } from "./chain.js";
-import { depositProblems, quorumProblems } from "./checks.js";
+import {
+  configProblems,
+  depositProblems,
+  freezeConfig,
+  isFrozen,
+  quorumProblems,
+} from "./checks.js";
 import { MIN_COLLATERAL_LOVELACE, NoCollateralError, pickCollateral } from "./cip30.js";
-import { type AssetAmount, checkedHash } from "./data.js";
+import {
+  type AssetAmount,
+  checkedHash,
+  settingsDatumFromCbor,
+  walletConfigFromJson,
+} from "./data.js";
 import { accountToJson } from "./deployment.js";
+import {
+  assertUnexpired,
+  describeTx,
+  envelopeFromJson,
+  envelopeSummary,
+  envelopeToJson,
+  formatTxSummary,
+  signatureProgress,
+  type TxEnvelope,
+  txValidUntil,
+} from "./describe.js";
 import { describeError, redactSecrets } from "./http.js";
-import { createInputFromJson } from "./inputs.js";
+import { createInputFromJson, instanceChangesFromText, policyConfigFromText } from "./inputs.js";
 import { addressOf } from "./json.js";
 import {
   type ChainProvider,
@@ -42,8 +76,9 @@ import {
   walletFromFile,
   writeSigningKeyFile,
 } from "./node.js";
+import { quorumAddress } from "./quorum.js";
 import { readAccount } from "./status.js";
-import { submitChain } from "./submit.js";
+import { NothingToSignError, signAsNeeded, submitChain, submitSigned } from "./submit.js";
 
 const LOVELACE_PER_ADA = 1_000_000n;
 
@@ -208,6 +243,30 @@ const VALID_FROM_HELP = [
   "                     instead of the last block's time: for a devnet whose clock runs",
   "                     ahead of the slots its node can translate. It skips the",
   "                     wall-clock check that the window has a minute left to land in.",
+].join("\n");
+
+const QUORUM_OPTIONS = {
+  account: { type: "string" },
+  payer: { type: "string" },
+  sign: { type: "string", multiple: true },
+  export: { type: "string" },
+} as const;
+
+const WINDOW_OPTION = { window: { type: "string" } } as const;
+
+const QUORUM_HELP = [
+  "",
+  "  --payer <wallet>    Pays the fee and puts up the collateral.",
+  "  --sign <wallet>...  Quorum members, as many as the threshold: the transaction is signed",
+  "                      and sent at once.",
+  "  --export <tx.json>  Writes the transaction, signed by the payer alone, for the members to",
+  "                      sign in turn with tx sign and send with tx submit.",
+].join("\n");
+
+const WINDOW_HELP = [
+  "",
+  "  --window <time>     How long the members have to sign, such as 2h; the proposal applies",
+  "                      once it has passed. 10 minutes unless given.",
 ].join("\n");
 
 const SPECS: Record<string, Spec> = {
@@ -450,7 +509,484 @@ const SPECS: Record<string, Spec> = {
       console.log(`Claim landed: ${txHash}`);
     },
   },
+
+  freeze: {
+    summary: "Proposes freezing the hot key (quorum).",
+    usage:
+      "freeze --account <account.json> --payer <wallet> (--sign <wallet>... | --export <tx.json>)\n" +
+      "       [--window <time>]\n\n" +
+      "Proposes a WalletConfig no key holds, so the hot key can pay nothing once the quorum\n" +
+      "applies it with apply-account, after the proposal's window.\n" +
+      QUORUM_HELP +
+      WINDOW_HELP,
+    options: { ...QUORUM_OPTIONS, ...WINDOW_OPTION },
+    async run(values) {
+      const q = await quorumRun(values);
+      const proposal = await proposeAccountConfig(q.ctx, q.d, freezeConfig(), undefined, windowOf(values));
+      await finish(q, [proposal.unsignedTx], { applyAfter: proposal.applyAfter, apply: "apply-account" });
+    },
+  },
+
+  rotate: {
+    summary: "Proposes a new hot key (quorum).",
+    usage:
+      "rotate --account <account.json> --payer <wallet> --hot-key <key hash>\n" +
+      "       (--sign <wallet>... | --export <tx.json>) [--window <time>]\n\n" +
+      "Proposes a new hot key in place of the current one; apply-account sets it after the\n" +
+      "proposal's window. An account that is frozen is unfrozen with unfreeze.\n" +
+      QUORUM_HELP +
+      WINDOW_HELP,
+    options: { ...QUORUM_OPTIONS, ...WINDOW_OPTION, "hot-key": { type: "string" } },
+    async run(values) {
+      await proposeHotKey(values, false);
+    },
+  },
+
+  unfreeze: {
+    summary: "Proposes a hot key for a frozen account (quorum).",
+    usage:
+      "unfreeze --account <account.json> --payer <wallet> --hot-key <key hash>\n" +
+      "         (--sign <wallet>... | --export <tx.json>) [--window <time>]\n\n" +
+      "Proposes a hot key for a frozen account; apply-account sets it after the window.\n" +
+      QUORUM_HELP +
+      WINDOW_HELP,
+    options: { ...QUORUM_OPTIONS, ...WINDOW_OPTION, "hot-key": { type: "string" } },
+    async run(values) {
+      await proposeHotKey(values, true);
+    },
+  },
+
+  "apply-account": {
+    summary: "Applies the hot key change the quorum proposed (quorum).",
+    usage:
+      "apply-account --account <account.json> --payer <wallet> (--sign <wallet>... | --export <tx.json>)\n\n" +
+      "Applies a proposed freeze, rotation or unfreeze, once the proposal's window has passed.\n" +
+      QUORUM_HELP,
+    options: QUORUM_OPTIONS,
+    async run(values) {
+      const q = await quorumRun(values);
+      await finish(q, [await applyAccountConfig(q.ctx, q.d)]);
+    },
+  },
+
+  "propose-policy": {
+    summary: "Proposes a new policy (quorum).",
+    usage:
+      "propose-policy --account <account.json> --payer <wallet> --policy <policy.json>\n" +
+      "               (--sign <wallet>... | --export <tx.json>) [--window <time>]\n\n" +
+      "Proposes a new policy, written as the config of a create input. It names every problem\n" +
+      "the validator would refuse it for, and every warning, before it builds anything;\n" +
+      "apply-policy sets it after the proposal's window.\n" +
+      QUORUM_HELP +
+      WINDOW_HELP,
+    options: { ...QUORUM_OPTIONS, ...WINDOW_OPTION, policy: { type: "string" } },
+    async run(values) {
+      const policyPath = required(values, "policy");
+      const q = await quorumRun(values);
+      const config = policyConfigFromText(readFileSync(policyPath, "utf-8"), q.d.networkId);
+      const problems = configProblems(config);
+      for (const problem of problems) warn(`Problem: ${problem}`);
+      if (problems.length > 0) {
+        throw new Error("The validator would refuse this policy, so nothing was built.");
+      }
+      const current = await currentWalletConfig(q.ctx, q.d);
+      const warnings = new Set(
+        current.members.flatMap((key) => configWarnings(config, key, q.d.budgetParams.feeAddress)),
+      );
+      for (const warning of warnings) warn(`Warning: ${warning}`);
+      const proposal = await proposePolicy(q.ctx, q.d, config, undefined, windowOf(values));
+      await finish(q, [proposal.unsignedTx], { applyAfter: proposal.applyAfter, apply: "apply-policy" });
+    },
+  },
+
+  "apply-policy": {
+    summary: "Applies the policy the quorum proposed (quorum).",
+    usage:
+      "apply-policy --account <account.json> --payer <wallet> (--sign <wallet>... | --export <tx.json>)\n\n" +
+      "Applies a proposed policy, once the proposal's window has passed.\n" +
+      QUORUM_HELP,
+    options: QUORUM_OPTIONS,
+    async run(values) {
+      const q = await quorumRun(values);
+      await finish(q, [await applyPolicy(q.ctx, q.d)]);
+    },
+  },
+
+  cancel: {
+    summary: "Takes back an unclaimed payroll vesting (quorum).",
+    usage:
+      "cancel --account <account.json> --payer <wallet> --vesting <tx hash>#<index>\n" +
+      "       (--sign <wallet>... | --export <tx.json>)\n\n" +
+      "Takes what is left of a payroll vesting the quorum locks back to the quorum's address,\n" +
+      "once its recovery time has passed.\n" +
+      QUORUM_HELP,
+    options: { ...QUORUM_OPTIONS, vesting: { type: "string" } },
+    async run(values) {
+      const ref = parseOutRef(required(values, "vesting"));
+      const q = await quorumRun(values);
+      const utxo = await outputAt(q.s, ref);
+      await finish(q, [await buildCancel(q.ctx, q.d, utxo)]);
+    },
+  },
+
+  sweep: {
+    summary: "Sweeps the stray rewards of budget_policy (anyone).",
+    usage:
+      "sweep --account <account.json> --payer <wallet> --to <address> [--export <tx.json>]\n\n" +
+      "Withdraws what was paid to the budget_policy reward account to an address. Anyone may\n" +
+      "sweep, so the payer signs alone and the transaction is sent, unless --export is given.",
+    options: { ...QUORUM_OPTIONS, to: { type: "string" } },
+    async run(values) {
+      const toText = required(values, "to");
+      const q = await quorumRun(values, { quorum: false });
+      const to = addressOf("--to", toText, q.d.networkId);
+      await finish(q, [(await buildSweep(q.ctx, q.d, to)).tx]);
+    },
+  },
+
+  "publish-instance": {
+    summary: "Publishes a new budget_policy instance before a swap.",
+    usage:
+      "publish-instance --account <account.json> --payer <wallet> --changes <changes.json>\n" +
+      "                 [--export <tx.json>]\n\n" +
+      "Publishes the reference script of the budget_policy instance that the changes make, at\n" +
+      "the account's reference address, for swap to use. The changes file holds any of\n" +
+      'interval, feeBps, feeAddress, settleThresholds and settleMinLovelace, as in a create\n' +
+      "input. The payer signs alone; the script stays where only the quorum can spend it.",
+    options: { ...QUORUM_OPTIONS, changes: { type: "string" } },
+    async run(values) {
+      const changesPath = required(values, "changes");
+      const q = await quorumRun(values, { quorum: false });
+      const changes = instanceChangesFromText(readFileSync(changesPath, "utf-8"), q.d.networkId);
+      const built = await publishInstanceTx(q.ctx, q.d, changes);
+      if (built === null) {
+        console.log(
+          `The new instance's reference script is already at ${q.d.refAddress}: build the swap.`,
+        );
+        return;
+      }
+      await finish(q, [built.tx]);
+    },
+  },
+
+  swap: {
+    summary: "Swaps in a new budget_policy instance on a frozen account (quorum).",
+    usage:
+      "swap --account <account.json> --payer <wallet> --changes <changes.json> --out <account.json>\n" +
+      "     (--sign <wallet>... | --export <tx.json>)\n\n" +
+      "Moves a frozen account to the budget_policy instance the changes make, whose reference\n" +
+      "script publish-instance published first. It writes the account file for the new\n" +
+      "instance to --out, which describes the account once the swap lands.\n" +
+      QUORUM_HELP,
+    options: { ...QUORUM_OPTIONS, changes: { type: "string" }, out: { type: "string" } },
+    async run(values) {
+      const changesPath = required(values, "changes");
+      const out = required(values, "out");
+      if (existsSync(out)) throw new Error(`${out} already exists, and swap never overwrites it`);
+      const q = await quorumRun(values);
+      const changes = instanceChangesFromText(readFileSync(changesPath, "utf-8"), q.d.networkId);
+      const { unsignedTx, next } = await buildSwapPolicy(q.ctx, q.d, changes);
+      await finish(q, [unsignedTx]);
+      const failed = unsaved(next, out);
+      if (failed !== undefined) throw new Error(failed);
+      console.log(
+        q.out === undefined
+          ? `Account written to ${out}: use it from now on.`
+          : `Account written to ${out}: use it once the swap lands, and ${q.accountPath} until then.`,
+      );
+    },
+  },
+
+  close: {
+    summary: "Closes the account; everything goes to the quorum (quorum).",
+    usage:
+      "close --account <account.json> --payer <wallet> [--wallet-gone]\n" +
+      "      (--sign <wallet>... | --export <tx.json>)\n\n" +
+      "Closes the wallet and both Settings, and takes back the reference scripts: everything\n" +
+      "the account holds goes to the quorum's address. --wallet-gone closes what is left of an\n" +
+      "account whose wallet is already gone, such as a create that stopped midway. With\n" +
+      "--export, a second transaction that takes back the reference scripts goes to\n" +
+      "<tx>-2.json; send it once the first landed.\n" +
+      QUORUM_HELP,
+    options: { ...QUORUM_OPTIONS, "wallet-gone": { type: "boolean" } },
+    async run(values) {
+      const q = await quorumRun(values);
+      const txs = await buildClose(q.ctx, q.d, { walletGone: values["wallet-gone"] === true });
+      await finish(q, txs);
+      if (q.out === undefined) {
+        console.log(`Closed: everything went to ${quorumAddress(q.d.quorum, q.d.networkId)}.`);
+      }
+    },
+  },
+
+  migrate: {
+    summary: "Moves the account to a new quorum (both quorums).",
+    usage:
+      "migrate --account <account.json> --payer <wallet> --input <create.json> --out <account.json>\n" +
+      "        (--sign <wallet>... | --export <tx.json>)\n\n" +
+      "Moves the account's funds into a new account for the quorum and policy of a create\n" +
+      "input. The new account's Settings and reference scripts launch first, signed by the new\n" +
+      "quorum: that needs --sign with its members, and writes --out. The migration itself needs\n" +
+      "both quorums: with --sign holding both it is sent at once; otherwise run migrate again,\n" +
+      "with --export, once --out exists, and pass the transaction to both quorums' members.\n" +
+      QUORUM_HELP,
+    options: { ...QUORUM_OPTIONS, input: { type: "string" }, out: { type: "string" } },
+    async run(values) {
+      const inputPath = required(values, "input");
+      const out = required(values, "out");
+      const q = await quorumRun(values, { quorum: false });
+      const input = createInputFromJson(readFileSync(inputPath, "utf-8"), q.d.networkId);
+      const keys = await Promise.all((q.signers ?? []).map(keyOf));
+      let next: AccountDeployment;
+      if (existsSync(out)) {
+        next = accountAt(out, q.s.env);
+        console.log(`The new account in ${out} is launched already: building the migration.`);
+      } else {
+        if (q.signers === undefined) {
+          throw new Error(
+            `${out} does not exist yet: launch the new account first with --sign and the new ` +
+              "quorum's wallets, which writes it",
+          );
+        }
+        const short = quorumProblems(input.quorum, keys);
+        if (short.length > 0) throw new Error(`To launch the new account: ${short.join(" ")}`);
+        next = await planAccount(q.ctx, input);
+        const txs = await prepareMigrationTxs(q.ctx, next, input);
+        await submitChain(q.ctx, txs, q.signers, {
+          onLanded: (txHash, k) => console.log(`Transaction ${k + 1} of ${txs.length} landed: ${txHash}`),
+        });
+        const failed = unsaved(next, out);
+        if (failed !== undefined) throw new Error(`The new account launched, but ${failed}`);
+        console.log(`New account written to ${out}.`);
+      }
+      if (q.signers !== undefined) {
+        const short = [...quorumProblems(q.d.quorum, keys), ...quorumProblems(next.quorum, keys)];
+        if (short.length > 0) {
+          throw new Error(
+            `The migration needs both quorums, and ${short.join(" ")} Run migrate again with ` +
+              "--export to pass it to their members.",
+          );
+        }
+      }
+      await finish(q, [await buildMigrate(q.ctx, q.d, next)]);
+    },
+  },
+
+  tx: {
+    summary: "Shows, signs or sends a transaction passed between signers.",
+    usage:
+      "tx show <tx.json> --account <account.json>\n" +
+      "       tx sign <tx.json> --wallet <wallet> --account <account.json>\n" +
+      "       tx submit <tx.json> --account <account.json>\n\n" +
+      "Works on a transaction file that a quorum command wrote with --export. show prints what\n" +
+      "the transaction does, read from its bytes, who signed it and how long it can land. sign\n" +
+      "adds the wallet's signature to the file, if the transaction needs it. submit sends the\n" +
+      "transaction once it holds every signature it needs. sign and submit refuse a\n" +
+      "transaction whose window has passed.",
+    options: { account: { type: "string" }, wallet: { type: "string" } },
+    positionals: true,
+    async run(values, rest) {
+      const [sub, path, ...extra] = rest;
+      if (path === undefined || extra.length > 0 || !["show", "sign", "submit"].includes(sub ?? "")) {
+        throw new Error("Give tx show|sign|submit <tx.json>");
+      }
+      const s = await session();
+      const d = accountAt(required(values, "account"), s.env);
+      const envelope = envelopeFromJson(readFileSync(path, "utf-8"));
+      if (envelope.network !== s.env.network) {
+        throw new Error(
+          `${path} is for ${envelope.network}, and CARDANO_NETWORK is ${s.env.network}`,
+        );
+      }
+      console.log(formatTxSummary(envelopeSummary(envelope, d, s.network)));
+      const now = await chainTime(s.provider);
+      const ctx = { provider: s.provider };
+      if (sub === "show") {
+        await printProgress(envelope, d, now, s.network);
+      } else if (sub === "sign") {
+        assertUnexpired(envelope.tx, now, s.network);
+        const wallet = await walletAt(s, required(values, "wallet"));
+        const { tx, added } = await signAsNeeded(ctx, envelope.tx, [wallet]);
+        writeFileSync(path, envelopeToJson({ ...envelope, tx }));
+        console.log(`Signed with ${added.join(", ")}, written to ${path}.`);
+        await printProgress({ ...envelope, tx }, d, now, s.network);
+      } else {
+        const txHash = await submitSigned(ctx, envelope.tx, { network: s.network, now });
+        console.log(`Landed: ${txHash}`);
+        if (envelope.applyAfter !== undefined) printApply(envelope.applyAfter, applyCommand(envelope));
+      }
+    },
+  },
 };
+
+type QuorumRun = {
+  s: Session;
+  d: AccountDeployment;
+  accountPath: string;
+  ctx: TxContext;
+  payer: MeshWallet;
+  signers?: MeshWallet[];
+  out?: string;
+};
+
+const windowOf = (values: Values): number | undefined => {
+  const text = optional(values, "window");
+  return text === undefined ? undefined : parseDuration(text);
+};
+
+async function quorumRun(values: Values, o: { quorum?: boolean } = {}): Promise<QuorumRun> {
+  const needsQuorum = o.quorum ?? true;
+  const signs = (values.sign as string[] | undefined) ?? [];
+  const out = optional(values, "export");
+  if (signs.length > 0 && out !== undefined) {
+    throw new Error("Give either --sign or --export, not both");
+  }
+  if (needsQuorum && signs.length === 0 && out === undefined) {
+    throw new Error(
+      "Give --sign <wallet>... to sign and send the transaction now, or --export <tx.json> " +
+        "to pass it to the quorum's members",
+    );
+  }
+  if (out !== undefined && existsSync(out)) {
+    throw new Error(`${out} already exists, and --export never overwrites a file`);
+  }
+  const accountPath = required(values, "account");
+  const payerPath = required(values, "payer");
+  const s = await session();
+  const d = accountAt(accountPath, s.env);
+  const payer = await walletAt(s, payerPath);
+  const ctx: TxContext = { provider: s.provider, network: s.network, payer };
+  if (out !== undefined) return { s, d, accountPath, ctx, payer, out };
+  const signers = [payer];
+  for (const path of signs) signers.push(await walletAt(s, path));
+  if (needsQuorum) {
+    const short = quorumProblems(d.quorum, await Promise.all(signers.map(keyOf)));
+    if (short.length > 0) throw new Error(short.join("\n"));
+  }
+  return { s, d, accountPath, ctx, payer, signers };
+}
+
+const exportPath = (out: string, k: number) =>
+  k === 0 ? out : `${out.replace(/\.json$/, "")}-${k + 1}.json`;
+
+async function finish(
+  q: QuorumRun,
+  txs: string[],
+  o: { applyAfter?: number; apply?: string } = {},
+): Promise<void> {
+  for (const [k, tx] of txs.entries()) {
+    if (txs.length > 1) console.log(`Transaction ${k + 1} of ${txs.length}:`);
+    console.log(formatTxSummary(describeTx(tx, q.d, q.s.network)));
+    console.log("");
+  }
+  if (q.out === undefined) {
+    await submitChain(q.ctx, txs, q.signers ?? [q.payer], {
+      onLanded: (txHash, k) =>
+        console.log(txs.length > 1 ? `Transaction ${k + 1} of ${txs.length} landed: ${txHash}` : `Landed: ${txHash}`),
+    });
+    if (o.applyAfter !== undefined) printApply(o.applyAfter, o.apply);
+    return;
+  }
+  for (const [k, unsigned] of txs.entries()) {
+    const path = exportPath(q.out, k);
+    if (existsSync(path)) throw new Error(`${path} already exists, and --export never overwrites a file`);
+    let tx = unsigned;
+    try {
+      tx = (await signAsNeeded(q.ctx, unsigned, [q.payer], { known: txs.slice(0, k) })).tx;
+    } catch (error) {
+      if (!(error instanceof NothingToSignError)) throw error;
+    }
+    const action = describeTx(tx, q.d, q.s.network).action;
+    const envelope: TxEnvelope = {
+      version: 1,
+      network: q.s.env.network,
+      account: q.d.wallet.address,
+      action,
+      tx,
+      ...(o.applyAfter === undefined ? {} : { applyAfter: o.applyAfter }),
+    };
+    writeFileSync(path, envelopeToJson(envelope), { flag: "wx" });
+    console.log(`Wrote ${path}.`);
+  }
+  const until = txValidUntil(txs[0]!, q.s.network);
+  console.log(
+    "Pass it to the quorum's members: each signs with tx sign <tx.json> --wallet <wallet> " +
+      "--account <account.json>, and anyone sends it with tx submit <tx.json> --account " +
+      `<account.json>${until === undefined ? "" : ` before ${new Date(until).toISOString()}`}.` +
+      (txs.length > 1 ? " Send each file once the one before it landed." : ""),
+  );
+  if (o.applyAfter !== undefined) printApply(o.applyAfter, o.apply);
+}
+
+function printApply(applyAfter: number, apply = "the apply command") {
+  console.log(
+    `It applies from ${new Date(applyAfter).toISOString()}: run ${apply} once that time has passed.`,
+  );
+}
+
+const applyCommand = (e: TxEnvelope) =>
+  e.action === "propose-policy" ? "apply-policy" : e.action === "propose-account" ? "apply-account" : undefined;
+
+async function printProgress(
+  e: TxEnvelope,
+  d: AccountDeployment,
+  now: number,
+  network: TxContext["network"],
+): Promise<void> {
+  const progress = await signatureProgress(e.tx, d.quorum);
+  console.log(
+    `Quorum signatures: ${progress.signed.length} of the ${progress.threshold} it needs` +
+      (progress.signed.length > 0 ? `, from ${progress.signed.join(", ")}` : "") +
+      (progress.enough ? ". It holds enough to send." : `. Not signed yet: ${progress.missing.join(", ")}.`),
+  );
+  const until = txValidUntil(e.tx, network);
+  if (until !== undefined) {
+    console.log(
+      now >= until
+        ? `Its window closed at ${new Date(until).toISOString()}: build it again.`
+        : `It can land until ${new Date(until).toISOString()}, ${Math.floor((until - now) / 60_000)} min from the chain's clock.`,
+    );
+  }
+  if (e.applyAfter !== undefined) printApply(e.applyAfter, applyCommand(e));
+}
+
+async function currentWalletConfig(ctx: TxContext, d: AccountDeployment): Promise<WalletConfig> {
+  const { plutusData } = (await settingsUtxo(ctx, d, d.accountSettings.scriptHash)).output;
+  if (plutusData === undefined) throw new Error("The account Settings UTxO holds no inline datum");
+  return walletConfigFromJson(settingsDatumFromCbor(plutusData).current);
+}
+
+async function proposeHotKey(values: Values, unfreezing: boolean): Promise<void> {
+  const hotKey = checkedHash("--hot-key", required(values, "hot-key"));
+  const q = await quorumRun(values);
+  const frozen = isFrozen(await currentWalletConfig(q.ctx, q.d));
+  if (frozen && !unfreezing) {
+    throw new Error("The account is frozen: propose its new hot key with unfreeze");
+  }
+  if (!frozen && unfreezing) {
+    throw new Error("The account is not frozen: propose a new hot key with rotate");
+  }
+  const proposal = await proposeAccountConfig(
+    q.ctx,
+    q.d,
+    { members: [hotKey], threshold: 1 },
+    undefined,
+    windowOf(values),
+  );
+  await finish(q, [proposal.unsignedTx], { applyAfter: proposal.applyAfter, apply: "apply-account" });
+}
+
+async function outputAt(s: Session, ref: TxInput): Promise<UTxO> {
+  const [utxo] = await s.provider
+    .fetchUTxOs(ref.txHash, ref.outputIndex)
+    .catch((error: unknown) => (isNotFound(error) ? [] : Promise.reject(error)));
+  if (utxo === undefined) {
+    throw new Error(
+      `${ref.txHash}#${ref.outputIndex} is not on chain, or the provider does not show it yet`,
+    );
+  }
+  return utxo;
+}
 
 async function payFromAccount(
   s: Session,
