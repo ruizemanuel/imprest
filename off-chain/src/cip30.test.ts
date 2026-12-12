@@ -20,10 +20,11 @@ import {
   signAsMember,
   WrongNetworkError,
 } from "./cip30.js";
+import { MarkedInvalidError, resolvedOf } from "./describe.js";
 import { quorumScript } from "./quorum.js";
 import { SpendsOwnFundsError } from "./submit.js";
 import { cip30Of } from "./testing/cip30.js";
-import { ADDRESSES, USDM } from "./testing/fixture.js";
+import { ADDRESSES, markedInvalid, USDM } from "./testing/fixture.js";
 import { type Ledger, offlineLedger } from "./testing/offline.js";
 
 const ONE_ADA = 1_000_000n;
@@ -180,19 +181,31 @@ describe("a quorum member signing in a CIP-30 wallet", () => {
       { payer: builder.wallet },
     );
 
-    const asked = await signAsMember(cip30Of(builder.wallet), built.tx, quorum).catch((e: unknown) => e);
+    const resolved = ledger.utxos.map(resolvedOf);
+    const own = `${"ab".repeat(32)}#0`;
+    const asked = await signAsMember(cip30Of(builder.wallet), built.tx, quorum, { resolved }).catch(
+      (e: unknown) => e,
+    );
     expect(asked).toBeInstanceOf(SpendsOwnFundsError);
-    expect((asked as SpendsOwnFundsError).refs).toEqual([`${"ab".repeat(32)}#0`]);
+    expect((asked as SpendsOwnFundsError).refs).toEqual([own]);
+    expect((asked as SpendsOwnFundsError).unread).toEqual([]);
     const fee = core.deserializeTx(built.tx).body().fee();
     expect((asked as SpendsOwnFundsError).leaves).toEqual([
       { asset: { policyId: "", assetName: "" }, amount: 2n * ONE_ADA + fee },
     ]);
 
-    await expect(signAsMember(cip30Of(other.wallet), built.tx, quorum)).resolves.toMatchObject({
+    const blind = await signAsMember(cip30Of(other.wallet), built.tx, quorum).catch((e: unknown) => e);
+    expect(blind).toBeInstanceOf(SpendsOwnFundsError);
+    expect((blind as SpendsOwnFundsError).refs).toEqual([]);
+    expect([...(blind as SpendsOwnFundsError).unread].sort()).toEqual([own, `${"71".repeat(32)}#0`].sort());
+    await expect(signAsMember(cip30Of(other.wallet), built.tx, quorum, { resolved })).resolves.toMatchObject({
       key: other.key,
     });
     await expect(
       signAsMember(cip30Of(builder.wallet), built.tx, quorum, { spendOwn: true }),
     ).resolves.toMatchObject({ key: builder.key });
+    await expect(
+      signAsMember(cip30Of(other.wallet), markedInvalid(built.tx), quorum, { resolved, spendOwn: true }),
+    ).rejects.toBeInstanceOf(MarkedInvalidError);
   });
 });

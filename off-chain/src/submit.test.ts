@@ -22,7 +22,7 @@ import {
 } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { TxExpiredError } from "./describe.js";
+import { MarkedInvalidError, TxExpiredError } from "./describe.js";
 import { boundHttp } from "./http.js";
 import type { ChainProvider } from "./node.js";
 import { quorumScript } from "./quorum.js";
@@ -37,7 +37,7 @@ import {
   submitChain,
   submitSigned,
 } from "./submit.js";
-import { ADDRESSES } from "./testing/fixture.js";
+import { ADDRESSES, markedInvalid } from "./testing/fixture.js";
 
 const ONE_ADA = 1_000_000n;
 const GENESIS = "5e".repeat(32);
@@ -569,6 +569,10 @@ describe("the signatures a transaction needs", () => {
     expect((refused as SpendsOwnFundsError).refs).toEqual(
       own.map(({ input }) => `${input.txHash}#${input.outputIndex}`),
     );
+    expect([(refused as SpendsOwnFundsError).collateral, (refused as SpendsOwnFundsError).unread]).toEqual([
+      [],
+      [],
+    ]);
     expect(await signedKeyHashes(built.tx)).toEqual([]);
 
     expect((await signAsNeeded(ctx, built.tx, [payer!.wallet], { spendOwn: true })).added).toEqual([
@@ -577,7 +581,22 @@ describe("the signatures a transaction needs", () => {
     expect((await signAsNeeded(ctx, built.tx, [second!.wallet])).added).toEqual([second!.keyHash]);
   }, 60_000);
 
-  it("signs the second transaction of a chain while the first is not on chain yet", async () => {
+  it("refuses to sign or send a transaction marked invalid, even when told to pay", async () => {
+    const { indexer, members, built, ctx } = await quorumSpend("75", 2);
+    const [payer, second] = members;
+    const invalid = markedInvalid(built.tx);
+    await expect(signAsNeeded(ctx, invalid, [second!.wallet])).rejects.toBeInstanceOf(MarkedInvalidError);
+    await expect(signAsNeeded(ctx, invalid, [payer!.wallet], { spendOwn: true })).rejects.toBeInstanceOf(
+      MarkedInvalidError,
+    );
+    const signed = await signNeeded(ctx, invalid, [payer!.wallet, second!.wallet]);
+    await expect(submitSigned(ctx, signed, { now: 1_800_000_000_000 })).rejects.toBeInstanceOf(
+      MarkedInvalidError,
+    );
+    expect(indexer.submitted).toEqual([]);
+  }, 60_000);
+
+  it("signs the second transaction of a chain while the first is not on chain yet, once given the first", async () => {
     const { indexer, members, built, ctx } = await quorumSpend("73", 3);
     const [payer, second] = members;
     const quorum = quorumScript({ members: members.map(({ keyHash }) => keyHash), threshold: 2 });
@@ -597,12 +616,26 @@ describe("the signatures a transaction needs", () => {
       ],
       { payer: payer!.wallet, after: [built] },
     );
-    const spent = core.deserializeTx(next.tx).body().inputs().values();
-    expect(spent.some((input) => String(input.transactionId()) === built.txHash)).toBe(true);
+    const change = core
+      .deserializeTx(next.tx)
+      .body()
+      .inputs()
+      .values()
+      .map((input) => `${input.transactionId()}#${Number(input.index())}`)
+      .filter((ref) => ref.startsWith(built.txHash));
+    expect(change).toHaveLength(1);
 
-    expect((await signAsNeeded(ctx, next.tx, [second!.wallet])).added).toEqual([second!.keyHash]);
-    await expect(signAsNeeded(ctx, next.tx, [payer!.wallet], { known: [built.tx] })).rejects.toBeInstanceOf(
-      SpendsOwnFundsError,
-    );
+    for (const member of [second!, payer!]) {
+      const blind = await signAsNeeded(ctx, next.tx, [member.wallet]).catch((e: unknown) => e);
+      expect(blind).toBeInstanceOf(SpendsOwnFundsError);
+      expect((blind as SpendsOwnFundsError).unread).toEqual(change);
+      expect((blind as Error).message).toContain("tx sign --after <file>");
+    }
+    expect((await signAsNeeded(ctx, next.tx, [second!.wallet], { known: [built.tx] })).added).toEqual([
+      second!.keyHash,
+    ]);
+    const own = await signAsNeeded(ctx, next.tx, [payer!.wallet], { known: [built.tx] }).catch((e: unknown) => e);
+    expect(own).toBeInstanceOf(SpendsOwnFundsError);
+    expect([(own as SpendsOwnFundsError).refs, (own as SpendsOwnFundsError).unread]).toEqual([change, []]);
   }, 60_000);
 });

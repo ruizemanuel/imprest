@@ -139,3 +139,17 @@ export const AIKEN_CBOR = {
   idleSettings:
     "d8799fd8799fa2d8799f4040ff1a05f5e100d8799f581cc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0445553444dff1a1dcd65009fd8799fd8799f581cb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1ffd87a80ffd8799fd8799f581cb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2ffd8799fd8799fd8799f581cb3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3ffffffffffd8799f9fd8799f581cd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1ffff1a05265c001a9fa524001a0036ee801a9a7ec800ff1a000f42409f581ce1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1ffffd87a80d87a80ff",
 } as const;
+
+export function markedInvalid(txHex: string): string {
+  return core.Transaction.fromCore({ ...core.deserializeTx(txHex).toCore(), isValid: false }).toCbor();
+}
+
+export function collateralReturnedTo(txHex: string, address: string): string {
+  const tx = core.deserializeTx(txHex);
+  const body = tx.body();
+  const returned = body.collateralReturn();
+  if (returned === undefined) throw new Error("The transaction has no collateral return");
+  body.setCollateralReturn(new core.TransactionOutput(core.Address.fromBech32(address), returned.amount()));
+  tx.setBody(body);
+  return tx.toCbor();
+}

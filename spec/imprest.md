@@ -574,19 +574,30 @@ Whoever opens an envelope reads what the transaction does from its bytes and the
 account file: the action, every input it spends, takes as collateral or reads,
 with its address, role and value once the outputs it names are read, every
 output with its role (wallet, quorum, fee address, payee, vesting, Settings,
-reference address or other), the withdrawals, the certificates, the validity
-window, the required signers, the network fee and, for a Settings transaction,
-the value in force and the value proposed, for each Settings it changes. A
-transaction that changes both Settings is no builder's, and is described as
-such. A close is said to send everything to the quorum only when the outputs
-at the quorum's address hold, asset by asset, what the spent account outputs
-held less what is burned. An envelope whose action or account differs from what
-its bytes say is refused. A member signs only a transaction that needs their
-key and that they have not signed, and one that spends their own outputs only
-when they say to pay from them, as the member who built it does: a member's
-signature for the quorum must not also authorize a payment from their wallet.
-The tools refuse to sign or send a transaction whose window has passed, which
-the ledger would refuse anyway, and say to build it again.
+reference address or other), the collateral return and the total collateral,
+which the ledger takes instead of applying the transaction when a script
+fails, the withdrawals, the certificates, the validity window, the required
+signers, the network fee and, for a Settings transaction, the value in force
+and the value proposed, for each Settings it changes. A transaction that
+changes both Settings is no builder's, and is described as such, as is one
+marked invalid, which would only take its collateral; the tools refuse to sign
+or send one marked invalid. A close is said to send everything to the quorum
+only when the outputs at the quorum's address hold, asset by asset, what the
+spent account outputs held less what is burned. An envelope whose action or
+account differs from what its bytes say is refused.
+
+A member signs only a transaction that needs their key and that they have not
+signed. A member's signature for the quorum must not also authorize a payment
+from their wallet, so the tools ask before signing a transaction that spends
+the member's outputs, takes them as collateral (what the collateral return does
+not give back to the member's key is at risk), or spends an output they cannot
+read. That last case covers the change of a transaction the member built that
+is still gathering signatures: another transaction could spend it and be
+dressed as a quorum operation. The member who built the transaction says to pay
+from their wallet. A later transaction of a chain, which spends what the one
+before it creates, is signed with the earlier file given, so its outputs are
+read. The tools refuse to sign or send a transaction whose window has passed,
+which the ledger would refuse anyway, and say to build it again.
 
 ## 7. Invariants
 

@@ -18,7 +18,15 @@ import {
 import { submitAccountTx } from "./account.js";
 import { chainTime, isNotFound, type TxContext } from "./chain.js";
 import type { AssetAmount } from "./data.js";
-import { assertUnexpired, pendingOutputs, type ResolvedInput, resolvedOf } from "./describe.js";
+import {
+  assertMarkedValid,
+  assertUnexpired,
+  type OwnSpend,
+  ownSpend,
+  pendingOutputs,
+  type ResolvedInput,
+  resolvedOf,
+} from "./describe.js";
 import { describeError, httpStatus, UNKNOWN_OUTCOME } from "./http.js";
 import { scriptStoreAddress } from "./scripts.js";
 
@@ -140,9 +148,13 @@ async function spentOrUnread(
   ctx: Pick<TxContext, "provider">,
   txHex: string,
   known: Map<string, Utxo>,
-): Promise<Utxo[]> {
+): Promise<{ spent: Utxo[]; read: ResolvedInput[] }> {
   const refs = await lookedUp(ctx, txHex, known);
-  return refs.map(
+  const read = refs.flatMap((ref) => {
+    const utxo = known.get(refText(ref));
+    return utxo === undefined ? [] : [readOf(utxo)];
+  });
+  const spent = refs.map(
     (ref) =>
       known.get(refText(ref)) ??
       toUtxo(
@@ -152,6 +164,24 @@ async function spentOrUnread(
         ).toCbor(),
       ),
   );
+  return { spent, read };
+}
+
+function readOf(utxo: Utxo): ResolvedInput {
+  const { lovelace, ...tokens } = utxo.value;
+  return {
+    ref: refText(utxo),
+    address: utxo.address,
+    value: [
+      { asset: { policyId: "", assetName: "" }, amount: lovelace },
+      ...Object.entries(tokens)
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([unit, amount]) => ({
+          asset: { policyId: unit.slice(0, 56), assetName: unit.slice(56) },
+          amount,
+        })),
+    ],
+  };
 }
 
 export async function resolveInputs(
@@ -177,21 +207,53 @@ export async function resolveInputs(
   return [...pending, ...read];
 }
 
+function ownFundsText(key: string, s: OwnSpend): string {
+  const said: string[] = [];
+  if (s.refs.length > 0) said.push(`spends ${s.refs.join(", ")}, held by the key ${key}`);
+  if (s.collateral.length > 0) {
+    said.push(`takes ${s.collateral.join(", ")}, held by the key ${key}, as collateral`);
+  }
+  if (s.unread.length > 0) {
+    said.push(
+      `spends ${s.unread.join(", ")}, which could not be read, so it may be an output of the key ` +
+        `${key} that an earlier transaction has not landed yet`,
+    );
+  }
+  const read =
+    s.unread.length > 0
+      ? "Give the earlier transaction's file (tx sign --after <file> in the CLI) so its outputs " +
+        "can be read, or sign it only"
+      : "Sign it only";
+  return (
+    `The transaction ${said.join("; it ")}, so signing it may pay from that wallet, beyond its ` +
+    `signature for the quorum. ${read} if you built it or agree to that payment ` +
+    "(tx sign --spend-my-utxos in the CLI)."
+  );
+}
+
 export class SpendsOwnFundsError extends Error {
   override readonly name = "SpendsOwnFundsError";
+  readonly refs: string[];
+  readonly collateral: string[];
+  readonly unread: string[];
+  readonly leaves: AssetAmount[];
+  readonly atRisk: AssetAmount[];
 
   constructor(
     readonly key: string,
-    readonly refs: string[],
-    readonly leaves: AssetAmount[] = [],
+    spend: OwnSpend,
   ) {
-    super(
-      `The transaction spends ${refs.join(", ")}, held by the key ${key}, so signing it pays ` +
-        "from that wallet, beyond its signature for the quorum. Sign it only if you built it or " +
-        "agree to that payment (tx sign --spend-my-utxos in the CLI).",
-    );
+    super(ownFundsText(key, spend));
+    this.refs = spend.refs;
+    this.collateral = spend.collateral;
+    this.unread = spend.unread;
+    this.leaves = spend.leaves;
+    this.atRisk = spend.atRisk;
   }
 }
+
+export const spendsOwnFunds = (s: OwnSpend) =>
+  s.refs.length + s.collateral.length + s.unread.length > 0;
 
 async function spentUtxos(
   ctx: Pick<TxContext, "provider">,
@@ -275,25 +337,21 @@ export async function signAsNeeded(
   wallets: readonly SigningWallet[],
   o: { known?: readonly string[]; spendOwn?: boolean } = {},
 ): Promise<{ tx: string; added: string[] }> {
+  assertMarkedValid(txHex);
   const { holders, known } = await holdersOf(wallets);
   for (const tx of o.known ?? []) {
     for (const utxo of outputsOf(tx)) known.set(refText(utxo), utxo);
   }
-  const spent = await spentOrUnread(ctx, txHex, known);
+  const { spent, read } = await spentOrUnread(ctx, txHex, known);
   const { keys, nativeScripts } = requiredSigners(txHex, spent);
   const needed = new Set([...keys.map(({ keyHash }) => keyHash), ...nativeScripts.flatMap(scriptKeys)]);
-  const paying = new Set(
-    keys.filter(({ roles }) => roles.includes("input") || roles.includes("collateral")).map((k) => k.keyHash),
-  );
   const signed = new Set(await signedKeyHashes(txHex));
   let tx = txHex;
   const added: string[] = [];
   for (const [key, wallet] of holders) {
     if (signed.has(key) || !needed.has(key)) continue;
-    if (paying.has(key) && o.spendOwn !== true) {
-      const own = spent.filter(({ address }) => keyOf(address) === key);
-      throw new SpendsOwnFundsError(key, own.map(refText));
-    }
+    const spend = ownSpend(txHex, key, { read });
+    if (o.spendOwn !== true && spendsOwnFunds(spend)) throw new SpendsOwnFundsError(key, spend);
     tx = await addWitnesses(tx, await signWitnesses(wallet, tx, [key]));
     added.push(key);
   }
@@ -326,6 +384,7 @@ export async function submitSigned(
   txHex: string,
   o: { network?: NetworkInput; now?: number } = {},
 ): Promise<string> {
+  assertMarkedValid(txHex);
   assertUnexpired(txHex, o.now ?? (await chainTime(ctx.provider)), o.network);
   const spent = await spentUtxos(ctx, txHex, new Map());
   const short = await shortOfSignatures(txHex, spent);

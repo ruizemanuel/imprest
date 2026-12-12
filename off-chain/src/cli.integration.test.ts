@@ -416,10 +416,15 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
     expect(shown.stdout).toMatch(new RegExp(`^ {2}spend +[0-9a-f]{64}#\\d+ {2}other {2}${member.address} {2}10 ADA$`, "m"));
     expect(shown.stdout).toMatch(/^ {2}spend +[0-9a-f]{64}#\d+ {2}settings {2}addr_test1\w+ {2}/m);
     expect(shown.stdout).toMatch(new RegExp(`^ {2}collateral +[0-9a-f]{64}#\\d+ {2}other {2}${member.address} `, "m"));
+    expect(shown.stdout).toMatch(
+      new RegExp(`^Collateral return, if a script fails:\\n {2}other {7}${member.address}  `, "m"),
+    );
+    expect(shown.stdout).toMatch(/^Total collateral, taken if a script fails: \d+(\.\d+)? ADA\.$/m);
 
     const refused = await cli(["tx", "sign", path, "--wallet", file("q2.seed"), ...account]);
     expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain(`held by the key ${member.keyHash}, so signing it pays from that wallet`);
+    expect(refused.stderr).toContain(`held by the key ${member.keyHash}, as collateral`);
+    expect(refused.stderr).toContain("so signing it may pay from that wallet");
     expect(envelopeFromJson(readFileSync(path, "utf-8")).tx).toBe(unsignedTx);
 
     const agreed = await cli(["tx", "sign", path, "--wallet", file("q2.seed"), "--spend-my-utxos", ...account]);
@@ -480,11 +485,17 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
     succeeded(close);
     expect(close.stdout.match(/^Close the account: everything it holds goes to the quorum\.$/gm)).toHaveLength(2);
     expect(close.stdout).toContain(`Wrote ${second}.`);
+    expect(close.stdout).toContain(`tx sign ${second} --after ${first}`);
 
+    const blind = await cli(["tx", "sign", second, "--wallet", file("q1.seed"), ...account]);
+    expect(blind.code).toBe(1);
+    expect(blind.stdout).toContain("Close the account. Its inputs were not read");
+    expect(blind.stderr).toContain("which could not be read");
+    expect(blind.stderr).toContain("tx sign --after <file>");
     for (const wallet of ["q1.seed", "q2.seed"]) {
-      const signed = await cli(["tx", "sign", second, "--wallet", file(wallet), ...account]);
+      const signed = await cli(["tx", "sign", second, "--wallet", file(wallet), "--after", first, ...account]);
       succeeded(signed);
-      expect(signed.stdout).toContain("Close the account. Its inputs were not read");
+      expect(signed.stdout).toContain("Close the account: everything it holds goes to the quorum.");
     }
     for (const wallet of ["q1.seed", "q2.seed"]) {
       succeeded(await cli(["tx", "sign", first, "--wallet", file(wallet), ...account]));

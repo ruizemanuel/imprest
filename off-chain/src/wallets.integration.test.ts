@@ -62,7 +62,7 @@ import {
 } from "./describe.js";
 import { waitUntil } from "./node.js";
 import { signInTurn } from "./quorum.js";
-import { SpendsOwnFundsError, submitSigned } from "./submit.js";
+import { resolveInputs, SpendsOwnFundsError, submitSigned } from "./submit.js";
 import { cip30Of } from "./testing/cip30.js";
 import {
   canRunDevnet,
@@ -288,6 +288,7 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
     for (const member of by) {
       const { tx, key } = await signAsMember(cip30Of(member.wallet), passed.tx, d.quorum, {
         spendOwn: member === builder,
+        resolved: await resolveInputs(ctx, passed.tx),
       });
       expect(key).toBe(member.keyHash);
       passed = passOn({ ...passed, tx });
@@ -310,17 +311,27 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
     expect(envelopeSummary(passOn(envelope), d, ctx.network).action).toBe("propose-account");
     expect(await signatureProgress(envelope.tx, d.quorum)).toMatchObject({ signed: [], enough: false });
 
-    const asked = await signAsMember(cip30Of(first!.wallet), envelope.tx, d.quorum).catch(
+    const resolved = await resolveInputs(ctx, envelope.tx);
+    const asked = await signAsMember(cip30Of(first!.wallet), envelope.tx, d.quorum, { resolved }).catch(
       (e: unknown) => e,
     );
     expect(asked).toBeInstanceOf(SpendsOwnFundsError);
-    expect((asked as SpendsOwnFundsError).key).toBe(first!.keyHash);
-    const leaves = (asked as SpendsOwnFundsError).leaves;
-    expect(leaves.map(({ asset }) => asset)).toEqual([ADA]);
-    expect(leaves[0]!.amount).toBeGreaterThanOrEqual(core.deserializeTx(envelope.tx).body().fee());
-    await expect(signAsMember(cip30Of(second!.wallet), envelope.tx, d.quorum)).resolves.toMatchObject({
-      key: second!.keyHash,
-    });
+    const own = asked as SpendsOwnFundsError;
+    expect([own.key, own.unread]).toEqual([first!.keyHash, []]);
+    expect(own.leaves.map(({ asset }) => asset)).toEqual([ADA]);
+    const body = core.deserializeTx(envelope.tx).body();
+    expect(own.leaves[0]!.amount).toBeGreaterThanOrEqual(body.fee());
+    expect(own.collateral.length).toBeGreaterThan(0);
+    expect(own.atRisk).toEqual([{ asset: ADA, amount: body.totalCollateral()! }]);
+    const blind = await signAsMember(cip30Of(second!.wallet), envelope.tx, d.quorum).catch((e: unknown) => e);
+    expect(blind).toBeInstanceOf(SpendsOwnFundsError);
+    expect([(blind as SpendsOwnFundsError).refs, (blind as SpendsOwnFundsError).unread.length > 0]).toEqual([
+      [],
+      true,
+    ]);
+    await expect(
+      signAsMember(cip30Of(second!.wallet), envelope.tx, d.quorum, { resolved }),
+    ).resolves.toMatchObject({ key: second!.keyHash });
 
     const byFirst = await signedInTurn(envelope, [first!], first);
     await expect(submitSigned(ctx, byFirst.tx, { network: ctx.network })).rejects.toThrow(

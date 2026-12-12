@@ -787,18 +787,25 @@ const SPECS: Record<string, Spec> = {
   tx: {
     summary: "Shows, signs or sends a transaction passed between signers.",
     usage:
-      "tx show <tx.json> --account <account.json>\n" +
-      "       tx sign <tx.json> --wallet <wallet> --account <account.json> [--spend-my-utxos]\n" +
+      "tx show <tx.json> --account <account.json> [--after <earlier.json>]...\n" +
+      "       tx sign <tx.json> --wallet <wallet> --account <account.json> [--after <earlier.json>]...\n" +
+      "               [--spend-my-utxos]\n" +
       "       tx submit <tx.json> --account <account.json>\n\n" +
       "Works on a transaction file that a quorum command wrote with --export. show prints what\n" +
-      "the transaction does, read from its bytes, who signed it and how long it can land. sign\n" +
-      "adds the wallet's signature to the file, if the transaction needs it. submit sends the\n" +
-      "transaction once it holds every signature it needs. sign and submit refuse a\n" +
-      "transaction whose window has passed. sign also refuses one that spends the wallet's own\n" +
-      "outputs, as the member who built it does, unless --spend-my-utxos says to pay from them.",
+      "the transaction does, read from its bytes, what it spends, who signed it and how long it\n" +
+      "can land. sign adds the wallet's signature to the file, if the transaction needs it.\n" +
+      "submit sends the transaction once it holds every signature it needs. sign and submit\n" +
+      "refuse a transaction whose window has passed, or one marked invalid.\n\n" +
+      "sign also refuses a transaction that spends or takes as collateral the wallet's own\n" +
+      "outputs, as one the member built does, unless --spend-my-utxos says to pay from them. It\n" +
+      "refuses one that spends an output it cannot read, too, since that may be the wallet's\n" +
+      "change from a transaction still waiting for signatures. When the transaction follows\n" +
+      "another in the same chain, such as the second file of a close, give that earlier file\n" +
+      "with --after so the outputs it creates can be read.",
     options: {
       account: { type: "string" },
       wallet: { type: "string" },
+      after: { type: "string", multiple: true },
       "spend-my-utxos": { type: "boolean" },
     },
     positionals: true,
@@ -815,8 +822,15 @@ const SPECS: Record<string, Spec> = {
           `${path} is for ${envelope.network}, and CARDANO_NETWORK is ${s.env.network}`,
         );
       }
+      const after = ((values.after as string[] | undefined) ?? []).map((earlier) => {
+        const e = envelopeFromJson(readFileSync(earlier, "utf-8"));
+        if (e.network !== envelope.network || e.account !== envelope.account) {
+          throw new Error(`${earlier} is a transaction of another network or account than ${path}`);
+        }
+        return e.tx;
+      });
       const ctx = { provider: s.provider };
-      const resolved = await resolveInputs(ctx, envelope.tx);
+      const resolved = await resolveInputs(ctx, envelope.tx, { known: after });
       console.log(formatTxSummary(envelopeSummary(envelope, d, s.network, resolved)));
       const now = await chainTime(s.provider);
       if (sub === "show") {
@@ -825,6 +839,7 @@ const SPECS: Record<string, Spec> = {
         assertUnexpired(envelope.tx, now, s.network);
         const wallet = await walletAt(s, required(values, "wallet"));
         const { tx, added } = await signAsNeeded(ctx, envelope.tx, [wallet], {
+          known: after,
           spendOwn: values["spend-my-utxos"] === true,
         });
         writeFileSync(path, envelopeToJson({ ...envelope, tx }));
@@ -934,7 +949,11 @@ async function finish(
     "Pass it to the quorum's members: each signs with tx sign <tx.json> --wallet <wallet> " +
       "--account <account.json>, and anyone sends it with tx submit <tx.json> --account " +
       `<account.json>${until === undefined ? "" : ` before ${new Date(until).toISOString()}`}.` +
-      (txs.length > 1 ? " Send each file once the one before it landed." : ""),
+      (txs.length > 1
+        ? " Each later file spends what the one before it creates: sign it with --after and the " +
+          `file before it, as tx sign ${exportPath(q.out, 1)} --after ${q.out}, and send each ` +
+          "file once the one before it landed."
+        : ""),
   );
   if (o.applyAfter !== undefined) printApply(o.applyAfter, o.apply);
 }

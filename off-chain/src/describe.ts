@@ -72,10 +72,15 @@ export type ResolvedInput = { ref: string; address: string; value: AssetAmount[]
 
 export type CloseCheck = "to-quorum" | "elsewhere" | "unread";
 
+export type OutputSummary = { address: string; role: OutputRole; value: AssetAmount[] };
+
 export type TxSummary = {
   action: TxAction;
+  isValid: boolean;
   inputs: InputSummary[];
-  outputs: { address: string; role: OutputRole; value: AssetAmount[] }[];
+  outputs: OutputSummary[];
+  collateralReturn?: OutputSummary;
+  totalCollateral?: bigint;
   withdrawals: { rewardAddress: string; amount: bigint }[];
   certificates: string[];
   validFrom?: number;
@@ -110,6 +115,21 @@ export class TxExpiredError extends Error {
 
 export class EnvelopeMismatchError extends Error {
   override readonly name = "EnvelopeMismatchError";
+}
+
+export class MarkedInvalidError extends Error {
+  override readonly name = "MarkedInvalidError";
+
+  constructor() {
+    super(
+      "This transaction is marked invalid, so the ledger would apply none of it and take its " +
+        "collateral instead. No builder of this account makes one: do not sign or send it.",
+    );
+  }
+}
+
+export function assertMarkedValid(txHex: string): void {
+  if (!core.deserializeTx(txHex).isValid()) throw new MarkedInvalidError();
 }
 
 const ADA = { policyId: "", assetName: "" };
@@ -177,28 +197,55 @@ function totals(values: readonly AssetAmount[][]): Map<string, bigint> {
   return sum;
 }
 
-export type OwnSpend = { refs: string[]; collateral: string[]; leaves: AssetAmount[] };
+export type OwnSpend = {
+  refs: string[];
+  collateral: string[];
+  unread: string[];
+  leaves: AssetAmount[];
+  atRisk: AssetAmount[];
+};
 
-export function ownSpend(txHex: string, own: readonly ResolvedInput[], key: string): OwnSpend {
-  const mine = new Map(own.map((input) => [input.ref, input]));
-  const body = core.deserializeTx(txHex).body();
-  const held = (inputs: readonly core.TransactionInput[]) =>
-    inputs.map(inputText).filter((ref) => mine.has(ref));
-  const refs = held(body.inputs().values());
-  const collateral = held(body.collateral()?.values() ?? []);
-  const out = totals(refs.map((ref) => mine.get(ref)!.value));
-  const back = totals(
-    body
-      .outputs()
-      .filter((o) => paymentKey(o.address().toBech32()) === key)
-      .map((o) => valueOf(o.amount())),
-  );
-  const leaves = [...out].flatMap(([unit, amount]) => {
+function beyond(out: Map<string, bigint>, back: Map<string, bigint>): AssetAmount[] {
+  return [...out].flatMap(([unit, amount]) => {
     const net = amount - (back.get(unit) ?? 0n);
     const asset = { policyId: unit.slice(0, 56), assetName: unit.slice(56) };
     return net > 0n ? [{ asset, amount: net }] : [];
   });
-  return { refs, collateral, leaves };
+}
+
+// An input whose output was not read may be the signer's, such as the change of a transaction
+// of theirs still gathering signatures, so it is reported until the caller reads it.
+export function ownSpend(
+  txHex: string,
+  key: string,
+  o: { read: readonly ResolvedInput[]; own?: readonly ResolvedInput[] },
+): OwnSpend {
+  const body = core.deserializeTx(txHex).body();
+  const own = o.own ?? [];
+  const origins = new Map([...o.read, ...own].map((input) => [input.ref, input]));
+  const mine = new Set(
+    [...own, ...o.read.filter(({ address }) => paymentKey(address) === key)].map(({ ref }) => ref),
+  );
+  const spent = body.inputs().values().map(inputText);
+  const pledged = (body.collateral()?.values() ?? []).map(inputText);
+  const refs = spent.filter((ref) => mine.has(ref));
+  const collateral = pledged.filter((ref) => mine.has(ref));
+  const unread = [...new Set([...spent, ...pledged])].filter((ref) => !origins.has(ref));
+  const toKey = (outputs: readonly core.TransactionOutput[]) =>
+    totals(
+      outputs
+        .filter((output) => paymentKey(output.address().toBech32()) === key)
+        .map((output) => valueOf(output.amount())),
+    );
+  const returned = body.collateralReturn();
+  const held = (refs: string[]) => totals(refs.map((ref) => origins.get(ref)!.value));
+  return {
+    refs,
+    collateral,
+    unread,
+    leaves: beyond(held(refs), toKey(body.outputs())),
+    atRisk: beyond(held(collateral), toKey(returned === undefined ? [] : [returned])),
+  };
 }
 
 function paymentKey(address: string): string | undefined {
@@ -252,7 +299,9 @@ export function describeTx(
   network: NetworkInput = defaultNetwork(d.networkId),
   resolved: readonly ResolvedInput[] = [],
 ): TxSummary {
-  const body = core.deserializeTx(txHex).body();
+  const tx = core.deserializeTx(txHex);
+  const body = tx.body();
+  const isValid = tx.isValid();
   const { networkId } = d;
   const settingsAt = new Map<string, "account" | "policy">([
     [core.scriptHashToBech32(d.accountSettings.scriptHash, undefined, networkId), "account"],
@@ -313,8 +362,9 @@ export function describeTx(
   const withdrawsFrom = (address: string) => withdrawals.some((w) => w.rewardAddress === address);
   const mintsAnything = [...minted.values()].some((n) => n > 0n);
 
-  const action: TxAction =
-    minted.get(walletNft) === -1n
+  const action: TxAction = !isValid
+    ? "other"
+    : minted.get(walletNft) === -1n
       ? mintsAnything
         ? "migrate"
         : "close"
@@ -371,13 +421,27 @@ export function describeTx(
     ...(body.referenceInputs()?.values() ?? []).map(inputOf("reference")),
   ];
   const outputs = raw.map(({ address, value }) => ({ address, role: roleOf(address), value }));
+  const returned = body.collateralReturn();
+  const returnedTo = returned?.address().toBech32();
+  const totalCollateral = body.totalCollateral();
 
   const from = body.validityStartInterval();
   const until = body.ttl();
   return {
     action,
+    isValid,
     inputs,
     outputs,
+    ...(returned === undefined || returnedTo === undefined
+      ? {}
+      : {
+          collateralReturn: {
+            address: returnedTo,
+            role: placeOf(returnedTo),
+            value: valueOf(returned.amount()),
+          },
+        }),
+    ...(totalCollateral === undefined ? {} : { totalCollateral: BigInt(totalCollateral) }),
     withdrawals,
     certificates,
     ...(from === undefined ? {} : { validFrom: timeAt(network, Number(from)) }),
@@ -502,6 +566,12 @@ function headline(s: TxSummary): string {
     case "publish-instance":
       return "Publish the reference script of a new budget_policy instance";
     case "other":
+      if (!s.isValid) {
+        return (
+          "A transaction marked invalid, which would only take its collateral: no builder of " +
+          "this account makes one"
+        );
+      }
       return s.settingsChanges.length > 1
         ? "A transaction that changes both Settings at once, which no builder of this account makes"
         : "A transaction the account file does not describe";
@@ -516,6 +586,9 @@ function changeLines(change: SettingsChange): string[] {
   if (change.next === null) return ["Policy from now on:", ...policyLines(change.current)];
   return ["Policy now:", ...policyLines(change.current), "Proposed policy:", ...policyLines(change.next)];
 }
+
+const outputLine = (o: OutputSummary) =>
+  `  ${o.role.padEnd(12)}${o.address}  ${o.value.map(amountText).join(", ")}`;
 
 export function formatTxSummary(s: TxSummary): string {
   const iso = (ms: number) => new Date(ms).toISOString();
@@ -539,8 +612,12 @@ export function formatTxSummary(s: TxSummary): string {
     lines.push(`  ${i.kind.padEnd(12)}${i.ref}  ${origin}`);
   }
   lines.push("Outputs:");
-  for (const o of s.outputs) {
-    lines.push(`  ${o.role.padEnd(12)}${o.address}  ${o.value.map(amountText).join(", ")}`);
+  for (const o of s.outputs) lines.push(outputLine(o));
+  if (s.collateralReturn !== undefined) {
+    lines.push("Collateral return, if a script fails:", outputLine(s.collateralReturn));
+  }
+  if (s.totalCollateral !== undefined) {
+    lines.push(`Total collateral, taken if a script fails: ${adaText(s.totalCollateral)} ADA.`);
   }
   if (s.withdrawals.length > 0) {
     lines.push("Withdrawals:");

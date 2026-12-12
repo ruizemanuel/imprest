@@ -6,16 +6,20 @@ import { freezeConfig, proposeAccountConfig } from "./account.js";
 import { PROPOSE_TTL_MS } from "./chain.js";
 import { policyConfigToData } from "./data.js";
 import {
+  assertMarkedValid,
   describeTx,
   envelopeFromJson,
   envelopeToJson,
   formatTxSummary,
+  MarkedInvalidError,
+  ownSpend,
   resolvedOf,
   signatureProgress,
   type TxEnvelope,
   txExpired,
 } from "./describe.js";
 import { allQuorumScript, type Quorum, quorumAddress, quorumRewardAddress, signInTurn } from "./quorum.js";
+import { ADA, ADDRESSES, collateralReturnedTo, markedInvalid } from "./testing/fixture.js";
 import { ACTIVE_CONFIG, governedAccount } from "./testing/offline.js";
 
 const START = 1_800_000_000_000;
@@ -175,6 +179,54 @@ describe("a quorum transaction described from its bytes and the account file", (
       /^Close the account, and not everything it holds goes to the quorum: read the outputs\.$/m,
     );
     expect(formatTxSummary(unread)).toMatch(/^Close the account\. Its inputs were not read/m);
+  }, 120_000);
+
+  it("shows where the collateral goes if a script fails, and calls a transaction marked invalid no builder's", async () => {
+    const { ledger, ctx, d, proposal } = await freezeProposal();
+    const payer = await (ctx.payer as MeshWallet).getChangeAddress();
+    const summary = describeTx(proposal.unsignedTx, d, undefined, ledger.utxos.map(resolvedOf));
+    expect(summary.isValid).toBe(true);
+    expect(summary.collateralReturn).toMatchObject({ address: payer, role: "other" });
+    expect(summary.totalCollateral).toBeGreaterThan(0n);
+    const text = formatTxSummary(summary);
+    expect(text).toMatch(new RegExp(`^Collateral return, if a script fails:\\n {2}other {7}${payer}  `, "m"));
+    expect(text).toMatch(/^Total collateral, taken if a script fails: \d+(\.\d+)? ADA\.$/m);
+
+    const invalid = markedInvalid(proposal.unsignedTx);
+    const marked = describeTx(invalid, d);
+    expect([marked.isValid, marked.action]).toEqual([false, "other"]);
+    expect(formatTxSummary(marked)).toMatch(
+      /^A transaction marked invalid, which would only take its collateral: no builder of this account makes one\.$/m,
+    );
+    expect(() => assertMarkedValid(invalid)).toThrow(MarkedInvalidError);
+    expect(() => assertMarkedValid(proposal.unsignedTx)).not.toThrow();
+  }, 120_000);
+
+  it("counts the signer's collateral as at risk less what comes back to them, and reports inputs not read", async () => {
+    const { ledger, ctx, proposal } = await freezeProposal();
+    const key = deserializeAddress(await (ctx.payer as MeshWallet).getChangeAddress()).pubKeyHash;
+    const read = ledger.utxos.map(resolvedOf);
+    const body = core.deserializeTx(proposal.unsignedTx).body();
+
+    const spend = ownSpend(proposal.unsignedTx, key, { read });
+    expect(spend.unread).toEqual([]);
+    expect(spend.refs.length).toBeGreaterThan(0);
+    expect(spend.collateral.length).toBeGreaterThan(0);
+    expect(spend.leaves.map(({ asset }) => asset)).toEqual([ADA]);
+    expect(spend.leaves[0]!.amount).toBeGreaterThanOrEqual(body.fee());
+    expect(spend.atRisk).toEqual([{ asset: ADA, amount: body.totalCollateral()! }]);
+
+    const diverted = collateralReturnedTo(proposal.unsignedTx, ADDRESSES.vendor);
+    const pledged = read.filter(({ ref }) => spend.collateral.includes(ref));
+    const whole = pledged.reduce((sum, { value }) => sum + value[0]!.amount, 0n);
+    expect(ownSpend(diverted, key, { read }).atRisk).toEqual([{ asset: ADA, amount: whole }]);
+
+    const blind = ownSpend(proposal.unsignedTx, key, { read: [] });
+    expect([blind.refs, blind.collateral]).toEqual([[], []]);
+    const named = [...body.inputs().values(), ...(body.collateral()?.values() ?? [])].map(
+      (input) => `${input.transactionId()}#${Number(input.index())}`,
+    );
+    expect(blind.unread).toEqual([...new Set(named)]);
   }, 120_000);
 
   it("counts the quorum signatures on a partly signed transaction", async () => {
