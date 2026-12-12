@@ -8,7 +8,8 @@ on IOG's [contracts-library](https://github.com/input-output-hk/contracts-librar
 v0.2.0.
 
 **Status:** the protocol is complete, tested on a local devnet, and deployed on
-preprod as two accounts ([Deployments](#deployments)). It is not audited (see
+preprod as two accounts ([Deployments](#deployments)), whose status a web
+frontend shows ([Running the frontend](#running-the-frontend)). It is not audited (see
 [Limitations](#limitations)). The protocol is specified in
 [`spec/imprest.md`](spec/imprest.md).
 
@@ -108,6 +109,7 @@ imprest/
 ├── Justfile        build, test and clean for every component
 ├── on-chain/       Aiken: validators/ and lib/imprest/, with their tests
 ├── off-chain/      TypeScript (MeshJS): transaction builders, CLI, unit and end-to-end tests
+├── frontend/       Next.js: the account pages and the restricted chain proxy, with their tests
 ├── devnet/         Yaci DevKit: a throwaway local chain for the end-to-end tests
 ├── deployments/    the accounts deployed on preprod: account files and their create inputs
 ├── blueprint/      plutus.json (CIP-57), written by the on-chain build
@@ -163,7 +165,8 @@ the hackathon.
     `requiredRemainder`, `sortVestingBundle`, `assertValidBundle`).
 - **Tools and libraries:** Aiken v1.1.24 with `aiken-lang/stdlib` v4.0.0 and
   `aiken-lang/fuzz` v3.0.0, MeshJS (`@meshsdk/core` 2.0.1), Yaci DevKit,
-  TypeScript, Vitest, tsx and dotenv.
+  TypeScript, Vitest, tsx and dotenv; in the frontend, Next.js 16.5.1 and
+  React 19.3.1.
 
 ### New for the hackathon
 
@@ -188,9 +191,12 @@ the hackathon.
 - The two accounts deployed on preprod, in
   [`deployments/preprod/`](deployments/preprod/), and the TestUSD test token
   that they budget (see [Deployments](#deployments)).
+- The frontend, [`frontend/`](frontend/): the account pages, their view
+  models, and the chain proxy with its request list and rate limit.
 - The lockfiles, which pin the dependencies and the library version above:
-  `on-chain/aiken.lock`, added in `7b96eb6` and changed in `a0726cd`, and
-  `off-chain/package-lock.json`, added in `6be1e0c`.
+  `on-chain/aiken.lock`, added in `7b96eb6` and changed in `a0726cd`,
+  `off-chain/package-lock.json`, added in `6be1e0c`, and
+  `frontend/package-lock.json`.
 - The changes to scaffold files after `8526a71`, which `git log` shows.
 
 ## Running it
@@ -206,19 +212,20 @@ not on Windows; WSL works.
 ### Build and test
 
 ```bash
-just build    # compile the validators, write blueprint/plutus.json, build the off-chain package
-just test     # Aiken tests, off-chain unit tests, then every end-to-end suite on a throwaway devnet
+just build    # compile the validators, write blueprint/plutus.json, build the off-chain package and the frontend
+just test     # Aiken tests, off-chain and frontend unit tests, then every end-to-end suite on a throwaway devnet
 just clean    # remove build artifacts
 ```
 
 `just test` builds the blueprint, runs the Aiken tests and the off-chain unit
-tests, then starts a throwaway Yaci devnet, runs the devnet's smoke test and
+tests, builds the off-chain package and runs the frontend's tests, then starts
+a throwaway Yaci devnet, runs the devnet's smoke test and
 the whole off-chain suite against it, end-to-end tests included, and tears it
 down. It takes about ten minutes. Without Yaci DevKit the end-to-end
 suites skip themselves; set `CARDANO_INIT_REQUIRE_DEVNET=1` to make `just test`
 fail instead. The components also run alone: `just test-on-chain`,
-`just test-off-chain` (the end-to-end suites skip without a devnet) and
-`just test-integration`.
+`just test-off-chain` (the end-to-end suites skip without a devnet),
+`just test-frontend` and `just test-integration`.
 
 To run one end-to-end suite against a devnet that stays up, start the devnet
 in one terminal. It writes `INDEXER_URL` into `.env`, starts Yaci DevKit and
@@ -309,6 +316,55 @@ devnet/Justfile clean` clears, it talks to the local devnet. Without it, it
 uses Demeter's Blockfrost-compatible API and needs a `DEMETER_API_KEY` for
 preprod, which you create at [demeter.run](https://demeter.run) and put in
 `off-chain/.env.local` (see [`off-chain/.env.example`](off-chain/.env.example)).
+
+### Running the frontend
+
+The frontend needs Node.js 22 and a Demeter API key for Cardano preprod, the
+same kind of key the CLI uses ([Network](#network)). Put it in
+`frontend/.env.local`, then start it:
+
+```bash
+cp frontend/.env.example frontend/.env.local   # then set DEMETER_API_KEY in it
+just frontend
+```
+
+`just frontend` builds the validators and the off-chain package, installs the
+frontend and serves it at http://localhost:3000 until Ctrl-C. Its pages:
+
+- `/` shows the two accounts under [Deployments](#deployments): what each can
+  still spend in the current period, when the period resets, and its balance.
+- `/accounts/demo` and `/accounts/open` show an account's full status, read
+  again every 20 seconds: each budget's cap, what the period spent and what is
+  left, the balance without the wallet NFT, the protocol fee owed, the hot key
+  and whether the quorum froze it, pending Settings changes and when they
+  apply, and the payees, employees and funders.
+- `/open` shows the same for an account file of your own, read in the browser.
+  A file whose account was closed or migrated gets a message that says so.
+
+The browser never sees the key. It reads the chain through the app's own
+`/api/chain` route, which runs on the server and:
+
+- forwards only the requests the pages make (the list is in
+  [`frontend/src/lib/proxy-policy.ts`](frontend/src/lib/proxy-policy.ts),
+  with its test), and only to Cardano preprod, whatever `CARDANO_NETWORK`
+  says; while a local devnet has `INDEXER_URL` set in `.env`, it forwards
+  to the devnet instead;
+- adds the key as a `project_id` header, never in a URL, and refuses to
+  follow redirects;
+- takes request bodies of at most 64 KiB;
+- allows each visitor 120 reads and 10 transactions a minute, and all
+  visitors together 1,200 requests a minute. The counts live in the memory of
+  each server process, so on a host that runs several instances, such as
+  Vercel, each instance counts on its own. A visitor is told apart by the
+  `x-forwarded-for` header, which Vercel sets and a client elsewhere can
+  forge; the overall cap holds either way;
+- removes the key and the provider's host from every error it returns or
+  logs, and passes a rejected transaction's error on whole.
+
+`just build` builds the frontend too, and `just test` runs its tests (Vitest,
+then a type check) after the off-chain ones. The component also runs on its
+own once the off-chain package is built (`just build-off-chain`):
+`just -f frontend/Justfile build`, `test`, `dev` and `clean`.
 
 ## Threat model
 

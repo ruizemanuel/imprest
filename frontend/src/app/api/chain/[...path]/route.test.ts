@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { GET, POST } from "./route";
+
+const KEY = "blockfrostExampleKey0123456789";
+const HOST = "cardano-preprod.blockfrost-m1.dmtr.host";
+
+let visitor = 0;
+
+function call(path: string, init: RequestInit = {}): Request {
+  return new Request(`http://localhost:3000/api/chain/${path}`, {
+    ...init,
+    headers: { "x-forwarded-for": `10.1.0.${visitor}`, ...init.headers },
+  });
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+function expectNoUpstream(text: string): void {
+  expect(text).not.toContain(KEY);
+  expect(text).not.toContain(HOST);
+  expect(text).not.toContain("dmtr");
+}
+
+beforeEach(() => {
+  visitor += 1;
+  vi.stubEnv("DEMETER_API_KEY", KEY);
+  vi.stubEnv("INDEXER_URL", "");
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+describe("chain proxy route", () => {
+  it("answers 403 for a path outside the list and 429 past the limit, with no upstream host in the body", async () => {
+    const upstreamFetch = vi.fn(async () => json({ time: 1_765_000_000 }));
+    vi.stubGlobal("fetch", upstreamFetch);
+
+    const refused = await GET(call("pools"));
+    expect(refused.status).toBe(403);
+    expectNoUpstream(await refused.text());
+    expect(upstreamFetch).not.toHaveBeenCalled();
+
+    for (let k = 0; k < 120; k++) expect((await GET(call("blocks/latest"))).status).toBe(200);
+    const limited = await GET(call("blocks/latest"));
+    expect(limited.status).toBe(429);
+    expectNoUpstream(await limited.text());
+    expect(upstreamFetch).toHaveBeenCalledTimes(120);
+  });
+
+  it("sends the key in a header to Demeter preprod, never in the URL", async () => {
+    const upstreamFetch = vi.fn(async (_url: string, _init?: RequestInit) => json([]));
+    vi.stubGlobal("fetch", upstreamFetch);
+
+    const answer = await GET(call("blocks/latest"));
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual([]);
+    const [url, init] = upstreamFetch.mock.calls[0]!;
+    expect(url).toBe(`https://${HOST}/api/v0/blocks/latest`);
+    expect(url).not.toContain(KEY);
+    expect(new Headers(init?.headers).get("project_id")).toBe(KEY);
+    expect(answer.headers.get("content-type")).toBe("application/json");
+  });
+
+  it("keeps the key and the upstream host out of a failed call's body and log", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("fetch failed", {
+          cause: new Error(`getaddrinfo ENOTFOUND ${HOST} (project_id ${KEY})`),
+        });
+      }),
+    );
+    const answer = await GET(call("blocks/latest"));
+    expect(answer.status).toBe(502);
+    const text = await answer.text();
+    expectNoUpstream(text);
+    expect(JSON.parse(text)).toMatchObject({ status_code: 502 });
+    expect(log).toHaveBeenCalledTimes(1);
+    expectNoUpstream(String(log.mock.calls[0]?.[0]));
+    log.mockRestore();
+  });
+
+  it("forwards a submission's content type and refuses a body over 64 KiB", async () => {
+    const upstreamFetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      json("4b1d7e2a00000000000000000000000000000000000000000000000000000000"),
+    );
+    vi.stubGlobal("fetch", upstreamFetch);
+    const cbor = { "content-type": "application/cbor" };
+
+    const sent = await POST(call("tx/submit", { method: "POST", headers: cbor, body: new Uint8Array(65_536) }));
+    expect(sent.status).toBe(200);
+    const [url, init] = upstreamFetch.mock.calls[0]!;
+    expect(url).toBe(`https://${HOST}/api/v0/tx/submit`);
+    expect(new Headers(init?.headers).get("content-type")).toBe("application/cbor");
+    expect((init?.body as Uint8Array).byteLength).toBe(65_536);
+
+    const tooLarge = await POST(
+      call("tx/submit", { method: "POST", headers: cbor, body: new Uint8Array(65_537) }),
+    );
+    expect(tooLarge.status).toBe(413);
+    expectNoUpstream(await tooLarge.text());
+    expect(upstreamFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards a rejected submission's whole error body", async () => {
+    const rejection = JSON.stringify({
+      status_code: 400,
+      error: "Bad Request",
+      message: `ConwayUtxowFailure ${"ab".repeat(40_000)}`,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(rejection, { status: 400, headers: { "content-type": "application/json" } })),
+    );
+    const answer = await POST(
+      call("tx/submit", { method: "POST", headers: { "content-type": "application/cbor" }, body: "84a4" }),
+    );
+    expect(answer.status).toBe(400);
+    expect(await answer.text()).toBe(rejection);
+  });
+
+  it("says what is missing when no provider is configured", async () => {
+    vi.stubEnv("DEMETER_API_KEY", "");
+    vi.stubGlobal("fetch", vi.fn());
+    const answer = await GET(call("blocks/latest"));
+    expect(answer.status).toBe(503);
+    expect(await answer.text()).toContain("DEMETER_API_KEY");
+  });
+});

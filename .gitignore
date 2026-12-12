@@ -5,6 +5,11 @@ dist/
 # Generated code (e.g. blueprint bundled into the off-chain library)
 *.generated.ts
 plutus.json
+# Next.js output, its generated types and the Vercel CLI's build output
+.next/
+next-env.d.ts
+.vercel/
+*.tsbuildinfo
 
 # Devnet runtime files
 devnet/.yaci-devnet.log

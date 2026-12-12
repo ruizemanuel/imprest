@@ -1,0 +1,26 @@
+# Frontend component (Next.js) — the public status of an imprest account, read
+# through a restricted chain proxy. Part of imprest.
+#
+# The off-chain package is installed from ../off-chain/dist as a copy
+# (install-links), so node_modules holds a single @meshsdk/core; a rebuilt
+# package is copied in again.
+
+_off-chain:
+    @if [ ! -f ../off-chain/dist/index.js ]; then echo "The frontend needs the built off-chain package, and ../off-chain/dist is missing: run 'just build-off-chain' from the repository root first." >&2; exit 1; fi
+
+_install: _off-chain
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ] || [ ! -f node_modules/.off-chain-installed ] || [ -n "$(find ../off-chain/dist ../off-chain/package.json -newer node_modules/.off-chain-installed -print -quit)" ]; then rm -rf node_modules/imprest-off-chain && npm install --no-fund --no-audit --loglevel=error && touch node_modules/.off-chain-installed; fi
+
+build: _install
+    @npx next build
+
+test: _install
+    @npx vitest run
+    @npx next typegen > /dev/null
+    @npx tsc --noEmit --incremental false
+
+dev: _install
+    npx next dev
+
+clean:
+    @rm -rf node_modules .next next-env.d.ts

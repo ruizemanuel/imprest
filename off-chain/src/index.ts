@@ -1,3 +1,5 @@
+// The frontend bundles this entry for the browser, so node-only code stays out of it:
+// node.ts behind the "./node" subpath, the CLI unexported.
 export * from "./account.js";
 export * from "./accounting.js";
 export * from "./blueprint.js";
