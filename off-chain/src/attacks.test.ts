@@ -1,0 +1,197 @@
+import { readFileSync } from "node:fs";
+
+import { describe, expect, it } from "vitest";
+
+import { amountsOf, freezeConfig } from "./account.js";
+import { budgetLeft, periodEnd } from "./accounting.js";
+import { ATTACKS, type AttackId, attackAvailable, rejectionOf } from "./attacks.js";
+import type { PolicyConfig, PolicyState } from "./data.js";
+import { accountFromJson } from "./deployment.js";
+import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
+import type { AccountStatus } from "./status.js";
+import { ADA } from "./testing/fixture.js";
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+const OPEN = accountFromJson(read("../../deployments/preprod/open.json"));
+const PREPROD = read("./testing/rejection-preprod.txt");
+const YACI = read("./testing/rejection-yaci.txt");
+const STORE_HASH = "22c9a103ed3f2fa97c982d76d6e2af50c5d54ac306983b196c8fcdab";
+const YACI_BUDGET_HASH = "95d40c547a921cac9059b28aa63cef22ae81501a48288ae7da9bea3d";
+
+const ONE_ADA = 1_000_000n;
+const DAY = 86_400_000;
+const NOW = Date.UTC(2026, 11, 12, 15, 0, 0);
+const TEST_USD = {
+  policyId: "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f",
+  assetName: "54657374555344",
+};
+const PAYEE =
+  "addr_test1qryem3e0dqm98yn0macgt084mypdkdvuk7j46pm8xupzhdntcahqva96t6rlwvhy0k5nu34n9lusw7l2gaafau4x7x0s2rhlz7";
+
+function openConfig(): PolicyConfig {
+  return {
+    budgets: [
+      { asset: ADA, amount: 50n * ONE_ADA },
+      { asset: TEST_USD, amount: 100n },
+    ],
+    payees: [PAYEE],
+    payroll: {
+      employees: [{ kind: "key", hash: "04ab9c3c3a5800466cbcd71ba55a5022551ec48848c837ad0771cbb8" }],
+      minDuration: 600_000,
+      maxDuration: DAY,
+      startMargin: 600_000,
+      recoveryGrace: 3_600_000,
+    },
+    maxTxFee: 2n * ONE_ADA,
+    funders: ["31ad8aac013f6ce72461759a9f5f18e4058b64e7f770779f9984d278"],
+  };
+}
+
+function openStatus(o: { state?: PolicyState; config?: PolicyConfig; frozen?: boolean } = {}) {
+  const config = o.config ?? openConfig();
+  const state = o.state ?? { period: periodEnd(NOW, DAY), spent: [], owed: [] };
+  const walletUtxo = {
+    input: { txHash: "ab".repeat(32), outputIndex: 0 },
+    output: {
+      address: OPEN.wallet.address,
+      amount: [
+        { unit: "lovelace", quantity: String(290n * ONE_ADA) },
+        { unit: TEST_USD.policyId + TEST_USD.assetName, quantity: "1000" },
+      ],
+    },
+  };
+  const walletConfig = o.frozen ? freezeConfig() : { members: [OPEN.hotKey], threshold: 1 };
+  const status: AccountStatus = {
+    walletUtxo,
+    balance: amountsOf(walletUtxo),
+    state,
+    config,
+    walletConfig,
+    frozen: o.frozen ?? false,
+    remaining: budgetLeft(config.budgets, state.spent),
+    owedWhole: [],
+    pendingAccountConfig: null,
+    pendingPolicy: null,
+  };
+  return status;
+}
+
+const available = (status: AccountStatus) =>
+  ATTACKS.map(({ id }) => id).filter((id) => attackAvailable(id, status, OPEN, NOW));
+
+describe("the attack catalog", () => {
+  it("lists nine attacks, each with the validator that refuses it and its spec section", () => {
+    expect(ATTACKS.map(({ id }) => id)).toEqual([
+      "unlisted-payee",
+      "over-cap",
+      "extra-input",
+      "empty-spend",
+      "payroll-far-future",
+      "payroll-wrong-locker",
+      "skipped-settlement",
+      "forged-sweep",
+      "deposit-not-funder",
+    ] satisfies AttackId[]);
+    for (const attack of ATTACKS) {
+      expect(attack.title).not.toBe("");
+      expect(attack.claim).toMatch(/\.$/);
+      expect(["7.2", "7.5", "7.6"]).toContain(attack.spec);
+    }
+    const refusedBy = Object.fromEntries(ATTACKS.map(({ id, rejectedBy }) => [id, rejectedBy]));
+    expect(refusedBy["forged-sweep"]).toBe("budget_policy");
+    expect(refusedBy["deposit-not-funder"]).toBe("funded_deposit");
+    expect(new Set(Object.values(refusedBy))).toEqual(new Set(["budget_policy", "funded_deposit"]));
+  });
+
+  it("reads the failed script and its purpose from a node rejection", () => {
+    const preprod = rejectionOf(PREPROD, OPEN);
+    expect(preprod).toMatchObject({
+      rejected: true,
+      script: { hash: STORE_HASH, name: "unknown", purpose: "SpendingScript" },
+    });
+    expect(preprod?.message).toMatch(
+      new RegExp(
+        '^\\nThe PlutusV3 script failed:\\nBase64-encoded script bytes:\\n"UAEBACMlmAC0UmibKyACVzU="' +
+          `\\nThe script hash is:ScriptHash "${STORE_HASH}"\\n`,
+      ),
+    );
+    expect(preprod?.message).toContain("Caused by: error\n");
+    expect(preprod?.message).not.toMatch(/\\[n"]/);
+
+    const yaci = rejectionOf(YACI, OPEN);
+    expect(yaci).toMatchObject({
+      rejected: true,
+      script: { hash: YACI_BUDGET_HASH, name: "unknown", purpose: "RewardingScript" },
+    });
+    expect(yaci?.message).toContain(`ScriptInfo: RewardingScript (ScriptCredential ${YACI_BUDGET_HASH})`);
+
+    expect(rejectionOf(new Error("The submit failed", { cause: PREPROD }), OPEN)).toEqual(preprod);
+    expect(rejectionOf(JSON.parse(PREPROD), OPEN)).toEqual(preprod);
+  });
+
+  it("finds no script in a refusal that ran none, or in one that ran out of budget", () => {
+    const badInputs =
+      '{"data":{"status_code":400,"error":"Bad Request","message":"{\\"contents\\":' +
+      '\\"ConwayUtxowFailure (UtxoFailure (BadInputsUTxO (fromList [])))\\"}"},"status":400}';
+    expect(rejectionOf(badInputs, OPEN)).toBeNull();
+    expect(rejectionOf(new Error("timeout of 60000ms exceeded"), OPEN)).toBeNull();
+    expect(rejectionOf(undefined, OPEN)).toBeNull();
+    const overspent = PREPROD.replace(
+      "Caused by: error",
+      "The machine terminated part way through evaluation due to overspending the budget.",
+    );
+    expect(rejectionOf(overspent, OPEN)).toBeNull();
+  });
+
+  it("names budget_policy, the smart wallet and funded_deposit by the account's hashes", () => {
+    const budget = scriptHash(budgetPolicyScript(OPEN.budgetParams));
+    const deposit = scriptHash(fundedDepositScript(OPEN.depositParams));
+    const failing = (hash: string) => YACI.replaceAll(YACI_BUDGET_HASH, hash);
+    expect(rejectionOf(failing(budget), OPEN)?.script).toEqual({
+      hash: budget,
+      name: "budget_policy",
+      purpose: "RewardingScript",
+    });
+    expect(rejectionOf(failing(OPEN.wallet.scriptHash), OPEN)?.script.name).toBe("smart wallet");
+    expect(rejectionOf(failing(deposit), OPEN)?.script.name).toBe("funded_deposit");
+    expect(rejectionOf(failing(STORE_HASH), OPEN)?.script.name).toBe("unknown");
+  });
+});
+
+describe("which attacks the open account can be tried with", () => {
+  it("offers every attack but the skipped settlement while the fee owed is far from its threshold", () => {
+    expect(available(openStatus())).toEqual(
+      ATTACKS.map(({ id }) => id).filter((id) => id !== "skipped-settlement"),
+    );
+  });
+
+  it("offers the skipped settlement once a payment within the budget makes the fee due, and then no over-cap", () => {
+    const period = periodEnd(NOW, DAY);
+    const nearlyDue = { period, spent: [], owed: [{ asset: TEST_USD, amount: 49_000n }] };
+    const offered = available(openStatus({ state: nearlyDue }));
+    expect(offered).toContain("skipped-settlement");
+    expect(offered).toContain("unlisted-payee");
+
+    const due = { period, spent: [], owed: [{ asset: ADA, amount: 9_999_000_000n }] };
+    expect(available(openStatus({ state: due }))).not.toContain("over-cap");
+  });
+
+  it("offers only the deposit while the account is frozen or its budget is spent", () => {
+    expect(available(openStatus({ frozen: true }))).toEqual(["deposit-not-funder"]);
+    const spent = {
+      period: periodEnd(NOW, DAY),
+      spent: [{ asset: ADA, amount: 48n * ONE_ADA }],
+      owed: [],
+    };
+    expect(available(openStatus({ state: spent }))).toEqual(["deposit-not-funder"]);
+  });
+
+  it("offers no payroll attack without an employee, and no deposit when the hot key is a funder", () => {
+    const config = openConfig();
+    const noStaff = { ...config, payroll: { ...config.payroll, employees: [] } };
+    expect(available(openStatus({ config: noStaff }))).not.toContain("payroll-far-future");
+    expect(available(openStatus({ config: noStaff }))).not.toContain("payroll-wrong-locker");
+    const funding = { ...config, funders: [OPEN.hotKey] };
+    expect(available(openStatus({ config: funding }))).not.toContain("deposit-not-funder");
+  });
+});

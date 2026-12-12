@@ -2,6 +2,7 @@
 // node.ts behind the "./node" subpath, the CLI unexported.
 export * from "./account.js";
 export * from "./accounting.js";
+export * from "./attacks.js";
 export * from "./blueprint.js";
 export * from "./chain.js";
 export * from "./checks.js";

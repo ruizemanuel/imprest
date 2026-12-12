@@ -816,7 +816,13 @@ export async function buildPay(
   ctx: TxContext,
   d: AccountDeployment,
   payments: Payment[],
-  o: { collateral: UTxO; now?: number; limits?: Partial<PayLimits>; accountSettings?: UTxO },
+  o: {
+    collateral: UTxO;
+    now?: number;
+    limits?: Partial<PayLimits>;
+    accountSettings?: UTxO;
+    policySettings?: UTxO;
+  },
 ): Promise<WalletOnlyTx & { plan: SpendPlan }> {
   const limits = { ...PAY_LIMITS, ...o.limits };
   assertPayWithinLimits(payments, limits);
@@ -834,7 +840,7 @@ export async function buildPay(
   const { walletUtxo, state } = await fetchAccountState(ctx, d);
   const [accountSettings, policySettings, [walletRef, budgetRef]] = await Promise.all([
     o.accountSettings ?? settingsUtxo(ctx, d, d.accountSettings.scriptHash),
-    settingsUtxo(ctx, d, d.policySettings.scriptHash),
+    o.policySettings ?? settingsUtxo(ctx, d, d.policySettings.scriptHash),
     referenceUtxos(ctx, d, ["wallet", "budgetPolicy"]),
   ]);
   const config = policyConfigFromJson(
