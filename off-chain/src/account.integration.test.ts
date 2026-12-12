@@ -214,8 +214,8 @@ const settingsNfts = (d: AccountDeployment) =>
   async function gainedBy(address: string, before: Record<string, bigint>) {
     const after = await holdings(address);
     return Object.fromEntries(
-      Object.entries(after)
-        .map(([unit, quantity]) => [unit, quantity - (before[unit] ?? 0n)] as const)
+      [...new Set([...Object.keys(before), ...Object.keys(after)])]
+        .map((unit) => [unit, (after[unit] ?? 0n) - (before[unit] ?? 0n)] as const)
         .filter(([, gained]) => gained !== 0n),
     );
   }
