@@ -96,6 +96,17 @@ function jsonOf(text: string): unknown {
   }
 }
 
+export function httpStatus(error: unknown): number | undefined {
+  const parsed =
+    typeof error === "string"
+      ? jsonOf(error)
+      : error instanceof Error
+        ? (jsonOf(error.message) ?? error)
+        : error;
+  const status = (parsed as { status?: unknown } | null | undefined)?.status;
+  return typeof status === "number" ? status : undefined;
+}
+
 // Mesh's providers throw the JSON text of an HTTP error, response headers included.
 export function describeError(error: unknown): string {
   const text =

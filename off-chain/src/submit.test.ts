@@ -355,17 +355,49 @@ describe("waiting for the provider to show a transaction", () => {
     expect(asked).toEqual(["address", "tx", "tx", "tx"]);
   });
 
-  it("stops at once when the transaction query refuses the key", async () => {
+  it("asks again after a server error or a dropped connection", async () => {
+    const dropped = JSON.stringify({ code: "ECONNRESET", message: "socket hang up" });
+    const answers = [answer(503), dropped, answer(502)];
     const { asked, fetcher } = provider({
       address: () => [shown],
       tx: () => {
-        throw answer(403);
+        const next = answers.shift();
+        if (next !== undefined) throw next;
+        return [shown];
+      },
+    });
+    await awaitIndexed(fetcher, TX, { address: ADDRESSES.vendor, pollMs: 1, timeoutMs: 10_000 });
+    expect(asked).toEqual(["address", "tx", "tx", "tx", "tx"]);
+  });
+
+  it("stops at once when the transaction query refuses the key or the request", async () => {
+    for (const status of [401, 403, 400]) {
+      const { asked, fetcher } = provider({
+        address: () => [shown],
+        tx: () => {
+          throw answer(status);
+        },
+      });
+      await expect(
+        awaitIndexed(fetcher, TX, { address: ADDRESSES.vendor, pollMs: 1, timeoutMs: 60_000 }),
+      ).rejects.toBe(answer(status));
+      expect(asked).toEqual(["address", "tx"]);
+    }
+  });
+
+  it("names the error the transaction query last answered when the time runs out", async () => {
+    const { fetcher } = provider({
+      address: () => [shown],
+      tx: () => {
+        throw answer(503);
       },
     });
     await expect(
-      awaitIndexed(fetcher, TX, { address: ADDRESSES.vendor, pollMs: 1, timeoutMs: 60_000 }),
-    ).rejects.toBe(answer(403));
-    expect(asked).toEqual(["address", "tx"]);
+      awaitIndexed(fetcher, TX, { address: ADDRESSES.vendor, pollMs: 5, timeoutMs: 30 }),
+    ).rejects.toThrow(
+      `The provider shows ${TX} at ${ADDRESSES.vendor}, but its transaction query has not ` +
+        'found it after 0 s, and its last answer was an error (HTTP 503: {"status_code":503})',
+    );
   });
 
   it("asks the transaction query once more before it reports a transaction as not seen", async () => {

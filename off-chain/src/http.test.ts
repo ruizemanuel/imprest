@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { YaciProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { boundHttp, describeError, redactSecrets, UNKNOWN_OUTCOME } from "./http.js";
+import { boundHttp, describeError, httpStatus, redactSecrets, UNKNOWN_OUTCOME } from "./http.js";
 
 const STAKE = "stake_test17q47p4u2au0xy2sndx05q0tvf5r394rn7t8z2n7xs8u9srg7sryv0";
 const ACCOUNT = { pool_id: null, active: false, active_epoch: null, withdrawable_amount: 7 };
@@ -137,6 +137,19 @@ describe("an error shown to a person", () => {
     expect(describeError(JSON.stringify({ data: "busy", status: 503 }))).toBe("HTTP 503: busy");
     expect(describeError(new Error("plain"))).toBe("plain");
     expect(describeError("not json")).toBe("not json");
+  });
+
+  it("reads the HTTP status of an error, and none from one that never got an answer", async () => {
+    const { provider } = await indexer((_n, res) => answer(res, 403, { status_code: 403 }));
+    expect(httpStatus(await provider.fetchUTxOs("ab".repeat(32)).catch((e: unknown) => e))).toBe(
+      403,
+    );
+    const timedOut = await (await indexer(() => {})).provider.submitTx(TX).catch((e: unknown) => e);
+    expect(httpStatus(timedOut)).toBeUndefined();
+    expect(httpStatus(new Error(JSON.stringify({ data: "", status: 404 })))).toBe(404);
+    expect(httpStatus({ status: 502 })).toBe(502);
+    expect(httpStatus(new Error("plain"))).toBeUndefined();
+    expect(httpStatus("not json")).toBeUndefined();
   });
 });
 

@@ -16,7 +16,7 @@ import {
 
 import { submitAccountTx } from "./account.js";
 import { isNotFound, type TxContext } from "./chain.js";
-import { describeError, UNKNOWN_OUTCOME } from "./http.js";
+import { describeError, httpStatus, UNKNOWN_OUTCOME } from "./http.js";
 import { scriptStoreAddress } from "./scripts.js";
 
 export const INDEX_TIMEOUT_MS = 300_000;
@@ -191,11 +191,22 @@ export async function signNeeded(
   return (await signedWith(ctx, txHex, await holdersOf(wallets))).tx;
 }
 
-async function outputsShown(provider: IFetcher, txHash: string): Promise<boolean> {
+const NOT_YET = new Set([404, 500, 502, 503, 504]);
+
+// A 404, a server error or a dropped connection may pass before the deadline; a refused key or
+// another client error will not, so it ends the wait at once.
+async function askTxQuery(
+  provider: IFetcher,
+  txHash: string,
+): Promise<{ shown: boolean; failure?: string }> {
   try {
-    return (await provider.fetchUTxOs(txHash)).length > 0;
+    return { shown: (await provider.fetchUTxOs(txHash)).length > 0 };
   } catch (error) {
-    if (isNotFound(error)) return false;
+    const status = httpStatus(error);
+    if (status === 404) return { shown: false };
+    if (status === undefined || NOT_YET.has(status)) {
+      return { shown: false, failure: describeError(error) };
+    }
     throw error;
   }
 }
@@ -211,6 +222,7 @@ export async function awaitIndexed(
   const { address, timeoutMs = INDEX_TIMEOUT_MS, pollMs = INDEX_POLL_MS } = o;
   const deadline = Date.now() + timeoutMs;
   let atAddress = address === undefined;
+  let failure: string | undefined;
   for (;;) {
     await sleep(pollMs);
     if (!atAddress && address !== undefined) {
@@ -220,18 +232,25 @@ export async function awaitIndexed(
         .catch(() => false);
     }
     const last = Date.now() >= deadline;
-    if ((atAddress || last) && (await outputsShown(provider, txHash))) {
-      CachedFetcher.wrap(provider).clearVolatile();
-      return;
+    if (atAddress || last) {
+      const answer = await askTxQuery(provider, txHash);
+      if (answer.shown) {
+        CachedFetcher.wrap(provider).clearVolatile();
+        return;
+      }
+      failure = answer.failure;
     }
     if (last) {
       const where = address === undefined ? "" : ` at ${address}`;
+      const after = `after ${Math.round(timeoutMs / 1000)} s`;
+      const answered =
+        failure === undefined ? "" : `, and its last answer was an error (${failure})`;
       throw new NotIndexedError(
         atAddress && address !== undefined
           ? `The provider shows ${txHash}${where}, but its transaction query has not found it ` +
-              `after ${Math.round(timeoutMs / 1000)} s`
-          : `The provider has not shown ${txHash}${where} after ${Math.round(timeoutMs / 1000)} ` +
-              "s: check the chain for it before sending it again",
+              `${after}${answered}`
+          : `The provider has not shown ${txHash}${where} ${after}${answered}: check the chain ` +
+              "for it before sending it again",
       );
     }
   }
