@@ -156,6 +156,8 @@ const EXPLAINED = new Set([
   "NothingToSignError",
   "ConfigInvalidError",
   "EnvelopeMismatchError",
+  "TwinRefusedError",
+  "ForgeryRefusedError",
 ]);
 
 function unknownOutcome(failure: Failure | undefined): UnknownOutcomeError {

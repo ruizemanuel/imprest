@@ -1,7 +1,14 @@
-import { StaleAccountError } from "imprest-off-chain";
+import { ForgeryRefusedError, StaleAccountError, tryFailure, TwinRefusedError } from "imprest-off-chain";
 import { describe, expect, it } from "vitest";
 
-import { AccountReadError, browserProvider, loadAccount, throughProxy, UnknownOutcomeError } from "./chain";
+import {
+  AccountReadError,
+  browserProvider,
+  loadAccount,
+  sending,
+  throughProxy,
+  UnknownOutcomeError,
+} from "./chain";
 import { DEPLOYED } from "./deployments";
 
 type Reply = { status: number; data: unknown };
@@ -135,6 +142,23 @@ describe("throughProxy around a send", () => {
     }).catch((error: unknown) => error);
     expect(unseen).toBeInstanceOf(UnknownOutcomeError);
     expect((unseen as Error).message).toContain("HTTP 403");
+  });
+
+  it("keeps the attack module's word that a try showed nothing, after the node refused its twin or its forgery", async () => {
+    const provider = fakeProxy(() =>
+      refusal(400, "ConwayUtxowFailure (UtxoFailure (BadInputsUTxO (fromList [])))"),
+    );
+    const twin = await sending({ provider }, async () => {
+      throw tryFailure(await provider.evaluateTx(SIGNED_TX).catch((error: unknown) => error), "twin");
+    }).catch((error: unknown) => error);
+    expect(twin).toBeInstanceOf(TwinRefusedError);
+    expect((twin as Error).message).toContain("so trying the attack would prove nothing");
+
+    const forgery = await sending({ provider }, async () => {
+      throw tryFailure(await provider.submitTx(SIGNED_TX).catch((error: unknown) => error), "forgery");
+    }).catch((error: unknown) => error);
+    expect(forgery).toBeInstanceOf(ForgeryRefusedError);
+    expect((forgery as Error).message).toContain("before any script rejected it");
   });
 
   it("names a refused submission as one, since nothing was sent", async () => {

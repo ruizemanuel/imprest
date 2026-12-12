@@ -70,7 +70,7 @@ import {
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
-import { describeError } from "./http.js";
+import { describeError, httpStatus } from "./http.js";
 import type { ChainProvider } from "./node.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
 import type { AccountStatus } from "./status.js";
@@ -950,6 +950,41 @@ function doubled(twin: BuiltTx, kind: Kind): ExUnits {
   return { mem: Number(redeemer.exUnits.mem) * 2, steps: Number(redeemer.exUnits.steps) * 2 };
 }
 
+export class TwinRefusedError extends Error {
+  override readonly name = "TwinRefusedError";
+}
+
+export class ForgeryRefusedError extends Error {
+  override readonly name = "ForgeryRefusedError";
+}
+
+// Only a 400, or an evaluation answered with a failure, is the node's own verdict: after a
+// timeout, a 5xx or the proxy's 429 the node never judged the transaction.
+export function tryFailure(error: unknown, stage: "twin" | "forgery"): Error {
+  const detail = describeError(error).slice(0, 600);
+  const judged =
+    httpStatus(error) === 400 ||
+    (stage === "twin" && textsOf(error).some((text) => text.includes("EvaluationFailure")));
+  if (!judged) {
+    const what =
+      stage === "twin"
+        ? "The honest twin of this attack got no answer from the node, so the attack was not sent and this try"
+        : "The forged transaction got no answer from the node, so this try";
+    return new Error(`${what} shows nothing: ${detail}`, { cause: error });
+  }
+  if (stage === "twin") {
+    return new TwinRefusedError(
+      `The node refused the honest twin of this attack, so trying the attack would prove nothing: ${detail}`,
+      { cause: error },
+    );
+  }
+  return new ForgeryRefusedError(
+    "The node refused the forged transaction before any script rejected it, so this try shows nothing " +
+      `about the validators; the account may have changed since it was read: ${detail}`,
+    { cause: error },
+  );
+}
+
 async function confirmedTwin(ctx: AttackContext, twin: Twin): Promise<BuiltTx> {
   let built: BuiltTx;
   try {
@@ -964,11 +999,7 @@ async function confirmedTwin(ctx: AttackContext, twin: Twin): Promise<BuiltTx> {
   try {
     evaluated = await ctx.provider.evaluateTx(built.tx);
   } catch (error) {
-    throw new Error(
-      "The node refused the honest twin of this attack, so trying the attack would prove " +
-        `nothing: ${describeError(error).slice(0, 500)}`,
-      { cause: error },
-    );
+    throw tryFailure(error, "twin");
   }
   if (evaluated.length !== built.redeemers.length) {
     throw new Error(
@@ -1009,13 +1040,7 @@ async function attempt(ctx: AttackContext, r: Reads, forgery: Forgery): Promise<
     txHash = await ctx.provider.submitTx(signed);
   } catch (error) {
     const rejection = rejectionOf(error, ctx.d);
-    if (rejection === null) {
-      throw new Error(
-        "The node refused the forged transaction before any script rejected it, so this try " +
-          `shows nothing: ${describeError(error).slice(0, 600)}`,
-        { cause: error },
-      );
-    }
+    if (rejection === null) throw tryFailure(error, "forgery");
     return { ...rejection, walletUtxo: r.walletUtxo.input };
   }
   return { rejected: false, txHash };

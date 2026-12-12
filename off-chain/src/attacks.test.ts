@@ -4,7 +4,15 @@ import { describe, expect, it } from "vitest";
 
 import { amountsOf, freezeConfig } from "./account.js";
 import { budgetLeft, periodEnd } from "./accounting.js";
-import { ATTACKS, type AttackId, attackAvailable, rejectionOf } from "./attacks.js";
+import {
+  ATTACKS,
+  type AttackId,
+  attackAvailable,
+  ForgeryRefusedError,
+  rejectionOf,
+  tryFailure,
+  TwinRefusedError,
+} from "./attacks.js";
 import type { PolicyConfig, PolicyState } from "./data.js";
 import { accountFromJson } from "./deployment.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
@@ -155,6 +163,41 @@ describe("the attack catalog", () => {
     expect(rejectionOf(failing(OPEN.wallet.scriptHash), OPEN)?.script.name).toBe("smart wallet");
     expect(rejectionOf(failing(deposit), OPEN)?.script.name).toBe("funded_deposit");
     expect(rejectionOf(failing(STORE_HASH), OPEN)?.script.name).toBe("unknown");
+  });
+
+  it("calls a try that shows nothing refused by the node only when the node answered it", () => {
+    const answer = (status: number, message: string) =>
+      JSON.stringify({ data: { status_code: status, error: "Refused", message }, headers: {}, status });
+    const badInputs = answer(400, "ConwayUtxowFailure (UtxoFailure (BadInputsUTxO (fromList [])))");
+    const evaluated = JSON.stringify(
+      JSON.stringify({ result: { EvaluationFailure: { ScriptFailures: {} } } }),
+    );
+    const overLimit = answer(429, "The chain proxy is over its limit for this visitor");
+    const lost = JSON.stringify({ code: "ECONNABORTED", message: "timeout of 60000ms exceeded" });
+
+    for (const refused of [badInputs, evaluated]) {
+      const twin = tryFailure(refused, "twin");
+      expect(twin).toBeInstanceOf(TwinRefusedError);
+      expect(twin.message).toMatch(
+        /^The node refused the honest twin of this attack, so trying the attack would prove nothing: /,
+      );
+    }
+    const early = tryFailure(badInputs, "forgery");
+    expect(early).toBeInstanceOf(ForgeryRefusedError);
+    expect(early.message).toMatch(
+      /^The node refused the forged transaction before any script rejected it, so this try shows nothing/,
+    );
+    expect(early.message).toContain("BadInputsUTxO");
+
+    for (const unanswered of [overLimit, lost, answer(503, "The chain provider did not answer")]) {
+      for (const stage of ["twin", "forgery"] as const) {
+        const failure = tryFailure(unanswered, stage);
+        expect(failure).not.toBeInstanceOf(TwinRefusedError);
+        expect(failure).not.toBeInstanceOf(ForgeryRefusedError);
+        expect(failure.message).not.toMatch(/refused/);
+        expect(failure.message).toMatch(/got no answer from the node, so .* shows nothing/);
+      }
+    }
   });
 });
 
