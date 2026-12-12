@@ -76,10 +76,12 @@ export async function isRegistered(
 ): Promise<boolean> {
   const { provider } = ctx;
   if (provider instanceof YaciProvider) return registeredOnYaci(provider, rewardAddress);
-  // Mesh maps `active || active_epoch !== null`, which also holds for a deregistered account.
+  // Dolos answers `active: false` for a registered credential that delegates to no pool, so
+  // `registered` decides when it is sent. Mesh maps `active || active_epoch !== null`, which
+  // also holds for a deregistered account.
   try {
     const account = await provider.get(`accounts/${rewardAddress}`);
-    return account?.active === true;
+    return (account?.registered ?? account?.active) === true;
   } catch (error) {
     if (isNotFound(error)) return false;
     throw error;
