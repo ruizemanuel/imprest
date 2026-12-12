@@ -111,7 +111,8 @@ export function SignAndPass({
     if (connected === undefined || current === undefined) return;
     setStep({ kind: "signing" });
     try {
-      const { tx } = await signAsMember(connected.api, current.tx, d.quorum, { spendOwn });
+      const resolved = inputsRead.current.get(resolveTxHash(current.tx)) ?? [];
+      const { tx } = await signAsMember(connected.api, current.tx, d.quorum, { spendOwn, resolved });
       setQueue([{ ...current, tx }, ...queue.slice(1)]);
       setStep({ kind: "idle" });
     } catch (error) {

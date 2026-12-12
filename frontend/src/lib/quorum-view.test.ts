@@ -160,23 +160,34 @@ describe("an envelope passed between members", () => {
     expect(envelopeFileName(view)).toBe(`other-${view.txHash.slice(0, 8)}.json`);
   });
 
-  it("says what leaves the connected wallet when a transaction spends its outputs", () => {
+  it("says what leaves the connected wallet, what its collateral risks and what the page could not read", () => {
     const ref = `${"ab".repeat(32)}#0`;
+    const ada = (amount: bigint) => ({ asset: { policyId: "", assetName: "" }, amount });
     const tUsd = { policyId: TEST_USD.slice(0, 56), assetName: TEST_USD.slice(56) };
+    const none = { refs: [], leaves: [], collateral: [], atRisk: [], unread: [] };
     const note = ownSpendNote({
+      ...none,
       refs: [ref, `${"ab".repeat(32)}#1`],
-      leaves: [
-        { asset: { policyId: "", assetName: "" }, amount: 1_250_000n },
-        { asset: tUsd, amount: 40n },
-      ],
+      leaves: [ada(1_250_000n), { asset: tUsd, amount: 40n }],
+      collateral: [`${"ab".repeat(32)}#2`],
+      atRisk: [ada(5_000_000n)],
     });
     expect(note).toBe(
-      "Signing this transaction also pays from the connected wallet: it spends 2 of this wallet's outputs, " +
-        "and 1.25 ADA, 40 TestUSD leave it, on top of its signature for the quorum. Sign it only if you " +
-        "built it or agree to that payment.",
+      "Signing this transaction may pay from the connected wallet: it spends 2 of this wallet's outputs, " +
+        "and 1.25 ADA, 40 TestUSD leave it; it puts up one of this wallet's outputs as collateral, and if " +
+        "a script fails 5 ADA of it goes to whoever the collateral return names. That is on top of its " +
+        "signature for the quorum. Sign it only if you built it or agree to that payment.",
     );
-    expect(ownSpendNote({ refs: [ref], leaves: [] })).toContain(
-      "it spends one of this wallet's outputs, and nothing leaves it beyond what comes back,",
+    expect(ownSpendNote({ ...none, refs: [ref] })).toContain(
+      "it spends one of this wallet's outputs, and nothing leaves it beyond what comes back.",
+    );
+    expect(ownSpendNote({ ...none, collateral: [ref] })).toContain(
+      "it puts up one of this wallet's outputs as collateral, and if a script fails the collateral return " +
+        "gives all of it back.",
+    );
+    expect(ownSpendNote({ ...none, unread: [ref, `${"cd".repeat(32)}#0`] })).toContain(
+      "it spends 2 outputs the page could not read, which may be this wallet's change from a transaction " +
+        "that has not landed yet.",
     );
   });
 

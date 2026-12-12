@@ -1,6 +1,7 @@
 import { core, resolveTxHash, type UTxO } from "@meshsdk/core";
 import {
   type AccountDeployment,
+  type AssetAmount,
   type AssetClass,
   configProblems,
   configWarnings,
@@ -257,15 +258,36 @@ export async function readEnvelope(
   };
 }
 
-export function ownSpendNote({ refs, leaves }: Pick<SpendsOwnFundsError, "refs" | "leaves">): string {
-  const outputs =
+export function ownSpendNote(
+  e: Pick<SpendsOwnFundsError, "refs" | "leaves" | "collateral" | "atRisk" | "unread">,
+): string {
+  const outputs = (refs: readonly string[]) =>
     refs.length === 1 ? "one of this wallet's outputs" : `${refs.length} of this wallet's outputs`;
-  const amounts = leaves.map(amountView).map(({ quantity, asset }) => `${quantity} ${asset}`);
-  const leaving =
-    amounts.length === 0 ? "nothing leaves it beyond what comes back" : `${amounts.join(", ")} leave it`;
+  const amounts = (values: readonly AssetAmount[]) =>
+    values.map(amountView).map(({ quantity, asset }) => `${quantity} ${asset}`).join(", ");
+  const said: string[] = [];
+  if (e.refs.length > 0) {
+    const leaving =
+      e.leaves.length === 0 ? "nothing leaves it beyond what comes back" : `${amounts(e.leaves)} leave it`;
+    said.push(`it spends ${outputs(e.refs)}, and ${leaving}`);
+  }
+  if (e.collateral.length > 0) {
+    const lost =
+      e.atRisk.length === 0
+        ? "the collateral return gives all of it back"
+        : `${amounts(e.atRisk)} of it goes to whoever the collateral return names`;
+    said.push(`it puts up ${outputs(e.collateral)} as collateral, and if a script fails ${lost}`);
+  }
+  if (e.unread.length > 0) {
+    const what = e.unread.length === 1 ? "an output" : `${e.unread.length} outputs`;
+    said.push(
+      `it spends ${what} the page could not read, which may be this wallet's change from a ` +
+        "transaction that has not landed yet",
+    );
+  }
   return (
-    `Signing this transaction also pays from the connected wallet: it spends ${outputs}, and ${leaving}, ` +
-    "on top of its signature for the quorum. Sign it only if you built it or agree to that payment."
+    `Signing this transaction may pay from the connected wallet: ${said.join("; ")}. That is on top ` +
+    "of its signature for the quorum. Sign it only if you built it or agree to that payment."
   );
 }
 
