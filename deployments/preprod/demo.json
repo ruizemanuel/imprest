@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "networkId": 0,
+  "quorum": {
+    "members": [
+      "49ffeda5d63ed0cfbd81ff984bc551d4decaeed8e8543db1d5c39273",
+      "7fc7604815fefcb468b8f8a2a660b25e09761bbde4eda0dd65c061d0",
+      "67093e8ccef007c12d9e8f547bdf18b3949e66a7de6cd616e3e8fb6f"
+    ],
+    "threshold": 2
+  },
+  "hotKey": "bdd9ed7181ad0a8e8c36c2ba1df5737f30f7a14460b61da09125a5d7",
+  "wallet": {
+    "seed": {
+      "txHash": "326f34b6fc46ffc05dc32158122265eed7a801d6d8a1b01056ed31aea625592c",
+      "outputIndex": 0
+    },
+    "tokenName": "77616c6c6574",
+    "scriptHash": "0d2bd98752ad1c39fc48a1f15e351d8970bfd3d1298cd292c8993d1b",
+    "address": "addr_test1xqxjhkv822k3cw0ufzslzh34rkyhp07n6y5ce55jezvn6xmf384uw6tmwzw9k2k9649kjd5e5rxe6qp7jks3astwu5jsaftsqy"
+  },
+  "accountSettings": {
+    "seed": {
+      "txHash": "48d4d5d06a2c82fa8b7fa7057cd5c1ba7ba8db5f86e0bac111d916c3cbe4c294",
+      "outputIndex": 0
+    },
+    "scriptHash": "ade78af13b94a57b2d2844f34685fd1630fc1dfd8a771e091fc96a80"
+  },
+  "policySettings": {
+    "seed": {
+      "txHash": "637cf1bb93c490deda6ed93c5d5133719ece0e47437c87aa4961556575a208d8",
+      "outputIndex": 0
+    },
+    "scriptHash": "7b8ae354ca277520af458e3ae43f2cd4a7ee4d1d3c1744e41773a3e4"
+  },
+  "budgetParams": {
+    "wallet": {
+      "kind": "script",
+      "hash": "0d2bd98752ad1c39fc48a1f15e351d8970bfd3d1298cd292c8993d1b"
+    },
+    "walletTokenName": "77616c6c6574",
+    "accountSettingsPolicy": "ade78af13b94a57b2d2844f34685fd1630fc1dfd8a771e091fc96a80",
+    "policySettingsPolicy": "7b8ae354ca277520af458e3ae43f2cd4a7ee4d1d3c1744e41773a3e4",
+    "interval": 86400000,
+    "vestingHash": "22de5b9b3db7c2e9f7cef943d5c8a6e667193114328c9676276a8bb1",
+    "quorum": {
+      "kind": "script",
+      "hash": "bd6f26cecf160471515d35723d6c48eef17a7472a88c11b834fa159e"
+    },
+    "feeBps": 20,
+    "feeAddress": "addr_test1qr53zekzfp5kslr76d0ec8z69u9swr6m0rld7v7ktnucfm36h45p2mxjwqh2qu9cgqgemy79u5q5k2hj2qkql3c846gqsjslae",
+    "settleThresholds": [
+      {
+        "asset": {
+          "policyId": "",
+          "assetName": ""
+        },
+        "amount": "1000000"
+      },
+      {
+        "asset": {
+          "policyId": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f",
+          "assetName": "54657374555344"
+        },
+        "amount": "5"
+      }
+    ],
+    "settleMinLovelace": "2000000"
+  },
+  "depositParams": {
+    "wallet": {
+      "kind": "script",
+      "hash": "0d2bd98752ad1c39fc48a1f15e351d8970bfd3d1298cd292c8993d1b"
+    },
+    "walletTokenName": "77616c6c6574",
+    "policySettingsPolicy": "7b8ae354ca277520af458e3ae43f2cd4a7ee4d1d3c1744e41773a3e4"
+  },
+  "refAddress": "addr_test1wp5cn678d9ahp8zm9tza2jmfx6v6pnvaqqlftgg7c9hw2fgcjuz8c",
+  "refs": {
+    "wallet": {
+      "txHash": "3191fca27c075606e5a29824386d3d8cecb575cd7fd00a3304dee13fe98848f1",
+      "outputIndex": 1
+    },
+    "budgetPolicy": {
+      "txHash": "3191fca27c075606e5a29824386d3d8cecb575cd7fd00a3304dee13fe98848f1",
+      "outputIndex": 0
+    },
+    "fundedDeposit": {
+      "txHash": "88a72de77f18e84008bba027dc0cca524c16fb85a877d9c4d42d018e1211aa16",
+      "outputIndex": 0
+    },
+    "policySettings": {
+      "txHash": "88a72de77f18e84008bba027dc0cca524c16fb85a877d9c4d42d018e1211aa16",
+      "outputIndex": 1
+    },
+    "accountSettings": {
+      "txHash": "88a72de77f18e84008bba027dc0cca524c16fb85a877d9c4d42d018e1211aa16",
+      "outputIndex": 2
+    },
+    "vesting": {
+      "txHash": "9a948a9f810a7a48888c664a33ef18aca648102a63f0d5c3e4aa678de4402bb8",
+      "outputIndex": 0
+    }
+  },
+  "retiredRefs": []
+}

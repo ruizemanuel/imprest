@@ -1,0 +1,46 @@
+{
+  "quorum": {
+    "members": [
+      "49ffeda5d63ed0cfbd81ff984bc551d4decaeed8e8543db1d5c39273",
+      "7fc7604815fefcb468b8f8a2a660b25e09761bbde4eda0dd65c061d0",
+      "67093e8ccef007c12d9e8f547bdf18b3949e66a7de6cd616e3e8fb6f"
+    ],
+    "threshold": 2
+  },
+  "hotKey": "50a91f48d4fe225dda4d938a3fc78d1f766b47a89ee8140d45aeb24a",
+  "config": {
+    "budgets": [
+      { "unit": "lovelace", "amount": "50000000" },
+      {
+        "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f54657374555344",
+        "amount": "100"
+      }
+    ],
+    "payees": [
+      "addr_test1qryem3e0dqm98yn0macgt084mypdkdvuk7j46pm8xupzhdntcahqva96t6rlwvhy0k5nu34n9lusw7l2gaafau4x7x0s2rhlz7"
+    ],
+    "payroll": {
+      "employees": [
+        { "kind": "key", "hash": "04ab9c3c3a5800466cbcd71ba55a5022551ec48848c837ad0771cbb8" }
+      ],
+      "minDuration": 600000,
+      "maxDuration": 86400000,
+      "startMargin": 600000,
+      "recoveryGrace": 3600000
+    },
+    "maxTxFee": "2000000",
+    "funders": ["31ad8aac013f6ce72461759a9f5f18e4058b64e7f770779f9984d278"]
+  },
+  "interval": 86400000,
+  "feeBps": 20,
+  "feeAddress": "addr_test1qr53zekzfp5kslr76d0ec8z69u9swr6m0rld7v7ktnucfm36h45p2mxjwqh2qu9cgqgemy79u5q5k2hj2qkql3c846gqsjslae",
+  "settleThresholds": [
+    { "unit": "lovelace", "amount": "1000000" },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f54657374555344",
+      "amount": "5"
+    }
+  ],
+  "settleMinLovelace": "2000000",
+  "initialFunds": [{ "unit": "lovelace", "amount": "300000000" }]
+}

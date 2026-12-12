@@ -7,9 +7,10 @@ It is built with [cardano-init](https://github.com/input-output-hk/cardano-init)
 on IOG's [contracts-library](https://github.com/input-output-hk/contracts-library)
 v0.2.0.
 
-**Status:** the protocol is complete and tested on a local devnet. It is not
-deployed yet, and it is not audited (see [Limitations](#limitations)). The
-protocol is specified in [`spec/imprest.md`](spec/imprest.md).
+**Status:** the protocol is complete, tested on a local devnet, and deployed on
+preprod as two accounts ([Deployments](#deployments)). It is not audited (see
+[Limitations](#limitations)). The protocol is specified in
+[`spec/imprest.md`](spec/imprest.md).
 
 ## What it is and who it is for
 
@@ -35,8 +36,8 @@ payees and employees, to network fees and to the protocol fee. Nothing goes to
 any other address.
 
 The protocol operator earns `fee_bps` basis points of every payment. Each
-deployment sets it, at most 100 (1%); the planned preprod deployment uses 20
-(0.2%). The fee accrues exactly in the account's
+deployment sets it, at most 100 (1%); the preprod deployments use 20 (0.2%).
+The fee accrues exactly in the account's
 state and is paid to the operator's address, inside the hot key's own
 transaction, once it reaches a threshold. It is a parameter of each account's
 `budget_policy` instance, which only that account's quorum can replace.
@@ -75,7 +76,7 @@ Every Plutus script runs from a reference input. An account's own scripts sit
 at its reference address, whose payment credential is the native script
 `all [quorum]`, and the quorum takes their ADA back when it closes the account.
 Each account has its own instance of every script except `linear_vesting` and
-`script_store`, so most hashes depend on the account; deployed ones will be
+`script_store`, so most hashes depend on the account; the deployed ones are
 listed under [Deployments](#deployments). Details: spec
 [§4](spec/imprest.md#4-scripts) and [§5](spec/imprest.md#5-data).
 
@@ -108,6 +109,7 @@ imprest/
 ├── on-chain/       Aiken: validators/ and lib/imprest/, with their tests
 ├── off-chain/      TypeScript (MeshJS): transaction builders, CLI, unit and end-to-end tests
 ├── devnet/         Yaci DevKit: a throwaway local chain for the end-to-end tests
+├── deployments/    the accounts deployed on preprod: account files and their create inputs
 ├── blueprint/      plutus.json (CIP-57), written by the on-chain build
 ├── spec/           the protocol specification and the measurements
 ├── AGENTS.md       guidance for coding agents (CLAUDE.md imports it)
@@ -183,6 +185,9 @@ the hackathon.
   [`attacks.integration.test.ts`](off-chain/src/attacks.integration.test.ts).
 - The specification, [`spec/imprest.md`](spec/imprest.md), and the
   measurements, [`spec/measurements.md`](spec/measurements.md).
+- The two accounts deployed on preprod, in
+  [`deployments/preprod/`](deployments/preprod/), and the TestUSD test token
+  that they budget (see [Deployments](#deployments)).
 - The lockfiles, which pin the dependencies and the library version above:
   `on-chain/aiken.lock`, added in `7b96eb6` and changed in `a0726cd`, and
   `off-chain/package-lock.json`, added in `6be1e0c`.
@@ -298,10 +303,12 @@ On the command line an amount is `ada=<ADA>`, `lovelace=<n>` or
 ### Network
 
 The off-chain code reads `CARDANO_NETWORK` from the root [`.env`](.env), which
-is `preview` as generated. With `INDEXER_URL` set, which `just -f
-devnet/Justfile dev` writes, it talks to the local devnet. Without it, it uses
-Demeter's Blockfrost-compatible API and needs a `DEMETER_API_KEY` for that
-network (see [`off-chain/.env.example`](off-chain/.env.example)).
+is `preprod`, where the accounts under [Deployments](#deployments) are. With
+`INDEXER_URL` set, which `just -f devnet/Justfile dev` writes and `just -f
+devnet/Justfile clean` clears, it talks to the local devnet. Without it, it
+uses Demeter's Blockfrost-compatible API and needs a `DEMETER_API_KEY` for
+preprod, which you create at [demeter.run](https://demeter.run) and put in
+`off-chain/.env.local` (see [`off-chain/.env.example`](off-chain/.env.example)).
 
 ## Threat model
 
@@ -361,7 +368,6 @@ that the node must reject in the expected script
   contracts-library v0.2.0, a pre-release whose specification is a Draft.
   Neither the library nor Imprest's validators are audited, and neither is
   meant for mainnet funds.
-- **Nothing is deployed yet.** Everything has run only on a local devnet.
 - **The devnet's short horizon.** Yaci DevKit's devnet converts slots to time
   only about 300 slots ahead, so a Plutus transaction whose validity ends past
   that horizon fails in phase 1 (`TimeTranslationPastHorizon`). The end-to-end
@@ -397,5 +403,103 @@ that the node must reject in the expected script
 
 ## Deployments
 
-Imprest is not deployed yet. The preprod script addresses and policy IDs will
-be listed here when the validators are deployed.
+Two accounts run on the Cardano preprod testnet. They share one quorum, one
+`linear_vesting` reference script and one test token, and differ in their hot
+key, their budgets and their payroll rules. The links go to the
+[preprod Cardanoscan](https://preprod.cardanoscan.io) explorer.
+
+Each account has an account file in [`deployments/preprod/`](deployments/preprod/),
+which `status` and the other commands read, and next to it the input file that
+`create` took (`demo.input.json`, `open.input.json`). From `off-chain/`, with a
+preprod `DEMETER_API_KEY` (see [Network](#network)):
+
+```bash
+npm run start -- status ../deployments/preprod/demo.json
+npm run start -- status ../deployments/preprod/open.json
+```
+
+Everything below is public testnet data. The funds are test ADA that belong to
+the author's own wallets, and every payee, employee and fee address is one of
+them.
+
+### Shared
+
+| | |
+|---|---|
+| `script_store` | hash `22c9a103ed3f2fa97c982d76d6e2af50c5d54ac306983b196c8fcdab`, address [`addr_test1wq3vnggra5ljl2tunqkhd4hz4agvt422cvrfswcedj8um2cwsu3l3`](https://preprod.cardanoscan.io/address/addr_test1wq3vnggra5ljl2tunqkhd4hz4agvt422cvrfswcedj8um2cwsu3l3) |
+| `linear_vesting` | hash `22de5b9b3db7c2e9f7cef943d5c8a6e667193114328c9676276a8bb1`, address [`addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq`](https://preprod.cardanoscan.io/address/addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq) |
+| `linear_vesting` reference script | output [`9a948a9f810a7a48888c664a33ef18aca648102a63f0d5c3e4aa678de4402bb8#0`](https://preprod.cardanoscan.io/transaction/9a948a9f810a7a48888c664a33ef18aca648102a63f0d5c3e4aa678de4402bb8), at the `script_store` address; both accounts use it |
+| TestUSD | policy ID [`4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f`](https://preprod.cardanoscan.io/tokenPolicy/4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f), asset name `TestUSD` (`54657374555344`), no decimals, 1,000,000 minted in [`330022db…06f1`](https://preprod.cardanoscan.io/transaction/330022db5c7981f2b90901fc6d43f28a862e87cb5acf98e644b73b20bbf006f1) |
+| Quorum | native script `bd6f26cecf160471515d35723d6c48eef17a7472a88c11b834fa159e`, 2 of the 3 keys `49ffeda5d63ed0cfbd81ff984bc551d4decaeed8e8543db1d5c39273`, `7fc7604815fefcb468b8f8a2a660b25e09761bbde4eda0dd65c061d0` and `67093e8ccef007c12d9e8f547bdf18b3949e66a7de6cd616e3e8fb6f` |
+| Reference address | [`addr_test1wp5cn678d9ahp8zm9tza2jmfx6v6pnvaqqlftgg7c9hw2fgcjuz8c`](https://preprod.cardanoscan.io/address/addr_test1wp5cn678d9ahp8zm9tza2jmfx6v6pnvaqqlftgg7c9hw2fgcjuz8c), the native script `all [quorum]`, where each account keeps its own scripts as reference inputs |
+| Fee address | [`addr_test1qr53zekzfp5kslr76d0ec8z69u9swr6m0rld7v7ktnucfm36h45p2mxjwqh2qu9cgqgemy79u5q5k2hj2qkql3c846gqsjslae`](https://preprod.cardanoscan.io/address/addr_test1qr53zekzfp5kslr76d0ec8z69u9swr6m0rld7v7ktnucfm36h45p2mxjwqh2qu9cgqgemy79u5q5k2hj2qkql3c846gqsjslae); `fee_bps` 20 (0.2%); a settlement is due once the fee owed reaches 1 ADA or 5 TestUSD, and it may carry up to 2 ADA beyond the ADA fee, for its min-UTxO |
+
+TestUSD is a test token made for this deployment, so that budgets per asset
+can be shown with a second asset. It has no value and is not a stablecoin. Its
+policy is a native script that needs one key, so the holder of that key can
+mint more.
+
+### `demo`
+
+The account for trying every feature. Its hot key is private.
+
+| | |
+|---|---|
+| Wallet address | [`addr_test1xqxjhkv822k3cw0ufzslzh34rkyhp07n6y5ce55jezvn6xmf384uw6tmwzw9k2k9649kjd5e5rxe6qp7jks3astwu5jsaftsqy`](https://preprod.cardanoscan.io/address/addr_test1xqxjhkv822k3cw0ufzslzh34rkyhp07n6y5ce55jezvn6xmf384uw6tmwzw9k2k9649kjd5e5rxe6qp7jks3astwu5jsaftsqy) |
+| Wallet NFT | policy ID [`0d2bd98752ad1c39fc48a1f15e351d8970bfd3d1298cd292c8993d1b`](https://preprod.cardanoscan.io/tokenPolicy/0d2bd98752ad1c39fc48a1f15e351d8970bfd3d1298cd292c8993d1b), which is the hash of the wallet script; asset name `wallet` (`77616c6c6574`) |
+| `budget_policy` | hash `861593905139eb70ca20747be574c738b60edc4dc940c0a4dad3716f`, reward address `stake_test17zrptyus2yu7kux2yp68het5cuutvrkufhy5ps9ymtfhzmc3ks38n` |
+| `funded_deposit` | hash `db76e23dd784d983b07a350484bdf23ccdcbc345cecacd800b9c6143`, reward address `stake_test17rdhdc3a67zdnqas0g6sfp9a7g7vmj7rgh8v4nvqpwwxzsclc25n7` |
+| Account Settings | policy ID [`ade78af13b94a57b2d2844f34685fd1630fc1dfd8a771e091fc96a80`](https://preprod.cardanoscan.io/tokenPolicy/ade78af13b94a57b2d2844f34685fd1630fc1dfd8a771e091fc96a80) |
+| Policy Settings | policy ID [`7b8ae354ca277520af458e3ae43f2cd4a7ee4d1d3c1744e41773a3e4`](https://preprod.cardanoscan.io/tokenPolicy/7b8ae354ca277520af458e3ae43f2cd4a7ee4d1d3c1744e41773a3e4) |
+| Hot key | key hash `bdd9ed7181ad0a8e8c36c2ba1df5737f30f7a14460b61da09125a5d7` |
+| Budgets per day | 500 ADA and 2,000 TestUSD; a day is a fixed period counted from POSIX time 0, so it ends at 00:00 UTC |
+| Payees | `addr_test1qryem3e0dqm98yn0macgt084mypdkdvuk7j46pm8xupzhdntcahqva96t6rlwvhy0k5nu34n9lusw7l2gaafau4x7x0s2rhlz7` and `addr_test1qqcusul9cpa85jaylr2wphan4zk4k6s8xxqtpajyrqnhjl7v7fay35clh2794q7dgcu3jmfd8edslst5cy59uzr2zrkqyed3pz` |
+| Payroll | employee key hash `04ab9c3c3a5800466cbcd71ba55a5022551ec48848c837ad0771cbb8`; a vesting lasts from 10 minutes to 31 days, starts within 10 minutes of the transaction's validity range, and has its recovery time at most 31 days after it ends |
+| Network fee cap | 2 ADA per `Pay` |
+| Funder | key hash `31ad8aac013f6ce72461759a9f5f18e4058b64e7f770779f9984d278` |
+| Funds | 1,500 ADA when created, and a deposit of 10,000 TestUSD |
+| Account file | [`deployments/preprod/demo.json`](deployments/preprod/demo.json) |
+
+Created by six transactions, the last of which minted the wallet NFT:
+[`c166a75b…07cc`](https://preprod.cardanoscan.io/transaction/c166a75b6c9463c69c721d1308e9a1ab6abe9467d62d36fd0d666063a06b07cc).
+Used since: a deposit of TestUSD
+([`f8cc3542…a939`](https://preprod.cardanoscan.io/transaction/f8cc35427b0f32fa47c3d09cae22f6a9aac4b16e9caebd8677002ada931aa939)),
+a `Pay` of 5 ADA and 10 TestUSD to the first payee
+([`00cf91f4…b36b`](https://preprod.cardanoscan.io/transaction/00cf91f483dab7f68ab3ac63823593bd32ceccd8c9637f6d38cb39319fb4b36b)),
+a payroll of 10 ADA over 10 minutes to the employee
+([`bef0f12f…2cce`](https://preprod.cardanoscan.io/transaction/bef0f12fd57a408a2ca2e3bf4d2c0c496c0d36719d76f0fa6c6ceeecd5572cce))
+and the employee's claim of it
+([`b9be7cc0…1f9f`](https://preprod.cardanoscan.io/transaction/b9be7cc047cf5892114dcfa5829a859f5948a26e366db3f7f61c22a599dc1f9f)).
+
+### `open`
+
+An account with small budgets, so that its hot key can be made public without
+risking more than a day's budget, always to the team's own payees. That key is
+not public yet.
+
+| | |
+|---|---|
+| Wallet address | [`addr_test1xrk6cz0c3p0p3qdrwpzyc0sefvec4mcwdxnx375e4jh94fnf384uw6tmwzw9k2k9649kjd5e5rxe6qp7jks3astwu5jsygfyx3`](https://preprod.cardanoscan.io/address/addr_test1xrk6cz0c3p0p3qdrwpzyc0sefvec4mcwdxnx375e4jh94fnf384uw6tmwzw9k2k9649kjd5e5rxe6qp7jks3astwu5jsygfyx3) |
+| Wallet NFT | policy ID [`edac09f8885e1881a370444c3e194b338aef0e69a668fa99acae5aa6`](https://preprod.cardanoscan.io/tokenPolicy/edac09f8885e1881a370444c3e194b338aef0e69a668fa99acae5aa6), which is the hash of the wallet script; asset name `wallet` (`77616c6c6574`) |
+| `budget_policy` | hash `7deffcb73a0aec0733cd5bdb59929b8245376a1ad72fc288bb9a0d49`, reward address `stake_test17p77ll9h8g9wcpene4dakkvjnwpy2dm2rttjls5ghwdq6jgwux09v` |
+| `funded_deposit` | hash `58210a25beb8fdfd8a055881776d8253866eb12ee040240e927b48e7`, reward address `stake_test17pvzzz39h6u0mlv2q4vgzamdsffcvm439msyqfqwjfa53ecjdrwzn` |
+| Account Settings | policy ID [`da7514d5ffc9ff8f0c0ccdb9cb7a3023cf5a3d648866be6f89040523`](https://preprod.cardanoscan.io/tokenPolicy/da7514d5ffc9ff8f0c0ccdb9cb7a3023cf5a3d648866be6f89040523) |
+| Policy Settings | policy ID [`657dfbce4c5356552e57c85064c1731f5bb38569fbbc6a2eb7cefefb`](https://preprod.cardanoscan.io/tokenPolicy/657dfbce4c5356552e57c85064c1731f5bb38569fbbc6a2eb7cefefb) |
+| Hot key | key hash `50a91f48d4fe225dda4d938a3fc78d1f766b47a89ee8140d45aeb24a`, address [`addr_test1vpg2j86g6nlzyhw6fkfc5078350hv6684z0ws9qdgkhtyjs3ynxjc`](https://preprod.cardanoscan.io/address/addr_test1vpg2j86g6nlzyhw6fkfc5078350hv6684z0ws9qdgkhtyjs3ynxjc), which holds no funds |
+| Budgets per day | 50 ADA and 100 TestUSD |
+| Payees | `addr_test1qryem3e0dqm98yn0macgt084mypdkdvuk7j46pm8xupzhdntcahqva96t6rlwvhy0k5nu34n9lusw7l2gaafau4x7x0s2rhlz7` |
+| Payroll | employee key hash `04ab9c3c3a5800466cbcd71ba55a5022551ec48848c837ad0771cbb8`; a vesting lasts from 10 minutes to 1 day, starts within 10 minutes of the transaction's validity range, and has its recovery time at most 1 hour after it ends |
+| Network fee cap | 2 ADA per `Pay` |
+| Funder | key hash `31ad8aac013f6ce72461759a9f5f18e4058b64e7f770779f9984d278` |
+| Funds | 300 ADA when created, and a deposit of 500 TestUSD |
+| Account file | [`deployments/preprod/open.json`](deployments/preprod/open.json) |
+
+Created by four transactions, the last of which minted the wallet NFT:
+[`3b26b68f…59b0`](https://preprod.cardanoscan.io/transaction/3b26b68f654f3d3951bbb6f2a7624873d87bb855436564c4aa201161ff9959b0).
+Used since: a deposit of TestUSD
+([`08f2d661…c6e5`](https://preprod.cardanoscan.io/transaction/08f2d661a5f678ed91771604d35cb696a6b1052f3541d12407629eca4ac7c6e5))
+and a `Pay` of 1 ADA to the payee
+([`89fe6600…926a`](https://preprod.cardanoscan.io/transaction/89fe6600154e8521ad1c26295a42f3af7ba357dfce519bb19c734e146f9f926a)).
+
+To add funds to an account, use `deposit` (a funder's transaction that runs
+`funded_deposit`); do not send to the wallet address with an ordinary transfer.
