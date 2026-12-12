@@ -353,13 +353,19 @@ npm start -- apply-account --account account.json --payer ~/keys/q1.seed \
   sign.
 - Every quorum command prints what the transaction does before it is signed.
   `tx show` prints it for a transaction file, with the outputs it spends and
-  where each one sits, who signed it and how long it can land; `tx sign` adds
-  a wallet's signature to the file if the transaction needs it, and refuses
-  one that spends the wallet's own outputs unless `--spend-my-utxos` says to
-  pay from them, as the member who built it does; `tx submit` sends it once it
-  holds every signature it needs. `tx sign` and `tx submit` refuse a
-  transaction whose window has passed. The file holds the transaction and its
-  signatures, nothing secret
+  where each one sits, where its collateral goes if a script fails, who signed
+  it and how long it can land; `tx sign` adds a wallet's signature to the file
+  if the transaction needs it; `tx submit` sends it once it holds every
+  signature it needs. `tx sign` and `tx submit` refuse a transaction whose
+  window has passed, or one marked invalid, which would only take its
+  collateral. `tx sign` also refuses one that spends or takes as collateral
+  the wallet's own outputs unless `--spend-my-utxos` says to pay from them, as
+  the member who built it does, and one that spends an output it cannot read,
+  which may be the wallet's change from a transaction still gathering
+  signatures. The second file of a close spends what the first creates, so it
+  is signed with the first beside it:
+  `tx sign close-2.json --wallet q1.seed --account account.json --after close.json`.
+  The file holds the transaction and its signatures, nothing secret
   ([§6.11](spec/imprest.md#611-signing-in-turn-the-quorums-members)).
 
 ### Network
@@ -433,11 +439,14 @@ transaction in the browser with the same off-chain package as the CLI
   migration needs the new quorum's wallets too.
 - **Sign and pass** takes what Quorum builds, or a transaction file pasted or
   opened from another member or from the CLI's `--export`. It shows what the
-  transaction does, read from its bytes, what it spends, which members signed
-  it, how many signatures it still needs and how long it can land. **Sign** is
-  enabled for a member who has not signed yet, and **Submit** once it holds
-  enough. A transaction that spends the connected wallet's own outputs is
-  signed only after a confirmation that shows what leaves the wallet. The
+  transaction does, read from its bytes, what it spends, where its collateral
+  goes if a script fails, which members signed it, how many signatures it
+  still needs and how long it can land. **Sign** is enabled for a member who
+  has not signed yet, and **Submit** once it holds enough. A transaction that
+  spends the connected wallet's outputs, puts them up as collateral, or spends
+  an output the page could not read is signed only after a confirmation that
+  shows what leaves the wallet and what its collateral risks. One marked
+  invalid is never signed. The
   file can be downloaded to pass on; it holds the transaction and its
   signatures, nothing secret. A file whose window has passed says to build the
   proposal again.
