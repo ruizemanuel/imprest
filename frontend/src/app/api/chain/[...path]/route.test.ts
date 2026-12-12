@@ -181,6 +181,29 @@ describe("chain proxy route", () => {
     expect(await answer.text()).toBe(rejection);
   });
 
+  it("forwards a transaction to evaluate as JSON, and counts it with the submissions against the visitor's limit", async () => {
+    const upstreamFetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      json({ result: { EvaluationResult: { "spend:0": { memory: 1, steps: 2 } } } }),
+    );
+    vi.stubGlobal("fetch", upstreamFetch);
+    const body = JSON.stringify({ cbor: "84a4", additionalUtxoSet: [] });
+    const evaluate = () =>
+      POST(call("utils/txs/evaluate/utxos", { method: "POST", headers: { "content-type": "application/json" }, body }));
+
+    const answer = await evaluate();
+    expect(answer.status).toBe(200);
+    const [url, init] = upstreamFetch.mock.calls[0]!;
+    expect(url).toBe(`https://${HOST}/api/v0/utils/txs/evaluate/utxos`);
+    expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
+    expect(new TextDecoder().decode(init?.body as Uint8Array)).toBe(body);
+
+    const cbor = { "content-type": "application/cbor" };
+    for (let k = 0; k < 9; k++) {
+      expect((await POST(call("tx/submit", { method: "POST", headers: cbor, body: "84a4" }))).status).toBe(200);
+    }
+    expect((await evaluate()).status).toBe(429);
+  });
+
   it("says what is missing when no provider is configured", async () => {
     vi.stubEnv("DEMETER_API_KEY", "");
     vi.stubGlobal("fetch", vi.fn());

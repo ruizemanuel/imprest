@@ -1,6 +1,6 @@
 "use client";
 
-import type { AccountDeployment } from "imprest-off-chain";
+import type { AccountDeployment, AccountStatus } from "imprest-off-chain";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AccountReadError, browserProvider, loadAccount } from "@/lib/chain";
@@ -9,11 +9,19 @@ import { type StatusView, statusView } from "@/lib/status-view";
 
 export type AccountRead = {
   view: StatusView | undefined;
+  status: AccountStatus | undefined;
+  chainNow: number | undefined;
   readAt: number | undefined;
   error: AccountReadError | undefined;
 };
 
-const NOTHING_READ: AccountRead = { view: undefined, readAt: undefined, error: undefined };
+const NOTHING_READ: AccountRead = {
+  view: undefined,
+  status: undefined,
+  chainNow: undefined,
+  readAt: undefined,
+  error: undefined,
+};
 
 const asReadError = (error: unknown) =>
   error instanceof AccountReadError ? error : new AccountReadError(String(error), "other");
@@ -39,7 +47,9 @@ export function useAccount(d: AccountDeployment): AccountRead & { refresh: () =>
       askedAt = Date.now();
       try {
         const { status, now } = await loadAccount(provider, d);
-        if (!stopped) setRead({ view: statusView(status, d, now), readAt: Date.now(), error: undefined });
+        if (!stopped) {
+          setRead({ view: statusView(status, d, now), status, chainNow: now, readAt: Date.now(), error: undefined });
+        }
       } catch (error) {
         if (!stopped) setRead((last) => ({ ...last, error: asReadError(error) }));
       } finally {

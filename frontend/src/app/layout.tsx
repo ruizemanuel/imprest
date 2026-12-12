@@ -28,6 +28,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <nav className="site-nav" aria-label="Main">
             <Link href="/">Accounts</Link>
             <Link href="/open">Open an account file</Link>
+            <Link href="/break-it">Break it</Link>
           </nav>
         </header>
         <main id="main" className="site-main">

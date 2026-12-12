@@ -403,6 +403,8 @@ frontend and serves it at http://localhost:3000 until Ctrl-C. Its pages:
   browser wallet (below).
 - `/open` shows the same for an account file of your own, read in the browser.
   A file whose account was closed or migrated gets a message that says so.
+- `/break-it` lets anyone try, with the `open` account's hot key, the
+  attacks the validators must refuse ([Break it](#break-it)).
 
 Paying and depositing take a [CIP-30](https://cips.cardano.org/cip/CIP-30)
 wallet extension, such as Lace or Eternl, set to preprod. The page asks the
@@ -462,7 +464,8 @@ The browser never sees the key. It reads the chain through the app's own
 
 - forwards only the requests the pages make: the latest block, the protocol
   parameters, an address's UTxOs, a transaction's outputs, a script, a
-  reward account, and a transaction to submit (the list is in
+  reward account, a transaction to evaluate and a transaction to submit (the
+  list is in
   [`frontend/src/lib/proxy-policy.ts`](frontend/src/lib/proxy-policy.ts),
   with its test), and only to Cardano preprod, whatever `CARDANO_NETWORK`
   says; while a local devnet has `INDEXER_URL` set in `.env`, it forwards
@@ -470,8 +473,8 @@ The browser never sees the key. It reads the chain through the app's own
 - adds the key as a `project_id` header, never in a URL, and refuses to
   follow redirects;
 - takes request bodies of at most 64 KiB;
-- allows each visitor 120 reads and 10 transactions a minute, and all
-  visitors together 1,200 requests a minute. The counts live in the memory of
+- allows each visitor 120 reads and 10 transactions to evaluate or submit a
+  minute, and all visitors together 1,200 requests a minute. The counts live in the memory of
   each server process, so on a host that runs several instances, such as
   Vercel, each instance counts on its own. A visitor is told apart by the
   `x-forwarded-for` header, which Vercel sets and a client elsewhere can
@@ -487,6 +490,51 @@ The browser never sees the key. It reads the chain through the app's own
 then a type check) after the off-chain ones. The component also runs on its
 own once the off-chain package is built (`just build-off-chain`):
 `just -f frontend/Justfile build`, `test`, `dev` and `clean`.
+
+### Break it
+
+`/break-it` treats the hot key of the [`open`](#open) account as public, the
+way a leaked key would be. Each card on the page is one attack from the threat
+model: a payment to an address outside the payees, a payment one lovelace past
+the cap, a second input next to the wallet's, a spend that pays nothing, a
+payroll vesting that starts in 2100 or names the hot key as its `locker`, a
+payment that skips the settlement it makes due, a forged `Sweep`, and a
+deposit signed by someone who is not a funder. **Try it** builds the attack in
+the browser with the off-chain package
+([`off-chain/src/attacks.ts`](off-chain/src/attacks.ts)), has the hot key and
+your wallet sign it, sends it to preprod and shows the validator that refused
+it, what it was checking (the spend of the account's UTxO, or a zero
+withdrawal), the script's hash and the node's answer. The last card, **Pay
+honestly**, sends 1 ADA from the account to its payee with the same key, which
+the validators allow, and which counts against the day's budget.
+
+- Before an attack goes out, the page builds the honest transaction it is a
+  copy of and has the node evaluate it, so that the refusal comes from the one
+  rule the attack breaks. The attack carries twice the honest twin's execution
+  units and is sent without an evaluation of its own: the provider's
+  evaluation of a failing transaction does not name the script, while the
+  node's refusal of a submission does.
+- The hot key's address holds nothing, so your wallet puts up the collateral:
+  its smallest output of 5 ADA or more that holds ADA alone. The node runs the
+  scripts before it accepts a transaction and refuses one whose script fails,
+  so the collateral is not taken. After each refusal the page reads the
+  account's UTxO and your collateral again to show that both are where they
+  were. This is preprod: its ADA has no value.
+- The second-input attack adds one of your wallet's outputs, and the deposit
+  attack has the hot key sign where a funder should.
+- An attack the account's state does not allow says so instead of offering a
+  try. Skipping a settlement needs a payment that brings the fee owed to its
+  threshold, 1 ADA on `open`, which takes about 500 ADA of payments, ten days
+  of its budget.
+- Each try takes 2 of a visitor's 10 evaluations and submissions a minute
+  through the chain proxy, and the forged `Sweep` takes 3, since its honest
+  twin is two transactions.
+
+The hot key is not published yet, so for now the page says so, lists the
+attacks and offers no tries. The end-to-end tests send every one of them to a
+devnet ([Threat model](#threat-model)). Once published, the key will be in
+`deployments/preprod/open-hot-key.json`, and the page offers it for download in
+the format of cardano-cli.
 
 ## Threat model
 
@@ -539,6 +587,10 @@ The attacks are tested at two levels: against the validators' logic in Aiken
 against a node, where a hot key treated as public signs forged transactions
 that the node must reject in the expected script
 ([`attacks.integration.test.ts`](off-chain/src/attacks.integration.test.ts)).
+The forgeries come from [`attacks.ts`](off-chain/src/attacks.ts), which the
+[Break it](#break-it) page runs against the `open` account on preprod; one
+of the end-to-end tests runs every attack with a browser wallet's interface
+putting up the collateral.
 
 ## Limitations
 
@@ -657,9 +709,12 @@ and the employee's claim of it
 
 ### `open`
 
-An account with small budgets, so that its hot key can be made public without
-risking more than a day's budget, always to the team's own payees. That key is
-not public yet.
+An account with small budgets, so that its hot key can be made public: with
+it, anyone can spend at most the budget of each day until the quorum freezes
+the key, and only to the payee and the employee the policy lists, both of
+them the team's own wallets. The key is not public yet.
+[Break it](#break-it) lists what anyone holding it could try, and which
+validator refuses each attempt.
 
 | | |
 |---|---|
@@ -682,8 +737,10 @@ Created by four transactions, the last of which minted the wallet NFT:
 [`3b26b68f…59b0`](https://preprod.cardanoscan.io/transaction/3b26b68f654f3d3951bbb6f2a7624873d87bb855436564c4aa201161ff9959b0).
 Used since: a deposit of TestUSD
 ([`08f2d661…c6e5`](https://preprod.cardanoscan.io/transaction/08f2d661a5f678ed91771604d35cb696a6b1052f3541d12407629eca4ac7c6e5))
-and a `Pay` of 1 ADA to the payee
-([`89fe6600…926a`](https://preprod.cardanoscan.io/transaction/89fe6600154e8521ad1c26295a42f3af7ba357dfce519bb19c734e146f9f926a)).
+and two `Pay`s of 1 ADA to the payee, the second sent by the code behind Break
+it's **Pay honestly**
+([`89fe6600…926a`](https://preprod.cardanoscan.io/transaction/89fe6600154e8521ad1c26295a42f3af7ba357dfce519bb19c734e146f9f926a),
+[`8cba38c7…cc34`](https://preprod.cardanoscan.io/transaction/8cba38c7d907622dafbceaddfbab2de3c8c1765035041b614fea00a5ae75cc34)).
 
 To add funds to an account, use `deposit` (a funder's transaction that runs
 `funded_deposit`); do not send to the wallet address with an ordinary transfer.

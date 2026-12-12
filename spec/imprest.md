@@ -832,6 +832,8 @@ end-to-end tests in [`off-chain/src/`](../off-chain/src/)
 `attacks` the hot key is treated as public: each test forges a transaction with
 it, checks that an honest twin of the forgery passes the node's evaluation, and
 requires the node to reject the forgery in the script that the test names.
+The forgeries come from [`off-chain/src/attacks.ts`](../off-chain/src/attacks.ts),
+which the frontend's Break it page runs too.
 `just test` runs all of them.
 
 Two kinds of gap remain. No test here submits a transaction that L3, L4, L5 or
@@ -987,7 +989,7 @@ The fee terms are `fee_bps`, `fee_address`, `settle_thresholds` and
 `settle_min_lovelace`, parameters of the `budget_policy` instance (§5.4).
 `fee_bps` is in units of 1/`fee_scale`, with `fee_scale = 10_000`; it is at
 most 100 (1 %). Each deployment chooses it, with no default in the builders;
-the planned deployment uses 20 (0.2 %).
+the preprod deployments use 20 (0.2 %).
 
 ### 8.1 Accrual
 

@@ -18,6 +18,7 @@ const ROUTES: readonly Route[] = [
   { method: "GET", path: /^txs\/[0-9a-f]{64}\/utxos$/, query: [] },
   { method: "GET", path: /^scripts\/[0-9a-f]{56}(?:\/cbor|\/json)?$/, query: [] },
   { method: "POST", path: /^tx\/submit$/, query: [] },
+  { method: "POST", path: /^utils\/txs\/evaluate\/utxos$/, query: [] },
 ];
 const SAFE_PATH = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\?[A-Za-z0-9=&]+)?$/;
 const QUERY_VALUE = /^[1-9][0-9]{0,4}$/;
