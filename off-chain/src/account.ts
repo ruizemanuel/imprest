@@ -42,7 +42,6 @@ import {
 } from "@contracts-library/meshjs";
 import {
   type BuiltTx,
-  CachedFetcher,
   certificate,
   core,
   type Data,
@@ -233,7 +232,6 @@ const SWEEP: Data = mConStr1([]);
 const PUBLISH: Data = mConStr0([]);
 const FUND: Data = mConStr0([]);
 const WALLET_OUTPUT = "wallet";
-const INCLUSION_POLL_MS = 2_000;
 
 const networkIdOf = (ctx: Pick<TxContext, "network">): 0 | 1 =>
   networkConfig(ctx.network).networkId === 1 ? 1 : 0;
@@ -1501,22 +1499,45 @@ async function assertFrozen(ctx: TxContext, d: AccountDeployment): Promise<void>
   }
 }
 
+export class InstanceNotPublishedError extends Error {
+  override readonly name = "InstanceNotPublishedError";
+
+  constructor(
+    readonly scriptHash: string,
+    refAddress: string,
+  ) {
+    super(
+      `No output at ${refAddress} holds the reference script of the new budget_policy instance ` +
+        `${scriptHash}: publish it first with publishInstanceTx (publish-instance in the CLI), ` +
+        "and build the swap once that transaction lands",
+    );
+  }
+}
+
+// Whoever pays to the custody address, an output there holding the script under this hash
+// holds this very script, and only the quorum can spend it.
 async function instanceReference(
   ctx: TxContext,
   d: AccountDeployment,
-  script: PlutusScript,
-): Promise<{ reference: UTxO; after: BuiltTx[] }> {
-  const hash = scriptHash(script);
-  const stored = await ctx.provider.fetchAddressUTxOs(d.refAddress);
-  const reference = stored.find((utxo) => utxo.output.scriptHash === hash);
-  if (reference !== undefined) return { reference, after: [] };
-  const { built, refs } = await publishReferenceScripts(ctx, [script], { address: d.refAddress });
-  await built.sign();
-  await built.submit();
-  await built.awaitInclusion({ pollMs: INCLUSION_POLL_MS });
-  CachedFetcher.wrap(ctx.provider).clearVolatile();
-  const [published] = await fetchReferenceUtxos(ctx, refs);
-  return { reference: published!, after: [built] };
+  hash: string,
+): Promise<UTxO | undefined> {
+  const held = (await ctx.provider.fetchAddressUTxOs(d.refAddress)).filter(
+    (utxo) => utxo.output.scriptHash === hash,
+  );
+  return held.find((utxo) => d.retiredRefs.some((ref) => sameRef(ref, utxo.input))) ?? held[0];
+}
+
+export async function publishInstanceTx(
+  ctx: TxContext,
+  d: AccountDeployment,
+  changes: InstanceChanges,
+): Promise<BuiltTx | null> {
+  const budgetParams = { ...d.budgetParams, ...changes };
+  assertParamsValid(budgetParams);
+  const script = budgetPolicyScript(budgetParams);
+  if ((await instanceReference(ctx, d, scriptHash(script))) !== undefined) return null;
+  const { built } = await publishReferenceScripts(ctx, [script], { address: d.refAddress });
+  return built;
 }
 
 export async function buildSwapPolicy(
@@ -1560,11 +1581,14 @@ export async function buildSwapPolicy(
         `reward account holds ${squatted} lovelace, and the ledger refuses to unregister a ` +
         "credential with a balance, so the swap cannot take it over. Sweep it through the new " +
         `instance first: publish that instance's reference script at ${d.refAddress} with ` +
-        "publishReferenceScripts, then call buildSweep on the deployment with the new " +
-        "budgetParams and that output as refs.budgetPolicy",
+        "publishInstanceTx, then call buildSweep on the deployment with the new budgetParams " +
+        "and that output as refs.budgetPolicy",
     );
   }
-  const { reference, after } = await instanceReference(ctx, d, replacement);
+  const reference = await instanceReference(ctx, d, scriptHash(replacement));
+  if (reference === undefined) {
+    throw new InstanceNotPublishedError(scriptHash(replacement), d.refAddress);
+  }
 
   const quorum = quorumCredential(d.quorum);
   const fromLibrary = walletUpdatePermissionsParts({
@@ -1609,7 +1633,7 @@ export async function buildSwapPolicy(
         }),
       ),
     ],
-    { payer: ctx.payer, after },
+    { payer: ctx.payer },
   );
   await assertFresh(ctx, [walletUtxo.input]);
   const retiredRefs = [...d.retiredRefs, currentRef!.input].filter(

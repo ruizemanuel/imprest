@@ -451,10 +451,15 @@ mirror.
 | **Certificates** | Unregistration of the old `budget_policy` (its `publish` handler approves: the script leaves the wallet, L6); registration of the new one with its `Publish` redeemer (I11). If someone registered the new credential beforehand, the builder puts an unregistration and a registration of it in this same transaction (§9.8). |
 | **Authorization** | Quorum. |
 
-The builder first publishes the new instance's reference script at the
-reference address, in a transaction its payer signs alone, unless an output
-there already holds that script; the `UpdatePermissions` then runs the wallet
-and both instances from reference inputs. Before it publishes, the builder
+The swap takes two transactions. The first publishes the new instance's
+reference script at the reference address, and its payer signs it alone; it
+needs no quorum, since only the quorum can spend what lands at that address.
+An output there that already holds a script under the new instance's hash holds
+that very script, whoever paid it in, so the publication is skipped when one
+exists, and a retired reference of the account is reused first. The second is
+the `UpdatePermissions`, which runs the wallet and both instances from
+reference inputs; its builder publishes nothing, and refuses to build until the
+new instance's reference script is at the reference address. The builder
 refuses the change unless the account is frozen (the account Settings'
 `current` is `{ members: [FROZEN_KEY], threshold: 1 }`), since the new instance
 starts with an empty `spent`; while the old instance's reward account holds
@@ -486,7 +491,8 @@ output, topped up to the output's min-UTxO when the balance is smaller.
 any `budget_policy` instance of the account, including one not swapped in yet
 (§6.7). The builder sweeps the instance that its deployment names, from that
 instance's reference script; for an instance not swapped in yet, the caller
-first publishes its reference script at the reference address.
+first publishes its reference script at the reference address, with the same
+publication transaction the swap starts with.
 
 ### 6.9 Close (the quorum)
 

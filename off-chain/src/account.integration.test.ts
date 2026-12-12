@@ -43,12 +43,15 @@ import {
   type CreateAccountInput,
   fetchAccountState,
   freezeConfig,
+  type InstanceChanges,
+  InstanceNotPublishedError,
   payrollPayment,
   planAccount,
   prepareMigrationTxs,
   proposeAccountConfig,
   proposePolicy,
   proposePolicyUnchecked,
+  publishInstanceTx,
   type SettingsProposal,
   submitAccountTx,
   totalValue,
@@ -979,6 +982,12 @@ const settingsNfts = (d: AccountDeployment) =>
       return received - spent;
     }
 
+    async function publishInstance(changes: InstanceChanges) {
+      const built = await publishInstanceTx(owning, d, changes);
+      await submit(await signInTurn(built!.tx, [owner.wallet]));
+      expect(await publishInstanceTx(owning, d, changes)).toBeNull();
+    }
+
     async function swapLanded(next: AccountDeployment, walletBefore: UTxO) {
       const { walletUtxo, state } = await fetchAccountState(ctx, next);
       expect(state).toEqual(EMPTY_STATE);
@@ -1025,6 +1034,10 @@ const settingsNfts = (d: AccountDeployment) =>
       const { walletUtxo } = await fetchAccountState(ctx, d);
       const original = structuredClone(d);
 
+      await expect(buildSwapPolicy(owning, d, { interval: WEEK })).rejects.toBeInstanceOf(
+        InstanceNotPublishedError,
+      );
+      await publishInstance({ interval: WEEK });
       const { unsignedTx, next } = await buildSwapPolicy(owning, d, { interval: WEEK });
       expect(d).toEqual(original);
       expect(next.budgetParams).toEqual({ ...d.budgetParams, interval: WEEK });
@@ -1061,6 +1074,7 @@ const settingsNfts = (d: AccountDeployment) =>
       await submit(await signInTurn(squat.tx, [outsider]));
       expect(await registered(target)).toBe(true);
 
+      await publishInstance(changes);
       const { unsignedTx, next } = await buildSwapPolicy(owning, d, changes);
       expect(budgetHash(next)).toBe(target);
       expect(attachedScripts(unsignedTx)).toBe(0);

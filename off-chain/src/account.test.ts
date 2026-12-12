@@ -56,6 +56,7 @@ import {
   freezeConfig,
   FROZEN_KEY,
   type InstanceChanges,
+  InstanceNotPublishedError,
   isFrozen,
   MIN_PAY_WINDOW_MS,
   MIN_START_MARGIN_MS,
@@ -66,6 +67,7 @@ import {
   PreregisteredError,
   proposeAccountConfig,
   proposePolicy,
+  publishInstanceTx,
   RECOMMENDED_START_MARGIN_MS,
   type RefName,
   RewardsPendingError,
@@ -1492,7 +1494,7 @@ describe("instance changes and sweeps built offline", () => {
     );
   }, 120_000);
 
-  it("buildSwapPolicy refuses parameters that params_valid rejects before it submits the publication of the new instance", async () => {
+  it("publishInstanceTx and buildSwapPolicy refuse parameters that params_valid rejects", async () => {
     const { ledger, ctx, d } = await liveAccount();
     const refused: [InstanceChanges, ParamsField][] = [
       [{ interval: 0 }, "interval"],
@@ -1502,16 +1504,49 @@ describe("instance changes and sweeps built offline", () => {
       [{ feeAddress: vestingScriptAddress(0) }, "feeAddress"],
     ];
     for (const [changes, field] of refused) {
-      const error = await buildSwapPolicy(ctx, d, changes).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(ParamsInvalidError);
-      expect((error as ParamsInvalidError).field).toBe(field);
+      for (const build of [publishInstanceTx, buildSwapPolicy]) {
+        const error = await build(ctx, d, changes).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(ParamsInvalidError);
+        expect((error as ParamsInvalidError).field).toBe(field);
+      }
     }
     expect(ledger.submitted).toEqual([]);
+  }, 120_000);
 
-    await expect(buildSwapPolicy(ctx, d, { interval: WEEK })).rejects.toMatchObject({
-      code: "CANNOT_OBSERVE",
-    });
-    expect(ledger.submitted).toHaveLength(1);
+  it("buildSwapPolicy publishes nothing, and names publishInstanceTx until the new instance is at the reference address", async () => {
+    const { ledger, ctx, d } = await liveAccount();
+    const replacement = budgetPolicyScript({ ...d.budgetParams, interval: WEEK });
+    const unpublished = await buildSwapPolicy(ctx, d, { interval: WEEK }).catch((e: unknown) => e);
+    expect(unpublished).toBeInstanceOf(InstanceNotPublishedError);
+    expect((unpublished as Error).message).toContain(scriptHash(replacement));
+    expect((unpublished as Error).message).toContain("publishInstanceTx");
+
+    const publication = await publishInstanceTx(ctx, d, { interval: WEEK });
+    const held = core
+      .deserializeTx(publication!.tx)
+      .body()
+      .outputs()
+      .filter((o) => o.address().toBech32() === d.refAddress);
+    expect(held.map((o) => o.scriptRef()?.hash())).toEqual([scriptHash(replacement)]);
+    expect(ledger.submitted).toEqual([]);
+
+    ledger.utxos.push(
+      toMeshUtxo({
+        ...PUBLISHED,
+        address: d.refAddress,
+        value: { lovelace: 30n * ONE_ADA },
+        script: {
+          type: "plutus",
+          version: "V3",
+          code: replacement.code,
+          hash: scriptHash(replacement),
+        },
+      }),
+    );
+    expect(await publishInstanceTx(ctx, d, { interval: WEEK })).toBeNull();
+    const { next } = await buildSwapPolicy(ctx, d, { interval: WEEK });
+    expect(next.refs.budgetPolicy).toEqual(PUBLISHED);
+    expect(ledger.submitted).toEqual([]);
   }, 120_000);
 
   it("buildSwapPolicy refuses a pre-registered new credential with rewards, before it publishes the new instance", async () => {
