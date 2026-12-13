@@ -11,6 +11,7 @@ const header =
   'import type { Blueprint } from "./blueprint.js";\n\n';
 
 let body;
+let done;
 if (existsSync(blueprintPath)) {
   const blueprint = JSON.parse(readFileSync(blueprintPath, "utf-8"));
   body = `export const bundledBlueprint: Blueprint | null = ${JSON.stringify(
@@ -18,11 +19,14 @@ if (existsSync(blueprintPath)) {
     null,
     2,
   )};\n`;
-  console.log(`Bundled ${blueprint.validators?.length ?? 0} validators from blueprint.`);
+  done = `Bundled ${blueprint.validators?.length ?? 0} validators from blueprint.`;
 } else {
   body = "export const bundledBlueprint: Blueprint | null = null;\n";
-  console.log("No blueprint found; emitted a null placeholder.");
+  done = "No blueprint found; emitted a null placeholder.";
 }
 
-mkdirSync(dirname(outPath), { recursive: true });
-writeFileSync(outPath, header + body);
+if (!existsSync(outPath) || readFileSync(outPath, "utf-8") !== header + body) {
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, header + body);
+  console.log(done);
+}
