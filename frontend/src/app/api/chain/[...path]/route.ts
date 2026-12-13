@@ -30,8 +30,7 @@ type Env = Record<string, string | undefined>;
 
 let shared: { file: string; mtimeMs: number; seam: Env } | undefined;
 
-// The devnet's dev recipe writes INDEXER_URL into this file while the server may be running,
-// so the file is parsed again whenever it changes.
+// The devnet's dev recipe writes INDEXER_URL into this file while the server may be running.
 function connectionEnv(): Env {
   const file = path.resolve(process.cwd(), "..", ".env");
   const mtimeMs = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
