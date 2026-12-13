@@ -89,6 +89,7 @@ export type TxSummary = {
   requiredSigners: string[];
   fee: bigint;
   settingsChanges: SettingsChange[];
+  settingsLaunched: boolean;
   closeCheck?: CloseCheck;
 };
 
@@ -414,9 +415,11 @@ export function describeTx(
   });
   const settingsChange = settingsChanges.length === 1 ? settingsChanges[0] : undefined;
   const walletNft = d.wallet.scriptHash + d.wallet.tokenName;
-  const settingsBurned = [d.accountSettings.scriptHash, d.policySettings.scriptHash].some(
-    (policy) => minted.get(policy + SETTINGS_TOKEN_NAME) === -1n,
+  const settingsTokens = [d.accountSettings.scriptHash, d.policySettings.scriptHash].map((policy) =>
+    minted.get(policy + SETTINGS_TOKEN_NAME),
   );
+  const settingsBurned = settingsTokens.some((n) => n === -1n);
+  const settingsLaunched = settingsTokens.every((n) => n === 1n);
   const ownRefs = new Set(
     [
       ...Object.entries(d.refs).flatMap(([name, ref]) => (name === "vesting" || !ref ? [] : [ref])),
@@ -527,6 +530,7 @@ export function describeTx(
     requiredSigners,
     fee: body.fee(),
     settingsChanges,
+    settingsLaunched,
     ...(action === "close" ? { closeCheck: closeCheckOf(inputs, outputs, minted) } : {}),
   };
 }
@@ -608,9 +612,6 @@ function policyLines(c: PolicyConfig): string[] {
   ];
 }
 
-const launchesSettings = ({ asset, amount }: AssetAmount) =>
-  asset.assetName === SETTINGS_TOKEN_NAME && amount === 1n;
-
 function headline(s: TxSummary): string {
   const change = s.settingsChanges.length === 1 ? s.settingsChanges[0] : undefined;
   switch (s.action) {
@@ -656,7 +657,7 @@ function headline(s: TxSummary): string {
         );
       }
       if (s.settingsChanges.length < 2) return "A transaction the account file does not describe";
-      return s.minted.filter(launchesSettings).length === 2
+      return s.settingsLaunched
         ? "Launch both Settings of the account, as its creation or a migration does"
         : "A transaction that changes both Settings at once, which no builder of this account makes";
   }

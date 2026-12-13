@@ -1,5 +1,15 @@
 import { SETTINGS_TOKEN_NAME, settingsDatumToData, walletConfigToData } from "@contracts-library/meshjs";
-import { core, deserializeAddress, MeshWallet, output, spend, TxBuilder } from "@meshsdk/core";
+import {
+  core,
+  deserializeAddress,
+  MeshWallet,
+  mint,
+  type NativeScript,
+  output,
+  resolveNativeScriptHash,
+  spend,
+  TxBuilder,
+} from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { createAccountTxs, planAccount } from "./account.js";
@@ -121,36 +131,55 @@ describe("a quorum transaction described from its bytes and the account file", (
     expect(text).toMatch(new RegExp(`^ {2}spend {7}${settingsRef}  settings  ${account.address}  \\d+(\\.\\d+)? ADA, `, "m"));
   }, 120_000);
 
-  it("shows each Settings change of a transaction that changes both, and says no builder makes it", async () => {
+  it("shows each Settings change of a transaction that changes both, and says no builder makes it, though it mints Settings tokens of other policies", async () => {
     const { ctx, d, account, policy, config } = await freezeProposal();
     const datum = (current: Parameters<typeof settingsDatumToData>[0]["current"], next: typeof current) => ({
       type: "inline" as const,
       data: settingsDatumToData({ current, next, nextApply: START }),
     });
-    const both = await new TxBuilder({ network: ctx.network, provider: ctx.provider }).build(
-      [
-        output({
-          address: account.address,
-          value: { lovelace: 5_000_000n },
-          datum: datum(walletConfigToData(ACTIVE_CONFIG), walletConfigToData(freezeConfig())),
-        }),
-        output({
-          address: policy.address,
-          value: { lovelace: 5_000_000n },
-          datum: datum(policyConfigToData(config), policyConfigToData(config)),
-        }),
-      ],
-      { payer: ctx.payer },
-    );
+    const changingBoth = (minted: NativeScript[]) =>
+      new TxBuilder({ network: ctx.network, provider: ctx.provider }).build(
+        [
+          minted.map((script) => mint.native({ script, assets: { [SETTINGS_TOKEN_NAME]: 1n } })),
+          output({
+            address: account.address,
+            value: { lovelace: 5_000_000n },
+            datum: datum(walletConfigToData(ACTIVE_CONFIG), walletConfigToData(freezeConfig())),
+          }),
+          output({
+            address: policy.address,
+            value: { lovelace: 5_000_000n },
+            datum: datum(policyConfigToData(config), policyConfigToData(config)),
+          }),
+        ],
+        { payer: ctx.payer },
+      );
+    const both = await changingBoth([]);
 
     const summary = describeTx(both.tx, d);
     expect(summary.action).toBe("other");
+    expect(summary.settingsLaunched).toBe(false);
     expect(summary.settingsChanges.map(({ settings }) => settings)).toEqual(["account", "policy"]);
     expect(summary.settingsChanges[0]).toEqual({ settings: "account", current: ACTIVE_CONFIG, next: freezeConfig() });
+    const noBuilder = /^A transaction that changes both Settings at once, which no builder of this account makes\.$/m;
     const text = formatTxSummary(summary);
-    expect(text).toMatch(/^A transaction that changes both Settings at once, which no builder of this account makes\.$/m);
+    expect(text).toMatch(noBuilder);
     expect(text).toContain("Proposed: frozen, no key can pay.");
     expect(text).toContain("Proposed policy:");
+
+    const foreign: NativeScript[] = ["c1", "c2"].map((byte) => ({ type: "sig", keyHash: byte.repeat(28) }));
+    const crafted = describeTx((await changingBoth(foreign)).tx, d);
+    expect(crafted.minted).toHaveLength(2);
+    expect(crafted.minted).toEqual(
+      expect.arrayContaining(
+        foreign.map((script) => ({
+          asset: { policyId: resolveNativeScriptHash(script), assetName: SETTINGS_TOKEN_NAME },
+          amount: 1n,
+        })),
+      ),
+    );
+    expect(crafted.settingsLaunched).toBe(false);
+    expect(formatTxSummary(crafted)).toMatch(noBuilder);
   }, 120_000);
 
   it("says a close sends everything to the quorum only when the quorum's outputs hold what it spends", async () => {
@@ -211,6 +240,7 @@ describe("a quorum transaction described from its bytes and the account file", (
     const d = await planAccount(ctx, input);
     const summaries = (await createAccountTxs(ctx, d, input)).map((tx) => describeTx(tx, d));
     const launch = summaries.find(({ settingsChanges }) => settingsChanges.length === 2)!;
+    expect(launch.settingsLaunched).toBe(true);
     expect(launch.minted.map(({ asset, amount }) => [asset.policyId, amount])).toEqual(
       expect.arrayContaining([
         [d.accountSettings.scriptHash, 1n],
