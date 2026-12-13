@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
 
@@ -28,10 +28,18 @@ const limiter = new RateLimiter(PROXY_LIMITS);
 
 type Env = Record<string, string | undefined>;
 
+let shared: { file: string; mtimeMs: number; seam: Env } | undefined;
+
+// The devnet's dev recipe writes INDEXER_URL into this file while the server may be running,
+// so the file is parsed again whenever it changes.
 function connectionEnv(): Env {
-  const shared = path.resolve(process.cwd(), "..", ".env");
-  const seam = existsSync(shared) ? parseEnv(readFileSync(shared, "utf8")) : {};
-  return { ...seam, ...process.env };
+  const file = path.resolve(process.cwd(), "..", ".env");
+  const mtimeMs = statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  if (mtimeMs === undefined) shared = undefined;
+  else if (shared?.file !== file || shared.mtimeMs !== mtimeMs) {
+    shared = { file, mtimeMs, seam: parseEnv(readFileSync(file, "utf8")) };
+  }
+  return { ...shared?.seam, ...process.env };
 }
 
 // Vercel sets x-forwarded-for itself. Elsewhere a client can forge it to get a

@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GET, POST } from "./route";
@@ -149,6 +153,33 @@ describe("chain proxy route", () => {
     expect(misread.status).toBe(503);
     expect(await misread.json()).toMatchObject({ status_code: 503, error: "Service Unavailable" });
     log.mockRestore();
+  });
+
+  it("follows the INDEXER_URL a devnet writes into the root .env while the server runs", async () => {
+    const root = mkdtempSync(join(tmpdir(), "imprest-env-"));
+    const app = join(root, "frontend");
+    mkdirSync(app);
+    vi.spyOn(process, "cwd").mockReturnValue(app);
+    vi.stubEnv("INDEXER_URL", undefined);
+    const upstreamFetch = vi.fn(async (_url: string, _init?: RequestInit) => json({ time: 1 }));
+    vi.stubGlobal("fetch", upstreamFetch);
+    const urlNow = async () => {
+      await GET(call("blocks/latest"));
+      return upstreamFetch.mock.calls.at(-1)![0];
+    };
+    try {
+      expect(await urlNow()).toBe(`https://${HOST}/api/v0/blocks/latest`);
+      writeFileSync(join(root, ".env"), "INDEXER_URL=http://localhost:8080/api/v1\n");
+      expect(await urlNow()).toBe("http://localhost:8080/api/v1/blocks/latest");
+      writeFileSync(join(root, ".env"), "INDEXER_URL=http://localhost:9090/api/v1\n");
+      utimesSync(join(root, ".env"), new Date(), new Date(Date.now() + 60_000));
+      expect(await urlNow()).toBe("http://localhost:9090/api/v1/blocks/latest");
+      rmSync(join(root, ".env"));
+      expect(await urlNow()).toBe(`https://${HOST}/api/v0/blocks/latest`);
+    } finally {
+      vi.mocked(process.cwd).mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("forwards a submission's content type and refuses a body over 64 KiB", async () => {
