@@ -10,7 +10,7 @@ import {
   type UTxO,
 } from "@meshsdk/core";
 
-import type { TxContext } from "./chain.js";
+import { isNotFound, type TxContext } from "./chain.js";
 import { scriptStoreAddress } from "./scripts.js";
 
 export type PublishOptions = Pick<BuildOptions, "after" | "canSelect"> & { address?: string };
@@ -44,7 +44,11 @@ export async function fetchReferenceUtxos(
 ): Promise<UTxO[]> {
   const byTx = new Map<string, UTxO[]>();
   for (const { txHash } of refs) {
-    if (!byTx.has(txHash)) byTx.set(txHash, await ctx.provider.fetchUTxOs(txHash));
+    if (byTx.has(txHash)) continue;
+    const outputs = await ctx.provider
+      .fetchUTxOs(txHash)
+      .catch((error: unknown) => (isNotFound(error) ? [] : Promise.reject(error)));
+    byTx.set(txHash, outputs);
   }
   return refs.map(({ txHash, outputIndex }) => {
     const utxo = byTx.get(txHash)?.find((u) => u.input.outputIndex === outputIndex);

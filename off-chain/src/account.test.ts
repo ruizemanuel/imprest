@@ -850,7 +850,7 @@ describe("the linear_vesting reference found from a hint", () => {
     );
   }, 120_000);
 
-  it("refuses a vesting hint that points at an output without linear_vesting, or at none", async () => {
+  it("refuses a vesting hint that points at an output without linear_vesting, or at none, as Blockfrost answers 404 for one", async () => {
     const { ctx, input, d, locked } = await hinted();
     await expect(createAccountTxs(ctx, d, input, { vestingRef: ELSEWHERE })).rejects.toThrow(
       notVesting,
@@ -861,9 +861,16 @@ describe("the linear_vesting reference found from a hint", () => {
       buildClaim(ctx, locked, ctx.payer, at, { vestingRef: ELSEWHERE }),
     ).rejects.toThrow(notVesting);
     const missing = { txHash: "e7".repeat(32), outputIndex: 0 };
-    await expect(buildClaim(ctx, locked, ctx.payer, at, { vestingRef: missing })).rejects.toThrow(
-      `Reference script UTxO ${missing.txHash}#0 not found on chain`,
-    );
+    const notFound = `Reference script UTxO ${missing.txHash}#0 not found on chain`;
+    await expect(buildClaim(ctx, locked, ctx.payer, at, { vestingRef: missing })).rejects.toThrow(notFound);
+    const fetchUTxOs = ctx.provider.fetchUTxOs.bind(ctx.provider);
+    Object.assign(ctx.provider, {
+      fetchUTxOs: async (hash: string, index?: number) =>
+        hash === missing.txHash
+          ? Promise.reject(JSON.stringify({ data: { status_code: 404 }, headers: {}, status: 404 }))
+          : fetchUTxOs(hash, index),
+    });
+    await expect(buildClaim(ctx, locked, ctx.payer, at, { vestingRef: missing })).rejects.toThrow(notFound);
   }, 120_000);
 
   it("buildCancel refuses an account whose vesting reference does not hold linear_vesting", async () => {

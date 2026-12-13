@@ -4,8 +4,11 @@ import { join } from "node:path";
 
 import { afterAll, describe, expect, it } from "vitest";
 
+import { planAccount } from "./account.js";
 import { parseAmount, parseDuration, parseOutRef, parsePayee, runCommand } from "./commands.js";
+import { saveDeployment } from "./node.js";
 import { ADA, ADDRESSES, USDM } from "./testing/fixture.js";
+import { offlineAccount } from "./testing/offline.js";
 
 const USDM_UNIT = USDM.policyId + USDM.assetName;
 const TX_HASH = "ab".repeat(32);
@@ -76,6 +79,22 @@ describe("the commands that refuse before reaching the chain", () => {
       await expect(runCommand("claim", args)).rejects.toThrow(
         "Give exactly one of --account <account.json> or --vesting-ref <tx hash>#<index>",
       );
+    }
+  });
+
+  it("refuses a claim from an account file that names no vesting reference, before it lists script_store", async () => {
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const account = join(dir, "no-vesting.json");
+    saveDeployment(await planAccount(ctx, input), account);
+    const args = ["--vesting", `${TX_HASH}#0`, "--employee", join(dir, "employee.seed"), "--account", account];
+    await expect(runCommand("claim", args)).rejects.toThrow(
+      `${account} names no linear_vesting reference script: give --vesting-ref <tx hash>#<index> instead`,
+    );
+  }, 60_000);
+
+  it("knows no command by the name of an object's built-in property", async () => {
+    for (const name of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+      await expect(runCommand(name, [])).resolves.toBe(false);
     }
   });
 

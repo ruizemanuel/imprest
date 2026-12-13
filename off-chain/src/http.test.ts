@@ -146,6 +146,14 @@ describe("an error shown to a person", () => {
     expect(describeError("not json")).toBe("not json");
   });
 
+  it("describes an error that JSON cannot hold instead of throwing", () => {
+    const circular: { message: string; self?: unknown } = { message: "socket hang up" };
+    circular.self = circular;
+    expect(describeError(circular)).toBe("socket hang up");
+    expect(describeError({ amount: 5n })).toBe("[object Object]");
+    expect(describeError(undefined)).toBe("undefined");
+  });
+
   it("reads the HTTP status of an error, and none from one that never got an answer", async () => {
     const { provider } = await indexer((_n, res) => answer(res, 403, { status_code: 403 }));
     expect(httpStatus(await provider.fetchUTxOs("ab".repeat(32)).catch((e: unknown) => e))).toBe(

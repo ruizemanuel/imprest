@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
 
 import { MeshWallet, type YaciProvider } from "@meshsdk/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -56,6 +59,102 @@ function cli(
 const succeeded = (run: Run) => expect(run.code, `${run.stdout}\n${run.stderr}`).toBe(0);
 
 const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ?? []);
+
+describe("the CLI's errors", () => {
+  let dir: string;
+  let proxy: Server;
+  let proxyUrl: string;
+  const tunnels: string[] = [];
+  const file = (name: string) => join(dir, name);
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "imprest-cli-errors-"));
+    proxy = createServer();
+    proxy.on("connect", (request: IncomingMessage, socket: Duplex) => {
+      tunnels.push(request.url ?? "");
+      const body = JSON.stringify({
+        status_code: 400,
+        error: "Bad Request",
+        message: `No route to ${request.url}`,
+      });
+      socket.end(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n" +
+          `Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+      );
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise((resolve) => proxy.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("never prints a seed phrase or the provider's key, though the provider's answer repeats its host", async () => {
+    const seedFile = (words: string[]) => {
+      writeFileSync(file("phrase.seed"), `${words.join(" ")}\n`, { mode: 0o600 });
+      return file("phrase.seed");
+    };
+    const phrase = seedFile(MeshWallet.brew() as string[]);
+    const claim = [
+      "claim",
+      "--vesting",
+      `${"ab".repeat(32)}#0`,
+      "--employee",
+      phrase,
+      "--vesting-ref",
+      `${"cd".repeat(32)}#0`,
+    ];
+    const commands = [
+      claim,
+      ["create", "--input", phrase, "--out", file("phrase.json"), "--payer", phrase],
+      ["deposit", "--account", phrase, "--funder", phrase, "ada=1"],
+    ];
+    const keys = ["dmtr_fake123", "blockfrostFAKEkey12345"];
+    const away = {
+      INDEXER_URL: "",
+      CARDANO_NETWORK: "preview",
+      https_proxy: proxyUrl,
+      HTTPS_PROXY: proxyUrl,
+      no_proxy: "",
+      NO_PROXY: "",
+    };
+    const vocabulary = new Set<string>();
+    for (const args of commands) {
+      const first = await cli(args, { env: { ...away, DEMETER_API_KEY: keys[0]! } });
+      expect(first.code).toBe(1);
+      for (const word of wordsOf(first.stdout + first.stderr)) vocabulary.add(word);
+    }
+
+    // A seed word can also be an ordinary word of the error, so the phrase is drawn to avoid
+    // every word the same commands printed before.
+    let words: string[];
+    do words = MeshWallet.brew() as string[];
+    while (words.some((word) => vocabulary.has(word)));
+    seedFile(words);
+
+    for (const key of keys) {
+      tunnels.length = 0;
+      for (const args of commands) {
+        const run = await cli(args, { env: { ...away, DEMETER_API_KEY: key } });
+        expect(run.code).toBe(1);
+        expect(run.stderr).not.toBe("");
+        const printed = run.stdout + run.stderr;
+        expect(printed.toLowerCase()).not.toContain(key.toLowerCase());
+        expect(words.filter((word) => wordsOf(printed).has(word))).toEqual([]);
+        if (args === claim) {
+          expect(printed).toContain("HTTP 400: No route to ***.cardano-preview.blockfrost-m1.demeter.run:443");
+        }
+      }
+      expect(tunnels.length).toBeGreaterThan(0);
+      expect(new Set(tunnels)).toEqual(
+        new Set([`${key.toLowerCase()}.cardano-preview.blockfrost-m1.demeter.run:443`]),
+      );
+    }
+    expect(existsSync(file("phrase.json"))).toBe(false);
+  }, 300_000);
+});
 
 (canRunDevnet ? describe : describe.skip)("the CLI on a Yaci devnet", () => {
   let provider: YaciProvider;
@@ -269,50 +368,6 @@ const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[a-z]+/g) ??
     expect(run.stderr).toContain(`${unbudgeted} has no budget in the policy`);
     expect(run.stdout).not.toMatch(/landed/);
   }, 120_000);
-
-  it("never prints a seed phrase or the provider's key", async () => {
-    const phrase = await seedFile("phrase.seed", MeshWallet.brew() as string[]);
-    const commands = [
-      [
-        "claim",
-        "--vesting",
-        `${"ab".repeat(32)}#0`,
-        "--employee",
-        phrase,
-        "--vesting-ref",
-        `${"cd".repeat(32)}#0`,
-      ],
-      ["create", "--input", phrase, "--out", file("phrase.json"), "--payer", phrase],
-      ["deposit", "--account", phrase, "--funder", phrase, "ada=1"],
-    ];
-    const keys = ["dmtr_fake123", "blockfrostFAKEkey12345"];
-    const away = { INDEXER_URL: "", CARDANO_NETWORK: "preview" };
-    const vocabulary = new Set<string>();
-    for (const args of commands) {
-      const first = await cli(args, { env: { ...away, DEMETER_API_KEY: keys[0]! } });
-      expect(first.code).toBe(1);
-      for (const word of wordsOf(first.stdout + first.stderr)) vocabulary.add(word);
-    }
-
-    // A seed word can also be an ordinary word of the error, so the phrase is drawn to avoid
-    // every word the same commands printed before.
-    let words: string[];
-    do words = MeshWallet.brew() as string[];
-    while (words.some((word) => vocabulary.has(word)));
-    await seedFile("phrase.seed", words);
-
-    for (const key of keys) {
-      for (const args of commands) {
-        const run = await cli(args, { env: { ...away, DEMETER_API_KEY: key } });
-        expect(run.code).toBe(1);
-        expect(run.stderr).not.toBe("");
-        const printed = run.stdout + run.stderr;
-        expect(printed).not.toContain(key);
-        expect(words.filter((word) => wordsOf(printed).has(word))).toEqual([]);
-      }
-    }
-    expect(existsSync(file("phrase.json"))).toBe(false);
-  }, 300_000);
 
   const applyAfterIn = (stdout: string) =>
     Date.parse(/It applies from (\S+): run/.exec(stdout)![1]!);

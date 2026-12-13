@@ -505,6 +505,16 @@ const SPECS: Record<string, Spec> = {
       }
       const employeePath = required(values, "employee");
       const hinted = hint === undefined ? undefined : parseOutRef(hint);
+      if (account !== undefined) {
+        const named = loadDeployment(account);
+        if (named === null) throw new Error(`No account file at ${account}`);
+        if (named.refs.vesting === undefined) {
+          throw new Error(
+            `${account} names no linear_vesting reference script: give --vesting-ref ` +
+              "<tx hash>#<index> instead",
+          );
+        }
+      }
       const s = await session();
       const vestingRef = account === undefined ? hinted : accountAt(account, s.env).refs.vesting;
       const employee = await walletAt(s, employeePath);
@@ -1070,8 +1080,8 @@ export const COMMANDS: [name: string, summary: string][] = Object.entries(SPECS)
 );
 
 export async function runCommand(name: string, args: string[]): Promise<boolean> {
-  const spec = SPECS[name];
-  if (spec === undefined) return false;
+  if (!Object.hasOwn(SPECS, name)) return false;
+  const spec = SPECS[name]!;
   const { values, positionals } = parseArgs({
     args,
     options: { ...spec.options, help: { type: "boolean", short: "h" } },

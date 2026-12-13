@@ -112,13 +112,19 @@ export function httpStatus(error: unknown): number | undefined {
 }
 
 // Mesh's providers throw the JSON text of an HTTP error, response headers included.
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    const said = (error as { message?: unknown }).message;
+    return typeof said === "string" ? said : String(error);
+  }
+}
+
 export function describeError(error: unknown): string {
-  const text =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : (JSON.stringify(error) ?? String(error));
+  const text = errorText(error);
   const parsed = jsonOf(text);
   if (typeof parsed !== "object" || parsed === null) return text;
   const { status, data, message } = parsed as Record<string, unknown>;
