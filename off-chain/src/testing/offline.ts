@@ -81,7 +81,7 @@ export function offlineLedger() {
       const account = /^accounts\/(.+)$/.exec(url)?.[1];
       if (account === undefined) throw new Error(`unexpected GET ${url}`);
       if (!registered.has(account)) throw JSON.stringify({ status: 404 });
-      return { active: true };
+      return { stake_address: account, active: false, registered: true, active_epoch: 0, pool_id: null };
     },
   };
   return {

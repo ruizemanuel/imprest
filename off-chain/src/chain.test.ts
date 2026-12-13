@@ -6,7 +6,12 @@ import type { ChainProvider } from "./node.js";
 const STAKE = "stake_test17z7k7fkweutqgu23t56hy0tvfrh0z7n5w25gcydcxnapt8szckhg4";
 
 const providerAnswering = (answer: () => unknown) =>
-  ({ get: async () => answer() }) as unknown as ChainProvider;
+  ({
+    get: async (url: string) => {
+      if (url !== `accounts/${STAKE}`) throw new Error(`unexpected GET ${url}`);
+      return answer();
+    },
+  }) as unknown as ChainProvider;
 
 const registered = (answer: () => unknown) =>
   isRegistered({ provider: providerAnswering(answer) }, STAKE);

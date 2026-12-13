@@ -235,6 +235,11 @@ describe("a quorum member signing in a CIP-30 wallet", () => {
     await expect(
       signAsMember(cip30Of(other.wallet), markedInvalid(built.tx), quorum, { resolved, spendOwn: true }),
     ).rejects.toBeInstanceOf(MarkedInvalidError);
+
+    const declined = { ...cip30Of(third.wallet), signTx: async () => "a0" };
+    await expect(signAsMember(declined, built.tx, quorum, { resolved })).rejects.toThrow(
+      `The wallet did not sign with the key ${third.key}, so the transaction still lacks its signature`,
+    );
   });
 
   type Body = ReturnType<core.Transaction["toCore"]>["body"];

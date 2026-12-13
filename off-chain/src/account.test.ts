@@ -1493,6 +1493,19 @@ describe("instance changes and sweeps built offline", () => {
     expect(next.retiredRefs).not.toContainEqual(next.refs.budgetPolicy);
   }, 120_000);
 
+  it("buildSwapPolicy prefers the retired reference of an instance to another output at the reference address that holds the same script", async () => {
+    const { ledger, ctx, d } = await liveAccount({ published: { interval: WEEK } });
+    const published = ledger.utxos.find(({ input }) => input.txHash === PUBLISHED.txHash)!;
+    const orphan = outRef("d8");
+    ledger.utxos.unshift({ ...published, input: orphan });
+    d.retiredRefs = [PUBLISHED];
+    const { next } = await buildSwapPolicy(ctx, d, { interval: WEEK });
+    expect(next.refs.budgetPolicy).toEqual(PUBLISHED);
+    expect(next.retiredRefs).toEqual([outRef("d2")]);
+    d.retiredRefs = [];
+    expect((await buildSwapPolicy(ctx, d, { interval: WEEK })).next.refs.budgetPolicy).toEqual(orphan);
+  }, 120_000);
+
   it("buildSwapPolicy pays the quorum's withdrawn rewards to the quorum's address and keeps the wallet's value", async () => {
     const { ledger, ctx, d } = await liveAccount({ published: { interval: WEEK } });
     const quorumAccount = quorumRewardAddress(QUORUM, 0);

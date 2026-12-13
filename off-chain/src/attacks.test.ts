@@ -1,24 +1,30 @@
 import { readFileSync } from "node:fs";
 
+import { walletDatumToData } from "@contracts-library/meshjs";
+import { MeshWallet, serializeData, toMeshUtxo } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { amountsOf } from "./account.js";
+import { accountScripts, amountsOf } from "./account.js";
 import { budgetLeft, periodEnd } from "./accounting.js";
 import {
+  type AttackContext,
   ATTACKS,
   type AttackId,
   attackAvailable,
   ForgeryRefusedError,
   rejectionOf,
+  runAttack,
   tryFailure,
   TwinRefusedError,
 } from "./attacks.js";
-import type { PolicyConfig, PolicyState } from "./data.js";
+import { EMPTY_STATE, type PolicyConfig, type PolicyState, policyStateToData } from "./data.js";
 import { accountFromJson } from "./deployment.js";
 import { freezeConfig } from "./governance.js";
+import type { ChainProvider } from "./node.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
 import type { AccountStatus } from "./status.js";
 import { ADA } from "./testing/fixture.js";
+import { governedAccount, type Ledger } from "./testing/offline.js";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const OPEN = accountFromJson(read("../../deployments/preprod/open.json"));
@@ -175,6 +181,9 @@ describe("the attack catalog", () => {
     );
     const overLimit = answer(429, "The chain proxy is over its limit for this visitor");
     const lost = JSON.stringify({ code: "ECONNABORTED", message: "timeout of 60000ms exceeded" });
+    const keyRefused = answer(403, "The chain provider refused the proxy's key");
+    const noRoute = answer(404, "Not Found");
+    const noFailure = JSON.stringify(JSON.stringify({ result: [{ validator: "spend:0", budget: {} }] }));
 
     for (const refused of [badInputs, evaluated]) {
       const twin = tryFailure(refused, "twin");
@@ -190,16 +199,124 @@ describe("the attack catalog", () => {
     );
     expect(early.message).toContain("BadInputsUTxO");
 
-    for (const unanswered of [overLimit, lost, answer(503, "The chain provider did not answer")]) {
+    const unjudged = [overLimit, lost, keyRefused, noRoute, noFailure, answer(503, "The chain provider did not answer")];
+    for (const unanswered of unjudged) {
       for (const stage of ["twin", "forgery"] as const) {
         const failure = tryFailure(unanswered, stage);
         expect(failure).not.toBeInstanceOf(TwinRefusedError);
         expect(failure).not.toBeInstanceOf(ForgeryRefusedError);
-        expect(failure.message).not.toMatch(/refused/);
-        expect(failure.message).toMatch(/got no answer from the node, so .* shows nothing/);
+        expect(failure.message).toMatch(/^The node gave no verdict on .*, so .* shows nothing: /);
+        expect(failure.message).not.toMatch(/no answer from the node/);
       }
     }
   });
+});
+
+describe("a try the node judges or does not, built offline", () => {
+  const answer = (status: number, message: string) =>
+    JSON.stringify({ data: { status_code: status, error: "Refused", message }, headers: {}, status });
+  const BAD_INPUTS = "ConwayUtxowFailure (UtxoFailure (BadInputsUTxO (fromList [])))";
+
+  async function walletOn(ledger: Ledger, byte: string, lovelace: bigint[]) {
+    const wallet = new MeshWallet({
+      networkId: 0,
+      fetcher: ledger.provider,
+      key: { type: "mnemonic", words: MeshWallet.brew() as string[] },
+    });
+    await wallet.init();
+    const address = await wallet.getChangeAddress();
+    lovelace.forEach((amount, outputIndex) =>
+      ledger.utxos.push({
+        input: { txHash: byte.repeat(32), outputIndex },
+        output: { address, amount: [{ unit: "lovelace", quantity: String(amount * ONE_ADA) }] },
+      }),
+    );
+    return { wallet, address };
+  }
+
+  async function depositAttack() {
+    const { ledger, d } = await governedAccount();
+    const scripts = accountScripts(d);
+    for (const [name, byte] of [["wallet", "e1"], ["budgetPolicy", "e2"], ["fundedDeposit", "e3"]] as const) {
+      d.refs[name] = { txHash: byte.repeat(32), outputIndex: 0 };
+      ledger.utxos.push(
+        toMeshUtxo({
+          txHash: byte.repeat(32),
+          outputIndex: 0,
+          address: d.refAddress,
+          value: { lovelace: 30n * ONE_ADA },
+          script: { type: "plutus", version: "V3", code: scripts[name].code, hash: scriptHash(scripts[name]) },
+        }),
+      );
+    }
+    ledger.utxos.push({
+      input: { txHash: "e4".repeat(32), outputIndex: 0 },
+      output: {
+        address: d.wallet.address,
+        amount: [
+          { unit: "lovelace", quantity: String(50n * ONE_ADA) },
+          { unit: d.wallet.scriptHash + d.wallet.tokenName, quantity: "1" },
+        ],
+        plutusData: serializeData(
+          walletDatumToData({
+            spenders: [{ scriptHash: scriptHash(scripts.budgetPolicy), data: policyStateToData(EMPTY_STATE) }],
+            depositors: [{ scriptHash: scriptHash(scripts.fundedDeposit), data: 0 }],
+          }),
+        ),
+      },
+    });
+    const hot = await walletOn(ledger, "e5", []);
+    const visitor = await walletOn(ledger, "e6", [20n, 20n]);
+    const [collateral] = await ledger.provider.fetchAddressUTxOs(visitor.address);
+    const tried = (provider: object) => {
+      const context: AttackContext = {
+        provider: Object.assign(Object.create(ledger.provider) as ChainProvider, provider),
+        network: "preprod",
+        d,
+        hotKey: hot.wallet,
+        visitor: visitor.wallet,
+        collateral: collateral!,
+      };
+      return runAttack(context, "deposit-not-funder", { now: NOW }).catch((error: unknown) => error);
+    };
+    return { tried };
+  }
+
+  const ranBoth = { evaluateTx: async () => [{}, {}] };
+  const failing = (error: unknown) => async () => Promise.reject(error);
+
+  it("calls the honest twin refused only on the node's own answer to its evaluation", async () => {
+    const { tried } = await depositAttack();
+    expect(await tried({ evaluateTx: failing(answer(400, BAD_INPUTS)) })).toBeInstanceOf(TwinRefusedError);
+    const unjudged = await tried({ evaluateTx: failing(answer(503, "The chain provider did not answer")) });
+    expect(unjudged).not.toBeInstanceOf(TwinRefusedError);
+    expect((unjudged as Error).message).toMatch(/^The node gave no verdict on the honest twin of this attack/);
+  }, 120_000);
+
+  it("calls the forgery refused before any script only on the node's own answer to its submit", async () => {
+    const { tried } = await depositAttack();
+    const early = await tried({ ...ranBoth, submitTx: failing(answer(400, BAD_INPUTS)) });
+    expect(early).toBeInstanceOf(ForgeryRefusedError);
+    const unjudged = await tried({ ...ranBoth, submitTx: failing(answer(504, "The chain provider did not answer")) });
+    expect(unjudged).not.toBeInstanceOf(ForgeryRefusedError);
+    expect((unjudged as Error).message).toMatch(/^The node gave no verdict on the forged transaction/);
+    expect(await tried({ ...ranBoth, submitTx: async () => "ab".repeat(32) })).toEqual({
+      rejected: false,
+      txHash: "ab".repeat(32),
+    });
+  }, 120_000);
+
+  it("says a twin that does not build, or that the node runs only in part, proves nothing, without calling it refused", async () => {
+    const { tried } = await depositAttack();
+    const unbuilt = await tried({ fetchProtocolParameters: failing(new Error("no parameters today")) });
+    expect(unbuilt).not.toBeInstanceOf(TwinRefusedError);
+    expect((unbuilt as Error).message).toMatch(
+      /^The honest twin of this attack does not build, so trying the attack would prove nothing: .*no parameters today$/,
+    );
+    const partly = await tried({ evaluateTx: async () => [{}] });
+    expect(partly).not.toBeInstanceOf(TwinRefusedError);
+    expect((partly as Error).message).toBe("The node ran 1 scripts of the honest twin, which has 2");
+  }, 120_000);
 });
 
 describe("which attacks the open account can be tried with", () => {

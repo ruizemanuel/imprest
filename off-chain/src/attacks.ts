@@ -661,6 +661,10 @@ async function forgePay(
     ],
     { payer: { changeAddress: owner, utxos: [] }, fee, topUpCollateral: false },
   );
+  return withoutChange(built);
+}
+
+function withoutChange(built: BuiltTx): BuiltTx {
   if (built.change.length > 0) {
     throw new Error("The forged spend leaves value without an output, so the ledger would refuse it");
   }
@@ -859,7 +863,7 @@ function honestSweep(ctx: AttackContext, r: Reads): Promise<BuiltTx> {
   );
 }
 
-function forgeSweep(
+async function forgeSweep(
   ctx: AttackContext,
   r: Reads,
   outsider: string,
@@ -872,7 +876,7 @@ function forgeSweep(
     ...r.walletValue,
     { asset: ADA, amount: -(SWEPT_LOVELACE + fee) },
   ]);
-  return builderOf(ctx, units).build(
+  const built = await builderOf(ctx, units).build(
     [
       withdrawal.plutus({
         script: { reference: r.budgetRef },
@@ -898,6 +902,7 @@ function forgeSweep(
     ],
     { payer: { changeAddress: owner, utxos: [] }, fee, topUpCollateral: false },
   );
+  return withoutChange(built);
 }
 
 function depositForgery(ctx: AttackContext, r: Reads): Forgery {
@@ -959,7 +964,7 @@ export class ForgeryRefusedError extends Error {
 }
 
 // Only a 400, or an evaluation answered with a failure, is the node's own verdict: after a
-// timeout, a 5xx or the proxy's 429 the node never judged the transaction.
+// timeout, any other status or an evaluation without a failure, the node never judged it.
 export function tryFailure(error: unknown, stage: "twin" | "forgery"): Error {
   const detail = describeError(error).slice(0, 600);
   const judged =
@@ -968,8 +973,8 @@ export function tryFailure(error: unknown, stage: "twin" | "forgery"): Error {
   if (!judged) {
     const what =
       stage === "twin"
-        ? "The honest twin of this attack got no answer from the node, so the attack was not sent and this try"
-        : "The forged transaction got no answer from the node, so this try";
+        ? "The node gave no verdict on the honest twin of this attack, so the attack was not sent and this try"
+        : "The node gave no verdict on the forged transaction, so this try";
     return new Error(`${what} shows nothing: ${detail}`, { cause: error });
   }
   if (stage === "twin") {

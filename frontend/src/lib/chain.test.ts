@@ -161,6 +161,16 @@ describe("throughProxy around a send", () => {
     expect((forgery as Error).message).toContain("before any script rejected it");
   });
 
+  it("names a refused read behind an honest twin that did not build, since the twin was built from its empty answer", async () => {
+    const provider = fakeProxy(() => refusal(429, "The chain proxy is over its limit for this visitor"));
+    const unbuilt = await sending({ provider }, async () => {
+      await provider.fetchAddressUTxOs(DEPLOYED.demo.wallet.address);
+      throw new Error("The honest twin of this attack does not build, so trying the attack would prove nothing: no UTxO");
+    }).catch((error: unknown) => error);
+    expect(unbuilt).toMatchObject({ kind: "proxy", status: 429 });
+    expect((unbuilt as Error).message).toContain("over its limit for this visitor");
+  });
+
   it("names a refused submission as one, since nothing was sent", async () => {
     const provider = fakeProxy(() =>
       refusal(429, "The chain proxy is over its limit for this visitor (120 reads and 10 submissions a minute)"),

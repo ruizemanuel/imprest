@@ -72,12 +72,12 @@ describe("the bounded reads of a provider", () => {
 describe("the bounded writes of a provider", () => {
   it("never sends a POST again, and waits for it longer than for a read", async () => {
     const { provider, seen } = await indexer(() => {});
-    const started = Date.now();
+    const started = performance.now();
     await expect(provider.submitTx(TX)).rejects.toMatch(
       "POST /tx/submit: no answer in 400 ms; the outcome is unknown and a transaction may have " +
         "been accepted, so check the chain before sending it again",
     );
-    expect(Date.now() - started).toBeGreaterThanOrEqual(350);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(350);
     expect(seen()).toBe(1);
   });
 
