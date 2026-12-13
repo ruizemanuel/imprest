@@ -184,6 +184,8 @@ describe("an envelope passed between members", () => {
     unread: [],
     withdrawals: [],
     certificates: [],
+    votes: [],
+    keysUnconfirmed: false,
   };
 
   it("says what leaves the connected wallet, what its collateral risks and what the page could not read", () => {
@@ -230,6 +232,36 @@ describe("an envelope passed between members", () => {
       `it acts for this wallet's stake key: ${certificate}.`,
     );
     expect(ownSpendConfirm(stake)).toBe("Sign, and let it act for this wallet's stake key");
+  });
+
+  it("says only that a key may be the wallet's when the wallet could not list it, as for every key that votes", () => {
+    const reward = "stake_test1uqehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gssrtvn";
+    const unlisted = { ...none, withdrawals: [{ rewardAddress: reward, amount: 7_000_000n }], keysUnconfirmed: true };
+    expect(ownSpendNote(unlisted)).toContain("it withdraws 7 ADA from a reward account this wallet may hold a key for.");
+    const certificate = `unregister the staking credential ${"e8".repeat(28)}`;
+    expect(ownSpendNote({ ...unlisted, withdrawals: [], certificates: [certificate] })).toContain(
+      `it acts for a stake key this wallet may hold: ${certificate}.`,
+    );
+    const vote = `the DRep ${"d1".repeat(28)} votes yes on the governance action ${"ac".repeat(32)}#0`;
+    const votes = { ...none, votes: [vote], keysUnconfirmed: true };
+    expect(ownSpendNote(votes)).toBe(
+      `Signing this transaction may pay from the connected wallet or act for its keys: it votes with a key this ` +
+        `wallet may hold: ${vote}. That is on top of its signature for the quorum. Sign it only if you built it ` +
+        "or agree to it.",
+    );
+    expect(ownSpendConfirm(votes)).toBe("Sign, and let it act for this wallet's keys");
+  });
+
+  it("names both the payment and the stake key on the button when a transaction does both", () => {
+    const both = {
+      ...none,
+      refs: [`${"ab".repeat(32)}#0`],
+      withdrawals: [{ rewardAddress: "stake_test1uqehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gssrtvn", amount: 1n }],
+    };
+    expect(ownSpendConfirm(both)).toBe("Sign, pay from this wallet, and let it act for its stake key");
+    expect(ownSpendConfirm({ ...both, unread: [`${"cd".repeat(32)}#0`], withdrawals: [], votes: ["a vote"] })).toBe(
+      "Sign, pay from this wallet, and let it act for its keys",
+    );
   });
 
   it("refuses an envelope for another network or another account", async () => {

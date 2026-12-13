@@ -577,32 +577,34 @@ output with its role (wallet, quorum, fee address, payee, vesting, Settings,
 reference address or other), the collateral return and the total collateral,
 which the ledger takes instead of applying the transaction when a script
 fails, the withdrawals, the certificates with the pool or DRep each delegates
-to, what it mints and burns, the validity window, the required signers, the
-network fee and, for a Settings transaction, the value in force and the value
-proposed, for each Settings it changes. A transaction that changes both
-Settings without minting both Settings tokens, as the launch of a created or
-migrated account does, is no builder's, and is described as such, as is one
+to, the votes, what it mints and burns, the validity window, the required
+signers, the network fee and, for a Settings transaction, the value in force and
+the value proposed, for each Settings it changes. A transaction that changes
+both Settings without minting both Settings tokens, as the launch of a created
+or migrated account does, is no builder's, and is described as such, as is one
 marked invalid, which would only take its collateral; the tools refuse to sign
 or send one marked invalid. A close is said to send everything to the quorum
 only when the outputs at the quorum's address hold, asset by asset, what the
-spent outputs of the account, of the quorum's address and of vestings held,
-less what is burned. An envelope whose action or account differs from what its
-bytes say is refused.
+spent outputs of the account, of the quorum's address and of vestings held, less
+what is burned. An envelope whose action or account differs from what its bytes
+say is refused.
 
 A member signs only a transaction that needs their key and that they have not
 signed. A member's signature for the quorum must not also authorize a payment
 from their wallet, so the tools ask before signing a transaction that spends
 an output at any of the wallet's addresses, takes one as collateral (what the
 collateral return does not give back to the member's key is at risk),
-withdraws from the reward account of a key of the wallet or makes a
-certificate for one, which a wallet that signs with every key it holds would
-authorize, or spends an output they cannot read. That last case covers the change of a transaction the member built that
-is still gathering signatures: another transaction could spend it and be
-dressed as a quorum operation. The member who built the transaction says to pay
-from their wallet. A later transaction of a chain, which spends what the one
-before it creates, is signed with the earlier file given, so its outputs are
-read. The tools refuse to sign or send a transaction whose window has passed,
-which the ledger would refuse anyway, and say to build it again.
+withdraws from the reward account of a key of the wallet, makes a certificate
+for one or casts a vote with one, which a wallet that signs with every key it
+holds would authorize, or spends an output they cannot read. That last case
+covers the change of a transaction the member built that is still gathering
+signatures: another transaction could spend it and be dressed as a quorum
+operation. The member who built the transaction says to pay from their wallet. A
+later transaction of a chain, which spends what the one before it creates, is
+signed with the earlier file given, so its outputs are read. The tools refuse to
+sign or send a transaction whose window has passed, which the ledger would
+refuse anyway, and say to build it again. A browser wallet does not list the
+keys that vote, so the page asks before signing a vote cast with any key.
 
 ## 7. Invariants
 

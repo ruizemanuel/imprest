@@ -282,12 +282,17 @@ export function readsEvery(txHex: string, read: readonly ResolvedInput[]): boole
   ].every((input) => have.has(`${input.transactionId()}#${input.index()}`));
 }
 
-export function ownSpendNote(
-  e: Pick<
-    SpendsOwnFundsError,
-    "refs" | "leaves" | "collateral" | "atRisk" | "unread" | "withdrawals" | "certificates"
-  >,
-): string {
+type OwnSpendShown = Pick<
+  SpendsOwnFundsError,
+  "refs" | "leaves" | "collateral" | "atRisk" | "unread" | "withdrawals" | "certificates" | "votes" | "keysUnconfirmed"
+>;
+
+const actsFor = (e: Pick<OwnSpendShown, "votes">) => (e.votes.length > 0 ? "keys" : "stake key");
+
+const acts = (e: Pick<OwnSpendShown, "withdrawals" | "certificates" | "votes">) =>
+  e.withdrawals.length + e.certificates.length + e.votes.length > 0;
+
+export function ownSpendNote(e: OwnSpendShown): string {
   const outputs = (refs: readonly string[]) =>
     refs.length === 1 ? "one of this wallet's outputs" : `${refs.length} of this wallet's outputs`;
   const amounts = (values: readonly AssetAmount[]) =>
@@ -312,26 +317,39 @@ export function ownSpendNote(
         "transaction that has not landed yet",
     );
   }
+  const unsure = e.keysUnconfirmed;
   if (e.withdrawals.length > 0) {
     const total = e.withdrawals.reduce((sum, { amount }) => sum + amount, 0n);
-    const accounts = e.withdrawals.length === 1 ? "account" : "accounts";
-    said.push(`it withdraws ${amounts([{ asset: ADA, amount: total }])} from this wallet's reward ${accounts}`);
+    const one = e.withdrawals.length === 1;
+    const from = unsure
+      ? one
+        ? "a reward account this wallet may hold a key for"
+        : "reward accounts this wallet may hold keys for"
+      : `this wallet's reward ${one ? "account" : "accounts"}`;
+    said.push(`it withdraws ${amounts([{ asset: ADA, amount: total }])} from ${from}`);
   }
   if (e.certificates.length > 0) {
-    said.push(`it acts for this wallet's stake key: ${e.certificates.join("; ")}`);
+    const key = unsure ? "a stake key this wallet may hold" : "this wallet's stake key";
+    said.push(`it acts for ${key}: ${e.certificates.join("; ")}`);
   }
-  const stake = e.withdrawals.length + e.certificates.length > 0;
+  if (e.votes.length > 0) {
+    said.push(`it votes with ${unsure ? "a key this wallet may hold" : "a key of this wallet"}: ${e.votes.join("; ")}`);
+  }
   return (
-    `Signing this transaction may pay from the connected wallet${stake ? " or act for its stake key" : ""}: ` +
+    `Signing this transaction may pay from the connected wallet${acts(e) ? ` or act for its ${actsFor(e)}` : ""}: ` +
     `${said.join("; ")}. That is on top of its signature for the quorum. Sign it only if you built it or ` +
-    `agree to ${stake ? "it" : "that payment"}.`
+    `agree to ${acts(e) ? "it" : "that payment"}.`
   );
 }
 
-export const ownSpendConfirm = (e: Pick<SpendsOwnFundsError, "withdrawals" | "certificates">) =>
-  e.withdrawals.length + e.certificates.length > 0
-    ? "Sign, and let it act for this wallet's stake key"
-    : "Sign and pay from this wallet";
+export function ownSpendConfirm(
+  e: Pick<OwnSpendShown, "refs" | "collateral" | "unread" | "withdrawals" | "certificates" | "votes">,
+): string {
+  if (!acts(e)) return "Sign and pay from this wallet";
+  return e.refs.length + e.collateral.length + e.unread.length > 0
+    ? `Sign, pay from this wallet, and let it act for its ${actsFor(e)}`
+    : `Sign, and let it act for this wallet's ${actsFor(e)}`;
+}
 
 export type PassState = {
   expired: boolean;

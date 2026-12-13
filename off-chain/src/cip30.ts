@@ -167,11 +167,12 @@ export async function walletCollateral(
 }
 
 // A wallet may pay from several addresses, each with its own key, and may sign with its stake
-// key too, so every key its addresses and its outputs name counts as the member's.
+// key too, so every key its addresses and its outputs name counts as the member's. CIP-30
+// lists no DRep, committee or pool key, so any key that votes may be one the wallet holds.
 async function walletKeys(
   api: Cip30Api,
   own: readonly ResolvedInput[],
-): Promise<{ keys: string[]; stakeKeysUnknown: boolean }> {
+): Promise<{ keys: string[]; stakeKeysUnknown: boolean; voteKeysUnknown: true }> {
   const ask = (name: "getRewardAddresses" | "getUsedAddresses" | "getUnusedAddresses") => {
     const method = api[name];
     return typeof method === "function" ? listed(() => method.call(api)) : Promise.resolve(undefined);
@@ -188,7 +189,11 @@ async function walletKeys(
     ...(unused ?? []),
     ...own.map(({ address }) => address),
   ];
-  return { keys: [...new Set(addresses.flatMap(keysOf))], stakeKeysUnknown: rewards === undefined };
+  return {
+    keys: [...new Set(addresses.flatMap(keysOf))],
+    stakeKeysUnknown: rewards === undefined,
+    voteKeysUnknown: true,
+  };
 }
 
 export async function assertTestnet(api: Cip30Api): Promise<void> {

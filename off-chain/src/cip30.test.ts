@@ -298,9 +298,10 @@ describe("a quorum member signing in a CIP-30 wallet", () => {
 
     const withdrawal = await asked(cip30Of(signer.wallet), withdraws);
     expect([withdrawal.refs, withdrawal.collateral, withdrawal.unread]).toEqual([[], [], []]);
-    expect([withdrawal.withdrawals, withdrawal.certificates]).toEqual([
+    expect([withdrawal.withdrawals, withdrawal.certificates, withdrawal.keysUnconfirmed]).toEqual([
       [{ rewardAddress, amount: 7n * ONE_ADA }],
       [],
+      false,
     ]);
     expect(withdrawal.message).toContain(
       `withdraws 7 ADA from ${rewardAddress}, a reward account of a key of the signing wallet`,
@@ -313,10 +314,39 @@ describe("a quorum member signing in a CIP-30 wallet", () => {
       await expect(signAsMember(cip30Of(third.wallet), tx, quorum, { resolved })).resolves.toMatchObject({
         key: third.key,
       });
-      await asked({ ...cip30Of(third.wallet), getRewardAddresses: undefined }, tx);
+      const unlisted = await asked({ ...cip30Of(third.wallet), getRewardAddresses: undefined }, tx);
+      expect(unlisted.keysUnconfirmed).toBe(true);
     }
+    expect((await asked({ ...cip30Of(third.wallet), getRewardAddresses: undefined }, withdraws)).message).toContain(
+      `withdraws 7 ADA from ${rewardAddress}, a reward account the signing wallet may hold a key for`,
+    );
     await expect(
       signAsMember(cip30Of(signer.wallet), withdraws, quorum, { resolved, spendOwn: true }),
+    ).resolves.toMatchObject({ key: signer.key });
+  });
+
+  it("asks before it signs a vote cast by any key, since CIP-30 lists none of the keys that vote", async () => {
+    const { ledger, signer, quorum, edited, asked } = await proposal();
+    const action = { id: "ac".repeat(32), actionIndex: 0 };
+    const casting = (__typename: string, type: number, hash: string) =>
+      edited((body) => ({
+        ...body,
+        votingProcedures: [
+          {
+            voter: { __typename, credential: { type, hash } },
+            votes: [{ actionId: action, votingProcedure: { vote: 0, anchor: null } }],
+          },
+        ] as never,
+      }));
+    const dRep = "d1".repeat(28);
+    const vote = `the DRep ${dRep} votes no on the governance action ${action.id}#0`;
+
+    const refused = await asked(cip30Of(signer.wallet), casting("dRepKeyHash", core.CredentialType.KeyHash, dRep));
+    expect([refused.votes, refused.keysUnconfirmed]).toEqual([[vote], true]);
+    expect(refused.message).toContain(`casts the vote "${vote}", with a key the signing wallet may hold`);
+    const byScript = casting("dRepScriptHash", core.CredentialType.ScriptHash, dRep);
+    await expect(
+      signAsMember(cip30Of(signer.wallet), byScript, quorum, { resolved: ledger.utxos.map(resolvedOf) }),
     ).resolves.toMatchObject({ key: signer.key });
   });
 

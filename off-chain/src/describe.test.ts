@@ -289,6 +289,44 @@ describe("a quorum transaction described from its bytes and the account file", (
     expect(text).toContain(`Minted and burned:\n  mints 5 ${token}\n  burns 2 ${"7f".repeat(28)}`);
   }, 120_000);
 
+  it("lists each vote a transaction casts, and counts one as the signer's when its key may be theirs", async () => {
+    const { ledger, ctx, d, proposal } = await freezeProposal();
+    const key = deserializeAddress(await (ctx.payer as MeshWallet).getChangeAddress()).pubKeyHash;
+    const action = { id: "ac".repeat(32), actionIndex: 1 };
+    const voter = (__typename: string, type: number, hash: string) => ({
+      voter: { __typename, credential: { type, hash } },
+      votes: [{ actionId: action, votingProcedure: { vote: 1, anchor: null } }],
+    });
+    const casting = (...voting: ReturnType<typeof voter>[]) => {
+      const tx = core.deserializeTx(proposal.unsignedTx).toCore();
+      return core.Transaction.fromCore({ ...tx, body: { ...tx.body, votingProcedures: voting as never } }).toCbor();
+    };
+    const byScript = voter("dRepScriptHash", core.CredentialType.ScriptHash, "5c".repeat(28));
+    const tx = casting(byScript, {
+      ...voter("stakePoolKeyHash", core.CredentialType.KeyHash, "90".repeat(28)),
+      votes: [{ actionId: action, votingProcedure: { vote: 2, anchor: null } }],
+    });
+
+    expect(describeTx(tx, d).votes).toEqual([
+      `the DRep script ${"5c".repeat(28)} votes yes on the governance action ${action.id}#1`,
+      `the pool ${"90".repeat(28)} votes abstain on the governance action ${action.id}#1`,
+    ]);
+    expect(formatTxSummary(describeTx(tx, d))).toContain(
+      `Votes:\n  the DRep script ${"5c".repeat(28)} votes yes on the governance action ${action.id}#1\n`,
+    );
+
+    const read = ledger.utxos.map(resolvedOf);
+    const byOther = casting(byScript, voter("dRepKeyHash", core.CredentialType.KeyHash, "d1".repeat(28)));
+    expect(ownSpend(byOther, key, { read }).votes).toEqual([]);
+    expect(ownSpend(byOther, key, { read, voteKeysUnknown: true })).toMatchObject({
+      votes: [`the DRep ${"d1".repeat(28)} votes yes on the governance action ${action.id}#1`],
+      keysUnconfirmed: true,
+    });
+    expect(
+      ownSpend(casting(voter("dRepKeyHash", core.CredentialType.KeyHash, key)), key, { read }),
+    ).toMatchObject({ votes: [`the DRep ${key} votes yes on the governance action ${action.id}#1`], keysUnconfirmed: false });
+  }, 120_000);
+
   it("shows where the collateral goes if a script fails, and calls a transaction marked invalid no builder's", async () => {
     const { ledger, ctx, d, proposal } = await freezeProposal();
     const payer = await (ctx.payer as MeshWallet).getChangeAddress();

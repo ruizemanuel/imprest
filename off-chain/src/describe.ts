@@ -83,6 +83,7 @@ export type TxSummary = {
   totalCollateral?: bigint;
   withdrawals: { rewardAddress: string; amount: bigint }[];
   certificates: string[];
+  votes: string[];
   minted: AssetAmount[];
   validFrom?: number;
   validUntil?: number;
@@ -207,6 +208,8 @@ export type OwnSpend = {
   atRisk: AssetAmount[];
   withdrawals: { rewardAddress: string; amount: bigint }[];
   certificates: string[];
+  votes: string[];
+  keysUnconfirmed: boolean;
 };
 
 function beyond(out: Map<string, bigint>, back: Map<string, bigint>): AssetAmount[] {
@@ -219,7 +222,7 @@ function beyond(out: Map<string, bigint>, back: Map<string, bigint>): AssetAmoun
 
 // An input whose output was not read may be the signer's, such as the change of a transaction
 // of theirs still gathering signatures, so it is reported until the caller reads it. A wallet
-// asked for a partial signature may sign with every key it holds, its stake key among them.
+// asked for a partial signature may sign with every key it holds, its stake and DRep keys too.
 export function ownSpend(
   txHex: string,
   key: string,
@@ -228,14 +231,16 @@ export function ownSpend(
     own?: readonly ResolvedInput[];
     keys?: readonly string[];
     stakeKeysUnknown?: boolean;
+    voteKeysUnknown?: boolean;
   },
 ): OwnSpend {
   const body = core.deserializeTx(txHex).body();
   const own = o.own ?? [];
   const keys = new Set([key, ...(o.keys ?? [])]);
   const heldBy = (address: string) => keys.has(paymentKey(address) ?? "");
-  const signedFor = (hash: string | undefined) =>
-    hash !== undefined && (o.stakeKeysUnknown === true || keys.has(hash));
+  const held = (hash: string | undefined) => hash !== undefined && keys.has(hash);
+  const signedFor = (unknown: boolean | undefined) => (hash: string | undefined) =>
+    hash !== undefined && (unknown === true || keys.has(hash));
   const origins = new Map([...o.read, ...own].map((input) => [input.ref, input]));
   const mine = new Set(
     [...own, ...o.read.filter(({ address }) => heldBy(address))].map(({ ref }) => ref),
@@ -252,21 +257,29 @@ export function ownSpend(
         .map((output) => valueOf(output.amount())),
     );
   const returned = body.collateralReturn();
-  const held = (refs: string[]) => totals(refs.map((ref) => origins.get(ref)!.value));
-  const withdrawals = [...(body.withdrawals() ?? new Map()).entries()]
-    .filter(([account]) => signedFor(stakeKey(String(account))))
-    .map(([account, amount]) => ({ rewardAddress: String(account), amount: BigInt(amount) }));
-  const certificates = (body.certs()?.values() ?? [])
-    .filter((cert) => certificateKeys(cert).some(signedFor))
-    .map((cert) => certificateText(cert, new Map()));
+  const valueAt = (refs: string[]) => totals(refs.map((ref) => origins.get(ref)!.value));
+  const byStakeKey = signedFor(o.stakeKeysUnknown);
+  const byVoteKey = signedFor(o.voteKeysUnknown);
+  const withdrawn = [...(body.withdrawals() ?? new Map()).entries()].filter(([account]) =>
+    byStakeKey(stakeKey(String(account))),
+  );
+  const certified = (body.certs()?.values() ?? []).filter((cert) => certificateKeys(cert).some(byStakeKey));
+  const voted = votingOf(body).filter(({ voter }) => byVoteKey(keyHashOf(voter.credential)));
+  const keysUnconfirmed = [
+    ...withdrawn.map(([account]) => [stakeKey(String(account))]),
+    ...certified.map(certificateKeys),
+    ...voted.map(({ voter }) => [keyHashOf(voter.credential)]),
+  ].some((hashes) => !hashes.some(held));
   return {
     refs,
     collateral,
     unread,
-    leaves: beyond(held(refs), toKey(body.outputs())),
-    atRisk: beyond(held(collateral), toKey(returned === undefined ? [] : [returned])),
-    withdrawals,
-    certificates,
+    leaves: beyond(valueAt(refs), toKey(body.outputs())),
+    atRisk: beyond(valueAt(collateral), toKey(returned === undefined ? [] : [returned])),
+    withdrawals: withdrawn.map(([account, amount]) => ({ rewardAddress: String(account), amount: BigInt(amount) })),
+    certificates: certified.map((cert) => certificateText(cert, new Map())),
+    votes: voted.flatMap(voteTexts),
+    keysUnconfirmed,
   };
 }
 
@@ -346,6 +359,30 @@ function certificateText(cert: core.Certificate, names: Map<string, string>): st
   }
   if (c.coldCredential !== undefined) return `${kind} for the committee member ${c.coldCredential.hash}`;
   return kind;
+}
+
+type Voting = { voter: { __typename: string; credential: CredentialCore }; votes: VoteCore[] };
+type VoteCore = { actionId: { id: string; actionIndex: number }; votingProcedure: { vote: number } };
+
+const VOTERS: Record<string, string> = {
+  dRepKeyHash: "the DRep",
+  dRepScriptHash: "the DRep script",
+  stakePoolKeyHash: "the pool",
+  ccHotKeyHash: "the committee hot key",
+  ccHotScriptHash: "the committee hot script",
+};
+const VOTES = ["no", "yes", "abstain"];
+
+const votingOf = (body: core.TransactionBody): Voting[] =>
+  (body.votingProcedures()?.toCore() ?? []) as Voting[];
+
+function voteTexts({ voter, votes }: Voting): string[] {
+  const who = `${VOTERS[voter.__typename] ?? voter.__typename} ${voter.credential.hash}`;
+  return votes.map(
+    ({ actionId, votingProcedure }) =>
+      `${who} votes ${VOTES[votingProcedure.vote] ?? votingProcedure.vote} on the governance action ` +
+      `${actionId.id}#${actionId.actionIndex}`,
+  );
 }
 
 function settingsChangeOf(
@@ -521,6 +558,7 @@ export function describeTx(
     ...(totalCollateral === undefined ? {} : { totalCollateral: BigInt(totalCollateral) }),
     withdrawals,
     certificates,
+    votes: votingOf(body).flatMap(voteTexts),
     minted: [...minted].map(([unit, amount]) => ({
       asset: { policyId: unit.slice(0, 56), assetName: unit.slice(56) },
       amount,
@@ -711,6 +749,10 @@ export function formatTxSummary(s: TxSummary): string {
   if (s.certificates.length > 0) {
     lines.push("Certificates:");
     for (const c of s.certificates) lines.push(`  ${c}`);
+  }
+  if (s.votes.length > 0) {
+    lines.push("Votes:");
+    for (const v of s.votes) lines.push(`  ${v}`);
   }
   if (s.minted.length > 0) {
     lines.push("Minted and burned:");

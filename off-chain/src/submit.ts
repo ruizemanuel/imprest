@@ -220,15 +220,18 @@ function ownFundsText(key: string, s: OwnSpend): string {
         `${key} that an earlier transaction has not landed yet`,
     );
   }
+  const ofWallet = s.keysUnconfirmed ? "the signing wallet may hold" : "of the signing wallet";
   if (s.withdrawals.length > 0) {
     const taken = s.withdrawals.map((w) => `${adaText(w.amount)} ADA from ${w.rewardAddress}`);
-    said.push(`withdraws ${taken.join(", ")}, a reward account of a key of the signing wallet`);
+    const account = s.keysUnconfirmed
+      ? "a reward account the signing wallet may hold a key for"
+      : "a reward account of a key of the signing wallet";
+    said.push(`withdraws ${taken.join(", ")}, ${account}`);
   }
   if (s.certificates.length > 0) {
-    said.push(
-      `makes the certificate "${s.certificates.join('", "')}", for a key of the signing wallet`,
-    );
+    said.push(`makes the certificate "${s.certificates.join('", "')}", for a key ${ofWallet}`);
   }
+  if (s.votes.length > 0) said.push(`casts the vote "${s.votes.join('", "')}", with a key ${ofWallet}`);
   const read =
     s.unread.length > 0
       ? "Give the earlier transaction's file (tx sign --after <file> in the CLI) so its outputs " +
@@ -250,6 +253,8 @@ export class SpendsOwnFundsError extends Error {
   readonly atRisk: AssetAmount[];
   readonly withdrawals: OwnSpend["withdrawals"];
   readonly certificates: string[];
+  readonly votes: string[];
+  readonly keysUnconfirmed: boolean;
 
   constructor(
     readonly key: string,
@@ -263,6 +268,8 @@ export class SpendsOwnFundsError extends Error {
     this.atRisk = spend.atRisk;
     this.withdrawals = spend.withdrawals;
     this.certificates = spend.certificates;
+    this.votes = spend.votes;
+    this.keysUnconfirmed = spend.keysUnconfirmed;
   }
 }
 
@@ -271,7 +278,8 @@ export const spendsOwnFunds = (s: OwnSpend) =>
     s.collateral.length +
     s.unread.length +
     s.withdrawals.length +
-    s.certificates.length >
+    s.certificates.length +
+    s.votes.length >
   0;
 
 async function spentUtxos(
