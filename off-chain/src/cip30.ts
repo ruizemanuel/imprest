@@ -213,11 +213,8 @@ export async function walletKeyHash(api: Cip30Api): Promise<string> {
 }
 
 // The ledger takes collateral only from an address paid to a key.
-export function pickCollateral(
-  utxos: readonly UTxO[],
-  minLovelace: bigint = MIN_COLLATERAL_LOVELACE,
-): UTxO {
-  const [smallest] = utxos
+function smallestCollateral(utxos: readonly UTxO[], minLovelace: bigint): UTxO | undefined {
+  return utxos
     .filter(
       (utxo) =>
         utxo.output.amount.every(({ unit }) => unit === "lovelace") &&
@@ -225,9 +222,27 @@ export function pickCollateral(
         paymentKeyOf(utxo.output.address) !== undefined &&
         lovelaceOf(utxo) >= minLovelace,
     )
-    .sort((a, b) => (lovelaceOf(a) < lovelaceOf(b) ? -1 : lovelaceOf(a) > lovelaceOf(b) ? 1 : 0));
+    .sort((a, b) => (lovelaceOf(a) < lovelaceOf(b) ? -1 : lovelaceOf(a) > lovelaceOf(b) ? 1 : 0))[0];
+}
+
+export function pickCollateral(
+  utxos: readonly UTxO[],
+  minLovelace: bigint = MIN_COLLATERAL_LOVELACE,
+): UTxO {
+  const smallest = smallestCollateral(utxos, minLovelace);
   if (smallest === undefined) throw new NoCollateralError(minLovelace);
   return smallest;
+}
+
+// A collateral at the signer's own address needs no other key of the wallet to sign. A wallet
+// may keep its collateral out of getUtxos, so getCollateral is asked when getUtxos has none.
+export async function signerCollateral(api: Cip30Api, key: string, utxos: readonly UTxO[]): Promise<UTxO> {
+  const pick = (pool: readonly UTxO[]) =>
+    smallestCollateral(
+      pool.filter(({ output }) => paymentKeyOf(output.address) === key),
+      MIN_COLLATERAL_LOVELACE,
+    ) ?? smallestCollateral(pool, MIN_COLLATERAL_LOVELACE);
+  return pick(utxos) ?? pick(await walletCollateral(api)) ?? pickCollateral([]);
 }
 
 export async function signPartial(api: Cip30Api, txHex: string): Promise<string> {
@@ -370,7 +385,7 @@ export async function preparePay(
   const walletConfig = walletConfigFromJson(accountSettings.current);
   const problem = hotKeyProblem(walletConfig, key);
   if (problem !== undefined) throw new HotKeyError(problem);
-  const collateral = pickCollateral(utxos);
+  const collateral = await signerCollateral(api, key, utxos);
   const start = (o.now ?? now) + PAYROLL_START_DELAY_MS;
   const payments = orders.map(
     (order): Payment =>

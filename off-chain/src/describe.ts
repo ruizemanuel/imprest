@@ -83,6 +83,7 @@ export type TxSummary = {
   totalCollateral?: bigint;
   withdrawals: { rewardAddress: string; amount: bigint }[];
   certificates: string[];
+  minted: AssetAmount[];
   validFrom?: number;
   validUntil?: number;
   requiredSigners: string[];
@@ -289,12 +290,17 @@ function stakeKey(rewardAddress: string): string | undefined {
   }
 }
 
+type CredentialCore = { type: number; hash: string };
+
 type CertificateCore = {
   __typename: string;
-  stakeCredential?: { type: number; hash: string };
-  dRepCredential?: { type: number; hash: string };
-  coldCredential?: { type: number; hash: string };
-  poolParameters?: { owners?: string[] };
+  stakeCredential?: CredentialCore;
+  dRepCredential?: CredentialCore;
+  coldCredential?: CredentialCore;
+  poolId?: string;
+  dRep?: CredentialCore | { __typename: string };
+  epoch?: number;
+  poolParameters?: { id?: string; owners?: string[] };
 };
 
 function certificateKeys(cert: core.Certificate): string[] {
@@ -306,17 +312,39 @@ function certificateKeys(cert: core.Certificate): string[] {
   ].filter((hash): hash is string => hash !== undefined);
 }
 
+function dRepText(dRep: NonNullable<CertificateCore["dRep"]>): string {
+  if ("hash" in dRep) return `the DRep ${dRep.hash}`;
+  if (dRep.__typename === "AlwaysAbstain") return "always abstain";
+  return dRep.__typename === "AlwaysNoConfidence" ? "always no confidence" : dRep.__typename;
+}
+
 function certificateText(cert: core.Certificate, names: Map<string, string>): string {
-  const { __typename, stakeCredential } = cert.toCore() as CertificateCore;
-  const hash = stakeCredential?.hash;
-  if (hash === undefined) return __typename;
-  const verb = /UnRegistration|Deregistration/.test(__typename)
-    ? "unregister"
-    : /Registration/.test(__typename)
-      ? "register"
-      : __typename;
-  const name = names.get(hash);
-  return `${verb} the staking credential ${hash}${name === undefined ? "" : ` (${name})`}`;
+  const c = cert.toCore() as CertificateCore;
+  const kind = c.__typename;
+  if (c.stakeCredential !== undefined) {
+    const { hash } = c.stakeCredential;
+    const name = names.get(hash);
+    const credential = `the staking credential ${hash}${name === undefined ? "" : ` (${name})`}`;
+    if (/UnRegistration|Deregistration/.test(kind)) return `unregister ${credential}`;
+    const delegated = [
+      ...(c.poolId === undefined ? [] : [`its stake to the pool ${c.poolId}`]),
+      ...(c.dRep === undefined ? [] : [`its vote to ${dRepText(c.dRep)}`]),
+    ].join(" and ");
+    if (/Registration/.test(kind)) {
+      return `register ${credential}${delegated === "" ? "" : ` and delegate ${delegated}`}`;
+    }
+    return delegated === "" ? `${kind} for ${credential}` : `delegate, for ${credential}, ${delegated}`;
+  }
+  if (c.dRepCredential !== undefined) {
+    const verb = /^Unregister/.test(kind) ? "unregister" : /^Update/.test(kind) ? "update" : "register";
+    return `${verb} the DRep ${c.dRepCredential.hash}`;
+  }
+  if (c.poolParameters !== undefined) return `register the pool ${c.poolParameters.id ?? ""}`.trim();
+  if (c.poolId !== undefined) {
+    return `retire the pool ${c.poolId}${c.epoch === undefined ? "" : ` at epoch ${c.epoch}`}`;
+  }
+  if (c.coldCredential !== undefined) return `${kind} for the committee member ${c.coldCredential.hash}`;
+  return kind;
 }
 
 function settingsChangeOf(
@@ -490,6 +518,10 @@ export function describeTx(
     ...(totalCollateral === undefined ? {} : { totalCollateral: BigInt(totalCollateral) }),
     withdrawals,
     certificates,
+    minted: [...minted].map(([unit, amount]) => ({
+      asset: { policyId: unit.slice(0, 56), assetName: unit.slice(56) },
+      amount,
+    })),
     ...(from === undefined ? {} : { validFrom: timeAt(network, Number(from)) }),
     ...(until === undefined ? {} : { validUntil: timeAt(network, Number(until)) }),
     requiredSigners,
@@ -499,7 +531,9 @@ export function describeTx(
   };
 }
 
-const ACCOUNT_HELD = new Set<OutputRole>(["wallet", "settings", "references"]);
+// What a close spends from the quorum's address or from a vesting has to reach the quorum too,
+// or a close could carry the quorum's own funds away under the same headline.
+const RETURNED_IN_CLOSE = new Set<OutputRole>(["wallet", "settings", "references", "quorum", "vesting"]);
 
 function closeCheckOf(
   inputs: readonly InputSummary[],
@@ -508,7 +542,7 @@ function closeCheckOf(
 ): CloseCheck {
   const spent = inputs.filter(({ kind }) => kind === "spend");
   if (spent.some(({ value }) => value === undefined)) return "unread";
-  const own = spent.filter(({ role }) => role !== undefined && ACCOUNT_HELD.has(role));
+  const own = spent.filter(({ role }) => role !== undefined && RETURNED_IN_CLOSE.has(role));
   const held = totals(own.map(({ value }) => value!));
   const received = totals(outputs.filter(({ role }) => role === "quorum").map(({ value }) => value));
   for (const [unit, amount] of held) {
@@ -574,6 +608,9 @@ function policyLines(c: PolicyConfig): string[] {
   ];
 }
 
+const launchesSettings = ({ asset, amount }: AssetAmount) =>
+  asset.assetName === SETTINGS_TOKEN_NAME && amount === 1n;
+
 function headline(s: TxSummary): string {
   const change = s.settingsChanges.length === 1 ? s.settingsChanges[0] : undefined;
   switch (s.action) {
@@ -618,9 +655,10 @@ function headline(s: TxSummary): string {
           "this account makes one"
         );
       }
-      return s.settingsChanges.length > 1
-        ? "A transaction that changes both Settings at once, which no builder of this account makes"
-        : "A transaction the account file does not describe";
+      if (s.settingsChanges.length < 2) return "A transaction the account file does not describe";
+      return s.minted.filter(launchesSettings).length === 2
+        ? "Launch both Settings of the account, as its creation or a migration does"
+        : "A transaction that changes both Settings at once, which no builder of this account makes";
   }
 }
 
@@ -672,6 +710,12 @@ export function formatTxSummary(s: TxSummary): string {
   if (s.certificates.length > 0) {
     lines.push("Certificates:");
     for (const c of s.certificates) lines.push(`  ${c}`);
+  }
+  if (s.minted.length > 0) {
+    lines.push("Minted and burned:");
+    for (const { asset, amount } of s.minted) {
+      lines.push(`  ${amount < 0n ? "burns" : "mints"} ${amount < 0n ? -amount : amount} ${unitText(asset)}`);
+    }
   }
   if (s.requiredSigners.length > 0) {
     lines.push(`Required signers: ${s.requiredSigners.join(", ")}.`);

@@ -76,16 +76,10 @@ export function browserProvider(origin: string = location.origin): BlockfrostPro
   http.interceptors.response.use(undefined, (error) => {
     const failure = failureOf(error);
     if (failure !== undefined) seen.failures.push(failure);
-    // Only a 4xx answer to the submission itself, without the proxy's unknown-outcome note,
-    // proves the transaction was not taken.
+    // Only a 4xx answer to the submission itself proves the transaction was not taken; the proxy
+    // answers 502 or 504 when it cannot tell.
     const status = error.response?.status;
-    if (
-      isSubmission(error.config) &&
-      status !== undefined &&
-      status >= 400 &&
-      status < 500 &&
-      !(failure?.message ?? "").includes(UNKNOWN_OUTCOME)
-    ) {
+    if (isSubmission(error.config) && status !== undefined && status >= 400 && status < 500) {
       seen.submission = "refused";
     }
     return Promise.reject(error);

@@ -3,6 +3,7 @@ import {
   type AccountDeployment,
   type AssetAmount,
   type AssetClass,
+  assertConfigWithinLimits,
   configProblems,
   configWarnings,
   envelopeFromJson,
@@ -171,7 +172,16 @@ export function reviewDraft(
   }
   const keys = o.hotKeys.length === 0 ? [""] : o.hotKeys;
   const warnings = [...new Set(keys.flatMap((key) => configWarnings(config, key, o.feeAddress)))];
-  return { config, problems: configProblems(config), warnings };
+  return { config, problems: [...configProblems(config), ...limitProblems(config)], warnings };
+}
+
+function limitProblems(config: PolicyConfig): string[] {
+  try {
+    assertConfigWithinLimits(config);
+    return [];
+  } catch (error) {
+    return [`${(error as Error).message}.`];
+  }
 }
 
 export type VestingView = {
@@ -260,6 +270,16 @@ export async function readEnvelope(
     ...(validUntil === undefined ? {} : { validUntil }),
     ...(short === undefined ? {} : { short }),
   };
+}
+
+export function readsEvery(txHex: string, read: readonly ResolvedInput[]): boolean {
+  const body = core.deserializeTx(txHex).body();
+  const have = new Set(read.map(({ ref }) => ref));
+  return [
+    ...body.inputs().values(),
+    ...(body.collateral()?.values() ?? []),
+    ...(body.referenceInputs()?.values() ?? []),
+  ].every((input) => have.has(`${input.transactionId()}#${input.index()}`));
 }
 
 export function ownSpendNote(

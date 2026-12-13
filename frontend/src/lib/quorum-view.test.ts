@@ -1,5 +1,11 @@
 import { core, mConStr0, mConStr1, serializeData, timeAt, type UTxO } from "@meshsdk/core";
-import { EnvelopeMismatchError, envelopeToJson, type PolicyConfig, type TxEnvelope } from "imprest-off-chain";
+import {
+  EnvelopeMismatchError,
+  envelopeToJson,
+  MAX_FUNDERS,
+  type PolicyConfig,
+  type TxEnvelope,
+} from "imprest-off-chain";
 import { describe, expect, it } from "vitest";
 
 import { DEPLOYED } from "./deployments";
@@ -13,6 +19,7 @@ import {
   ownSpendNote,
   passState,
   readEnvelope,
+  readsEvery,
   reviewDraft,
   timeField,
 } from "./quorum-view";
@@ -70,6 +77,14 @@ describe("the policy form, checked as it is edited", () => {
     expect(review.warnings).toEqual([
       "The hot key is in funders, so a leaked hot key could also deposit and keep the wallet UTxO busy.",
       "The fee address is in payees, so a payment to it counts as a fee settlement.",
+    ]);
+  });
+
+  it("refuses a policy with more entries than were measured within the network's limits", () => {
+    const funders = Array.from({ length: MAX_FUNDERS + 1 }, (_, k) => k.toString(16).padStart(56, "0"));
+    expect(reviewDraft(draftOf(config({ funders })), { hotKeys: [HOT] }).problems).toEqual([
+      `The policy lists ${MAX_FUNDERS + 1} funders, and at most ${MAX_FUNDERS} fit within the network's limits: ` +
+        "creating or changing the policy checks every entry against the others, and every Pay reads the whole policy.",
     ]);
   });
 
@@ -227,16 +242,26 @@ describe("an envelope passed between members", () => {
     await expect(readEnvelope("{}", d)).rejects.toThrow();
   });
 
-  it("holds back a submit that the payer still has to sign, though the quorum has, and cannot tell before it reads the inputs", async () => {
-    const PAYER = "a1".repeat(28);
-    const payerAddress = core.buildBaseAddress(0, PAYER as never, PAYER as never).toAddress().toBech32();
-    const funding = "f1".repeat(32);
+  const PAYER = "a1".repeat(28);
+  const payerAddress = core.buildBaseAddress(0, PAYER as never, PAYER as never).toAddress().toBech32();
+  const funding = "f1".repeat(32);
+  const spendsFunding = () => {
     const plain = core.Transaction.fromCbor(core.TxCBOR(NO_INPUTS_UNTIL_SLOT_100M)).toCore();
-    const tx = core.Transaction.fromCore({
+    return core.Transaction.fromCore({
       ...plain,
       body: { ...plain.body, inputs: [{ txId: funding as never, index: 0 }] },
     }).toCbor();
-    const read = [{ ref: `${funding}#0`, address: payerAddress, value: [] }];
+  };
+  const read = [{ ref: `${funding}#0`, address: payerAddress, value: [] }];
+
+  it("keeps a read of a transaction's inputs only once it holds every one of them", () => {
+    expect(readsEvery(NO_INPUTS_UNTIL_SLOT_100M, [])).toBe(true);
+    expect(readsEvery(spendsFunding(), [])).toBe(false);
+    expect(readsEvery(spendsFunding(), read)).toBe(true);
+  });
+
+  it("holds back a submit that the payer still has to sign, though the quorum has, and cannot tell before it reads the inputs", async () => {
+    const tx = spendsFunding();
 
     const view = await readEnvelope(envelopeToJson(envelope({ tx })), d, read);
     expect(view.short).toBe(`It still needs a signature from ${PAYER}.`);

@@ -1,7 +1,8 @@
-import { settingsDatumToData, walletConfigToData } from "@contracts-library/meshjs";
+import { SETTINGS_TOKEN_NAME, settingsDatumToData, walletConfigToData } from "@contracts-library/meshjs";
 import { core, deserializeAddress, MeshWallet, output, spend, TxBuilder } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
+import { createAccountTxs, planAccount } from "./account.js";
 import { PROPOSE_TTL_MS } from "./chain.js";
 import { policyConfigToData } from "./data.js";
 import {
@@ -18,9 +19,16 @@ import {
   txExpired,
 } from "./describe.js";
 import { freezeConfig, proposeAccountConfig } from "./governance.js";
-import { allQuorumScript, type Quorum, quorumAddress, quorumRewardAddress, signInTurn } from "./quorum.js";
+import {
+  allQuorumScript,
+  type Quorum,
+  quorumAddress,
+  quorumRewardAddress,
+  quorumScript,
+  signInTurn,
+} from "./quorum.js";
 import { ADA, ADDRESSES, collateralReturnedTo, markedInvalid } from "./testing/fixture.js";
-import { ACTIVE_CONFIG, governedAccount } from "./testing/offline.js";
+import { ACTIVE_CONFIG, governedAccount, offlineAccount } from "./testing/offline.js";
 
 const START = 1_800_000_000_000;
 
@@ -179,6 +187,76 @@ describe("a quorum transaction described from its bytes and the account file", (
       /^Close the account, and not everything it holds goes to the quorum: read the outputs\.$/m,
     );
     expect(formatTxSummary(unread)).toMatch(/^Close the account\. Its inputs were not read/m);
+
+    const atQuorum = quorumAddress(quorum, d.networkId);
+    const quorumHeld = {
+      input: { txHash: "9a".repeat(32), outputIndex: 0 },
+      output: { address: atQuorum, amount: [{ unit: "lovelace", quantity: "20000000" }] },
+    };
+    ledger.utxos.push(quorumHeld);
+    const drains = await new TxBuilder({ network: ctx.network, provider: ctx.provider }).build(
+      [
+        refs.map((utxo) => spend.native({ utxo, script: custody })),
+        spend.native({ utxo: quorumHeld, script: quorumScript(quorum).cbor }),
+        output({ address: atQuorum, value: { lovelace: held } }),
+      ],
+      { payer: ctx.payer },
+    );
+    const drained = describeTx(drains.tx, d, undefined, ledger.utxos.map(resolvedOf));
+    expect([drained.action, drained.closeCheck]).toEqual(["close", "elsewhere"]);
+  }, 120_000);
+
+  it("calls the launch of both Settings what creating or migrating an account makes", async () => {
+    const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
+    const d = await planAccount(ctx, input);
+    const summaries = (await createAccountTxs(ctx, d, input)).map((tx) => describeTx(tx, d));
+    const launch = summaries.find(({ settingsChanges }) => settingsChanges.length === 2)!;
+    expect(launch.minted.map(({ asset, amount }) => [asset.policyId, amount])).toEqual(
+      expect.arrayContaining([
+        [d.accountSettings.scriptHash, 1n],
+        [d.policySettings.scriptHash, 1n],
+      ]),
+    );
+    const text = formatTxSummary(launch);
+    expect(text).toMatch(/^Launch both Settings of the account, as its creation or a migration does\.$/m);
+    expect(text).toContain(`  mints 1 ${d.accountSettings.scriptHash}${SETTINGS_TOKEN_NAME}`);
+  }, 120_000);
+
+  it("names what a certificate delegates to, a pool's and a DRep's certificates, and what a transaction mints or burns", async () => {
+    const { d, proposal } = await freezeProposal();
+    const stake = { type: 0, hash: "5a".repeat(28) };
+    const pool = "pool1pu5jlj4q9w9jlxeu370a3c9myx47md5j5m2str0naunn2q3lkdy";
+    const token = `${"7e".repeat(28)}cafe`;
+    const tx = core.deserializeTx(proposal.unsignedTx).toCore();
+    const edited = core.Transaction.fromCore({
+      ...tx,
+      body: {
+        ...tx.body,
+        certificates: [
+          { __typename: "StakeRegistrationDelegateCertificate", stakeCredential: stake, poolId: pool, deposit: 2_000_000n },
+          { __typename: "VoteDelegationCertificate", stakeCredential: stake, dRep: { __typename: "AlwaysAbstain" } },
+          { __typename: "StakeDelegationCertificate", stakeCredential: stake, poolId: pool },
+          { __typename: "RegisterDelegateRepresentativeCertificate", dRepCredential: stake, deposit: 500_000_000n, anchor: null },
+          { __typename: "PoolRetirementCertificate", poolId: pool, epoch: 100 },
+        ] as never,
+        mint: new Map([
+          [token, 5n],
+          [`${"7f".repeat(28)}`, -2n],
+        ]) as never,
+      },
+    }).toCbor();
+
+    const summary = describeTx(edited, d);
+    const credential = `the staking credential ${stake.hash}`;
+    expect(summary.certificates).toEqual([
+      `register ${credential} and delegate its stake to the pool ${pool}`,
+      `delegate, for ${credential}, its vote to always abstain`,
+      `delegate, for ${credential}, its stake to the pool ${pool}`,
+      `register the DRep ${stake.hash}`,
+      `retire the pool ${pool} at epoch 100`,
+    ]);
+    const text = formatTxSummary(summary);
+    expect(text).toContain(`Minted and burned:\n  mints 5 ${token}\n  burns 2 ${"7f".repeat(28)}`);
   }, 120_000);
 
   it("shows where the collateral goes if a script fails, and calls a transaction marked invalid no builder's", async () => {

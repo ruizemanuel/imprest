@@ -321,7 +321,7 @@ export function PolicyForm({
       <div className="policy-review" aria-live="polite">
         {review.problems.length > 0 ? (
           <>
-            <p className="problem">The validator would refuse this policy:</p>
+            <p className="problem">This policy cannot be proposed:</p>
             <ul className="problems">
               {review.problems.map((problem) => (
                 <li key={problem}>{problem}</li>
@@ -331,7 +331,7 @@ export function PolicyForm({
         ) : unchanged ? (
           <p className="quiet">This is the policy in force: change something to propose it.</p>
         ) : (
-          <p className="checked">The validator would accept this policy.</p>
+          <p className="checked">The validator would accept this policy, and it fits within the network&apos;s limits.</p>
         )}
         {review.warnings.length > 0 ? (
           <>

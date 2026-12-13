@@ -19,6 +19,7 @@ import {
   pickCollateral,
   sendFromWallet,
   signAsMember,
+  signerCollateral,
   WrongNetworkError,
 } from "./cip30.js";
 import { MarkedInvalidError, resolvedOf } from "./describe.js";
@@ -113,6 +114,31 @@ describe("a CIP-30 wallet", () => {
       ]),
     ).toBe(good);
     expect(pickCollateral([utxo(1, [ada(4n)])], 4n * ONE_ADA).input.outputIndex).toBe(1);
+  });
+
+  it("puts up the signer's own collateral first, and asks getCollateral only when getUtxos holds none", async () => {
+    const key = deserializeAddress(ADDRESSES.vendor).pubKeyHash;
+    const asked: string[] = [];
+    const keeps = (kept: string[]) => ({
+      ...wallet({}),
+      getCollateral: async ({ amount }: { amount: string }) => {
+        asked.push(amount);
+        return kept;
+      },
+    });
+    const elsewhere = utxo(0, [ada(6n)], keyAddress(1));
+    const own = utxo(1, [ada(20n)]);
+    expect(await signerCollateral(keeps([]), key, [elsewhere, own])).toBe(own);
+    expect(await signerCollateral(keeps([]), key, [elsewhere])).toBe(elsewhere);
+    expect(asked).toEqual([]);
+
+    const kept = await signerCollateral(keeps([cborOf("c0".repeat(32), 3, 5n * ONE_ADA)]), key, [
+      utxo(2, [ada(50n), testUsd]),
+    ]);
+    expect([kept.input, asked]).toEqual([{ txHash: "c0".repeat(32), outputIndex: 3 }, ["1a004c4b40"]]);
+    await expect(signerCollateral(keeps([]), key, [utxo(2, [ada(4n)])])).rejects.toBeInstanceOf(
+      NoCollateralError,
+    );
   });
 
   it("reads the chain before it calls a wallet empty", async () => {

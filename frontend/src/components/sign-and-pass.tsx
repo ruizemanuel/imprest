@@ -23,6 +23,7 @@ import {
   ownSpendNote,
   passState,
   readEnvelope,
+  readsEvery,
 } from "@/lib/quorum-view";
 import { ACCOUNT_CHANGED, afterSend, isAccountChange, sendFailure } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
@@ -38,6 +39,20 @@ type Step =
   | { kind: "sending" }
   | { kind: "unsure"; txHash: string; message: string }
   | { kind: "landed"; txHash: string; applyAfter?: number };
+
+async function inputsOf(
+  cache: Map<string, readonly ResolvedInput[]>,
+  chain: Parameters<typeof resolveInputs>[0],
+  tx: string,
+): Promise<readonly ResolvedInput[]> {
+  const txHash = resolveTxHash(tx);
+  const known = cache.get(txHash);
+  if (known !== undefined && readsEvery(tx, known)) return known;
+  const read = await resolveInputs(chain, tx).catch(() => undefined);
+  if (read === undefined) return known ?? [];
+  cache.set(txHash, read);
+  return read;
+}
 
 function download(view: EnvelopeView) {
   const url = URL.createObjectURL(new Blob([envelopeToJson(view.envelope)], { type: "application/json" }));
@@ -76,16 +91,8 @@ export function SignAndPass({
       setView(undefined);
       return;
     }
-    const resolved = async (): Promise<readonly ResolvedInput[]> => {
-      const txHash = resolveTxHash(current.tx);
-      const known = inputsRead.current.get(txHash);
-      if (known !== undefined) return known;
-      const read = await resolveInputs(visitor, current.tx).catch(() => undefined);
-      if (read === undefined) return [];
-      inputsRead.current.set(txHash, read);
-      return read;
-    };
-    resolved().then((inputs) => readEnvelope(envelopeToJson(current), d, inputs)).then(
+    const reading = inputsOf(inputsRead.current, visitor, current.tx);
+    reading.then((inputs) => readEnvelope(envelopeToJson(current), d, inputs)).then(
       (read) => {
         if (stale) return;
         setView(read);
@@ -118,7 +125,7 @@ export function SignAndPass({
     if (connected === undefined || current === undefined) return;
     setStep({ kind: "signing" });
     try {
-      const resolved = inputsRead.current.get(resolveTxHash(current.tx)) ?? [];
+      const resolved = await inputsOf(inputsRead.current, visitor, current.tx);
       const { tx } = await signAsMember(connected.api, current.tx, d.quorum, { spendOwn, resolved });
       setQueue([{ ...current, tx }, ...queue.slice(1)]);
       setStep({ kind: "idle" });
