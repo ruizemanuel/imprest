@@ -1294,4 +1294,10 @@ created and changed. The ledger's limits per transaction are 16_384 bytes,
 16_500_000 memory units and 10_000_000_000 CPU steps. The builders keep a `Pay`
 within 80% of the three, and the bounds on a policy (§10) keep its launch and
 its changes within the same 80%. The two publication transactions are over it
-in size, up to 90% of the limit: it is the size of their scripts.
+in size, up to 90% of the limit: it is the size of their scripts. These limits
+are the Yaci devnet's, where the measurements were taken. Preprod allows
+17_500_000 memory units, and the builders hold to the devnet's limits there
+too. The `Pay` of every scenario, built at the pinned counts on preprod with
+the full policy and evaluated by a preprod node, stays within 80%, the heaviest
+at 79.0% of the memory limit. Evaluated with the devnet's cost models, the same
+transactions take the same memory and less than 0.002% more steps.

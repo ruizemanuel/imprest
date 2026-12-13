@@ -3,7 +3,9 @@
 Size and execution units of the heaviest transactions Imprest builds, measured
 on a local Yaci devnet by
 [`off-chain/src/measure.integration.test.ts`](../off-chain/src/measure.integration.test.ts).
-The test prints every figure below on a line that starts with `MEASURE`.
+The test prints every figure below on a line that starts with `MEASURE`. The
+`Pay` of every scenario was also built at its pinned count on preprod and
+evaluated by a preprod node ("On preprod" below).
 
 The ledger limits per transaction are 16_384 bytes, 16_500_000 memory units and
 10_000_000_000 CPU steps (`NETWORK_LIMITS` in
@@ -341,6 +343,87 @@ Settings validator accepts an output that carries more than the input, so the
 builder of a policy change adds the lovelace the new datum needs. That ADA
 stays in the Settings output, since neither `Propose` nor `Apply` can lower its
 value, until the quorum closes the account.
+
+## On preprod
+
+[`off-chain/scripts/measure-preprod.ts`](../off-chain/scripts/measure-preprod.ts)
+builds the `Pay` of each scenario above at its pinned count, on an account on
+preprod, without sending it, and asks the provider's node to evaluate it. Given
+the genesis directory of a Yaci devnet, it also evaluates each `Pay` offline
+with the devnet's cost models. It exits with an error when a `Pay` takes more
+than 80% of a limit, or when the check does not refuse W3 at the pinned count.
+
+```
+cd off-chain
+npx tsx scripts/measure-preprod.ts --account <account file> --collateral-from <address> \
+  --devnet-genesis ~/.yaci-cli/local-clusters/default/node/genesis
+```
+
+The account was created for the measurement from
+[`measure.input.json`](../deployments/preprod/measure.input.json) and closed
+after it. Its policy is the full one: 50 payees, 30 employees, 10 funders, 8
+budgeted assets (ADA and seven tokens with 32-byte names, minted under the
+policy of TestUSD) and 8 settle thresholds. The payees and employees are
+generated keys, as on the devnet; the quorum and the hot key are those of
+`demo`. No `Pay` landed on it, so its state was empty when it was measured.
+
+Preprod's limits per transaction are 16_384 bytes, 17_500_000 memory units and
+10_000_000_000 CPU steps, a million memory units more than the devnet. The
+builders hold a `Pay` to 80% of the devnet's limits (`NETWORK_LIMITS`) on every
+network, so on preprod it keeps a wider margin. The percentages below are of
+`NETWORK_LIMITS`, as in the rest of this file; of preprod's own memory limit,
+the heaviest `Pay`, W1, takes 74.5%. Bytes are the size of the signed
+transaction, as the builder computes it.
+
+| Scenario | Payments | Bytes | Memory | Steps | Fee (lovelace) | Binds |
+|---|---|---|---|---|---|---|
+| M1 and M5 | 35 | 3_406 (20.8%) | 11_477_159 (69.6%) | 7_165_713_710 (71.7%) | 1_706_431 | steps |
+| M2 | 35 | 6_000 (36.6%) | 12_887_949 (78.1%) | 7_605_471_387 (76.1%) | 1_933_676 | memory |
+| M3 | 26 | 9_049 (55.2%) | 12_743_275 (77.2%) | 5_400_010_802 (54.0%) | 1_900_470 | memory |
+| M4 | 35 | 3_460 (21.1%) | 11_598_437 (70.3%) | 7_213_496_760 (72.1%) | 1_719_249 | steps |
+| W1 | 35 | 6_059 (37.0%) | 13_039_107 (79.0%) | 7_663_736_302 (76.6%) | 1_949_194 | memory |
+| W2 | 26 | 9_099 (55.5%) | 12_868_312 (78.0%) | 5_448_280_279 (54.5%) | 1_913_365 | memory |
+| W3 | 26 | 6_983 (42.6%) | 12_147_845 (73.6%) | 6_484_428_819 (64.8%) | 1_853_396 | memory |
+
+On this policy M1 and M5 are the same `Pay`: ADA payments to the last of 50
+payees. W3 has no pinned count, so it is built at the 26 payments the devnet
+found for it. Every scenario fits in 80%, and the node's memory and steps equal
+Mesh's, to the unit, for all seven. As on the devnet, the check refuses W3 at
+the pinned count: 35 payments of three tokens take 91.3% of the memory limit,
+93.3% on the devnet's fuller state.
+
+Preprod's cost models are not the devnet's. PlutusV3 has 350 parameters on
+preprod and 251 in the devnet's genesis, and 7 of the 251 they share differ;
+PlutusV1 and PlutusV2 also have more on preprod, with 3 shared ones that differ.
+Evaluated offline with the devnet's cost models, each of the seven transactions
+takes the same memory and 95_751 to 126_748 more steps, under 0.002%. The gap
+between this table and the devnet's table of the pinned counts comes from the
+accounts instead. The devnet measured M1 to M4 on a policy of 20 payees, M5, W1
+and W2 on one of 50 payees, 30 employees and 10 funders that budgets one token,
+and W3 on a state that held every asset. Where the policies are closest,
+preprod's W1 and W2 take 61_702 and 35_581 memory units more than the devnet's
+(0.4 and 0.2 points): seven budgeted tokens with long names instead of one with
+a short name, on an empty state where the devnet's held what its earlier
+payments left. W3 takes 823_994 fewer (5.0 points), with the same policy: its
+state had no entry in `spent` or `owed`.
+
+### The account's creation and close
+
+The quorum's stake credentials were already registered, so four transactions
+created the account; two closed it, and sent its 922.21068 ADA and the seven
+tokens to the quorum's address. Bytes are those of the signed transactions, and
+memory and steps those their redeemers declare. The launch's memory and steps
+equal the devnet's for the same policy, to the unit.
+
+| Transaction | Hash | Bytes | Memory | Steps | Fee (lovelace) |
+|---|---|---|---|---|---|
+| mint of the seven tokens | `9dc43f981ef56c583b6a997865b84fc089e19272cd82a8aa20a23fbf2a883dd1` | 998 (6.1%) | - | - | 199_337 |
+| publication A | `ff0eb15153aeb4e6bf310c7741e2477c1f212ffaab9353af1f0379e34ebba2f8` | 13_290 (81.1%) | - | - | 740_185 |
+| publication B | `b2c0c5f38ee2695e1a65f2f4ff300bc789a7bf28cea6e1e0bc53ac921fce32a3` | 12_951 (79.0%) | - | - | 725_269 |
+| launch | `2e0eb3a5a7e6e77f5853f9367bc2cb1aaf80ea83cd9f8664459c99f80466ccb3` | 7_440 (45.4%) | 10_665_972 (64.6%) | 5_932_667_819 (59.3%) | 1_630_301 |
+| mint of the wallet | `878bc553b1c7aadcd0521ba6590bce9e1478aaaf2ce7f73881a8e15de30bcedd` | 1_605 (9.8%) | 802_512 (4.9%) | 298_167_852 (3.0%) | 581_792 |
+| close of the wallet and the Settings | `f17bc6fa22a06582fc7e77640360a5016386552936969dd0d8867fff21ca80b5` | 1_731 (10.6%) | 780_031 (4.7%) | 260_100_927 (2.6%) | 683_195 |
+| close of the reference scripts | `e96dcb2b71149a722f05a03a13c63faefca594075044239dcbcfdbd62a194f15` | 755 (4.6%) | - | - | 576_489 |
 
 ## Not measured
 

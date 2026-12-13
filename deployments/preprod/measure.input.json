@@ -1,0 +1,312 @@
+{
+  "quorum": {
+    "members": [
+      "49ffeda5d63ed0cfbd81ff984bc551d4decaeed8e8543db1d5c39273",
+      "7fc7604815fefcb468b8f8a2a660b25e09761bbde4eda0dd65c061d0",
+      "67093e8ccef007c12d9e8f547bdf18b3949e66a7de6cd616e3e8fb6f"
+    ],
+    "threshold": 2
+  },
+  "hotKey": "bdd9ed7181ad0a8e8c36c2ba1df5737f30f7a14460b61da09125a5d7",
+  "config": {
+    "budgets": [
+      {
+        "unit": "lovelace",
+        "amount": "100000000000"
+      },
+      {
+        "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303031",
+        "amount": "1000000000000000"
+      },
+      {
+        "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303032",
+        "amount": "1000000000000000"
+      },
+      {
+        "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303033",
+        "amount": "1000000000000000"
+      },
+      {
+        "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303034",
+        "amount": "1000000000000000"
+      },
+      {
+        "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303035",
+        "amount": "1000000000000000"
+      },
+      {
+        "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303036",
+        "amount": "1000000000000000"
+      },
+      {
+        "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303037",
+        "amount": "1000000000000000"
+      }
+    ],
+    "payees": [
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsxyqyl",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqs929n3z",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpqlpev09",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqa3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqps2dcl6c",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqp93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzq735adn",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzsta4wcw",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqp43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqrq3kf3xf",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpa3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqrsy6gzn5",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqyqvpdnk8",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqzd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqysedvqr6",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9qrxslaa",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqza3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9sk23vgq",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqr93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqxqzkawlt",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqrd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqxsh6ua2k",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqr43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq8qd3qz53",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqra3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq8scap3pv",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqy93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqgqpgk0fx",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqyd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqgs5yhuum",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqy43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfqw0trzu",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqya3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfsmr2shp",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq993qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2q0lxjq2",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9d3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2s6n8p4h",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq943qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqtqqcm7ts",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9a3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqts456d7d",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqx93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqvqa0lum7",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqxd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqvsgr70wr",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqx43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqdqjgzssy",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqxa3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqds8yrr9e",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq893qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqwqnc0pjj",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq8d3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqwsx5wj80",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq843qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq0quljdeg",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq8a3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq0sfnn7v4",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqg93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsqm6f77y",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqgd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsswkgdte",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqg43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3q5a5j47",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqga3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3sp34pqr",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqf93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjq4derhg",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqjsqpcsz4",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqf43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqnq62y0uj",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfa3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqns0x9uf0",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq293qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5q8aqdvu",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2d3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5sj3p7ep",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq243qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4qg6ap8x",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq2a3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq4sakujjm",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqt93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkqf2ss9s",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqtd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqksux3rsd",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqt43qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhqxdduw2",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqta3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqhsnpv0mh",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqv93qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcq25m3na",
+      "addr_test1qzcqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqvd3qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcslc6zxq"
+    ],
+    "payroll": {
+      "employees": [
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000001"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000002"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000003"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000004"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000005"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000006"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000007"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000008"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000009"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000000a"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000000b"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000000c"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000000d"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000000e"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000000f"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000010"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000011"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000012"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000013"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000014"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000015"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000016"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000017"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000018"
+        },
+        {
+          "kind": "key",
+          "hash": "b2000000000000000000000000000000000000000000000000000019"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000001a"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000001b"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000001c"
+        },
+        {
+          "kind": "key",
+          "hash": "b200000000000000000000000000000000000000000000000000001d"
+        }
+      ],
+      "minDuration": 86400000,
+      "maxDuration": 2678400000,
+      "startMargin": 3600000,
+      "recoveryGrace": 2592000000
+    },
+    "maxTxFee": "5000000",
+    "funders": [
+      "b3000000000000000000000000000000000000000000000000000000",
+      "b3000000000000000000000000000000000000000000000000000001",
+      "b3000000000000000000000000000000000000000000000000000002",
+      "b3000000000000000000000000000000000000000000000000000003",
+      "b3000000000000000000000000000000000000000000000000000004",
+      "b3000000000000000000000000000000000000000000000000000005",
+      "b3000000000000000000000000000000000000000000000000000006",
+      "b3000000000000000000000000000000000000000000000000000007",
+      "b3000000000000000000000000000000000000000000000000000008",
+      "b3000000000000000000000000000000000000000000000000000009"
+    ]
+  },
+  "interval": 86400000,
+  "feeBps": 20,
+  "feeAddress": "addr_test1qr53zekzfp5kslr76d0ec8z69u9swr6m0rld7v7ktnucfm36h45p2mxjwqh2qu9cgqgemy79u5q5k2hj2qkql3c846gqsjslae",
+  "settleThresholds": [
+    {
+      "unit": "lovelace",
+      "amount": "1000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303031",
+      "amount": "1000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303032",
+      "amount": "1000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303033",
+      "amount": "1000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303034",
+      "amount": "1000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303035",
+      "amount": "1000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303036",
+      "amount": "1000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303037",
+      "amount": "1000000000"
+    }
+  ],
+  "settleMinLovelace": "3000000",
+  "initialFunds": [
+    {
+      "unit": "lovelace",
+      "amount": "750000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303031",
+      "amount": "1000000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303032",
+      "amount": "1000000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303033",
+      "amount": "1000000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303034",
+      "amount": "1000000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303035",
+      "amount": "1000000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303036",
+      "amount": "1000000000000"
+    },
+    {
+      "unit": "4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f5465737455534430303030303030303030303030303030303030303030303037",
+      "amount": "1000000000000"
+    }
+  ]
+}
