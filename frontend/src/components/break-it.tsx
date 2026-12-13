@@ -19,7 +19,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { ABOUT } from "@/lib/account-names";
-import { HOT_KEY_DOWNLOAD, keyFileWallet, specLink } from "@/lib/attack-view";
+import { HOT_KEY_DOWNLOAD, keyFileWallet, type PublishedKey, specLink } from "@/lib/attack-view";
 import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { DEPLOYED } from "@/lib/deployments";
 import { afterSend, isAccountChange, sendFailure } from "@/lib/send-outcome";
@@ -29,8 +29,6 @@ import { type Attempt, AttackCard } from "./attack-card";
 import { Amounts, BudgetMeter, ReadFailure, ReadNote } from "./bits";
 import { useAccount } from "./use-account";
 import { actionText, Landed, Unsure, WalletConnect } from "./wallet-connect";
-
-export type PublishedKey = { cborHex: string; file: string };
 
 const d = DEPLOYED.open;
 

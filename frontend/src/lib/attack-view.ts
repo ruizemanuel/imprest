@@ -4,6 +4,8 @@ import type { AttackId, AttackOutcome, ScriptName } from "imprest-off-chain";
 export const HOT_KEY_FILE = "open-hot-key.json";
 export const HOT_KEY_DOWNLOAD = "open-hot.skey";
 
+export type PublishedKey = { cborHex: string; file: string };
+
 const SIGNING_KEY_TYPE = "PaymentSigningKeyShelley_ed25519";
 const SIGNING_KEY_CBOR = /^5820[0-9a-f]{64}$/;
 const SPEC_URL = "https://github.com/ruizemanuel/imprest/blob/main/spec/imprest.md";
@@ -92,8 +94,6 @@ export function unavailableText(id: AttackId): string {
   );
 }
 
-// The page refuses to build with a key file it cannot read, rather than show the
-// attacks without a key.
 export function hotKeyOf(text: string): string {
   let parsed: { type?: unknown; cborHex?: unknown };
   try {
