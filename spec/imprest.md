@@ -612,8 +612,10 @@ The tools also ask before signing a transaction that mints or burns under a
 policy other than the account's wallet NFT and Settings policies. A native
 policy may need a key of the wallet, and since the witness set is not signed, a
 redeemer shown for a policy does not prove that a script runs it. Creating and
-closing an account mint and burn only under those policies; a migration mints
-under the new account's wallet policy, so its signers are asked.
+closing an account mint and burn only under those policies. A migration, which
+both quorums sign with the old account file, mints under the new account's
+wallet policy, so its signers are asked, and agree once the summary, which
+lists the mint, checks out.
 
 ## 7. Invariants
 

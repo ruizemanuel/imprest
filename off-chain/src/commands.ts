@@ -757,8 +757,9 @@ const SPECS: Record<string, Spec> = {
       "quorum: that needs --sign with its members, and writes --out. The migration itself needs\n" +
       "both quorums: with --sign holding both it is sent at once; otherwise run migrate again,\n" +
       "with --export, once --out exists, and pass the transaction to both quorums' members.\n" +
-      "It mints under the new account's policy and burns under the old one's, so tx sign asks\n" +
-      "each of them first: they sign with --spend-my-utxos once its summary checks out.\n" +
+      "Both quorums sign it with the old account file. It mints the new account's wallet NFT,\n" +
+      "under a policy that file does not list, so tx sign asks each member first: they sign\n" +
+      "with --spend-my-utxos once its summary, which lists the mint, checks out.\n" +
       QUORUM_HELP,
     options: { ...QUORUM_OPTIONS, input: { type: "string" }, out: { type: "string" } },
     async run(values) {
@@ -824,10 +825,11 @@ const SPECS: Record<string, Spec> = {
       "outputs, as one the member built does, unless --spend-my-utxos says to pay from them. It\n" +
       "refuses one that spends an output it cannot read, too, since that may be the wallet's\n" +
       "change from a transaction still waiting for signatures, and one that mints or burns\n" +
-      "under a policy that is not the account's, as a migration does under the new account's,\n" +
-      "since a key of the wallet could authorize it. When the transaction follows another in\n" +
-      "the same chain, such as the second file of a close, give that earlier file with --after\n" +
-      "so the outputs it creates can be read.",
+      "under a policy that is not the account's, since a key of the wallet could authorize it.\n" +
+      "A migration mints the new account's wallet NFT, so each member signs it with\n" +
+      "--spend-my-utxos once the summary, which lists the mint, checks out. When the\n" +
+      "transaction follows another in the same chain, such as the second file of a close, give\n" +
+      "that earlier file with --after so the outputs it creates can be read.",
     options: {
       account: { type: "string" },
       wallet: { type: "string" },

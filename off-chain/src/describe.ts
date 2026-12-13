@@ -279,7 +279,7 @@ export function ownSpend(
     ...voted.map(({ voter }) => [keyHashOf(voter.credential)]),
   ].some((hashes) => !hashes.some(held));
   // A native policy may need the wallet's key, and a redeemer does not rule one out: the
-  // witness set is not signed. Only the account's own policies mint without asking.
+  // witness set is not signed.
   const policies = new Set(o.policies ?? []);
   const minted = [...(body.mint() ?? new Map()).entries()]
     .map(([unit, amount]) => ({
