@@ -1,6 +1,7 @@
 export const MAX_POST_BYTES = 65_536;
 export const MAX_TX_BYTES = 16_384;
 export const EVALUATE_PATH = "utils/txs/evaluate/utxos";
+export const SUBMIT_PATH = "tx/submit";
 export const PROXY_LIMITS = Object.freeze({ get: 120, post: 10, global: 1_200 });
 export const DEMETER_PREPROD = "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0";
 

@@ -13,6 +13,7 @@ import {
   MAX_TX_BYTES,
   PROXY_LIMITS,
   RateLimiter,
+  SUBMIT_PATH,
   type Upstream,
   upstream,
 } from "@/lib/proxy-policy";
@@ -138,7 +139,7 @@ async function forward(request: Request): Promise<Response> {
     // The network detail (addresses, ports, certificate names) is for the operator's log only.
     console.error(`chain proxy: ${method} ${url.pathname}: ${redactSecrets(failureText(error), secrets)}`);
     const timedOut = error instanceof Error && error.name === "TimeoutError";
-    const outcome = method === "POST" ? `; ${UNKNOWN_OUTCOME}, so check the chain before sending it again` : "";
+    const outcome = target === SUBMIT_PATH ? `; ${UNKNOWN_OUTCOME}, so check the chain before sending it again` : "";
     if (timedOut) return answer(504, "Gateway Timeout", `The chain provider did not answer in time${outcome}`);
     return answer(502, "Bad Gateway", `The chain provider did not answer${outcome}`);
   }

@@ -3,6 +3,7 @@
 import {
   type AccountDeployment,
   type AssetAmount,
+  DEPOSIT_WINDOW_MS,
   type PreparedDeposit,
   prepareDeposit,
   sendFromWallet,
@@ -11,9 +12,10 @@ import { resolveTxHash } from "@meshsdk/core";
 import { useEffect, useState } from "react";
 
 import { sending, throughProxy, type WalletChain } from "@/lib/chain";
+import { clockText } from "@/lib/format";
 import { assetOf, bundleOf } from "@/lib/pay-view";
 import { type AmountView, amountView, quantityText, type StatusView } from "@/lib/status-view";
-import { sendFailure } from "@/lib/send-outcome";
+import { afterSend, latestOnly, sendFailure } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Amounts } from "./bits";
@@ -25,7 +27,7 @@ type Step =
   | { kind: "ready"; prepared: PreparedDeposit; adds: AmountView[]; chain: WalletChain; problem?: string }
   | { kind: "signing"; prepared: PreparedDeposit; adds: AmountView[]; chain: WalletChain }
   | { kind: "sending" }
-  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain }
+  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain; validUntil?: number }
   | { kind: "landed"; txHash: string };
 
 const ADA = { policyId: "", assetName: "" };
@@ -48,10 +50,12 @@ export function DepositForm({
   const { connected, disconnect } = useWallet();
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [step, setStep] = useState<Step>({ kind: "editing" });
+  const [reviews] = useState(latestOnly);
 
   useEffect(() => {
+    reviews.cancel();
     setStep((last) => (["signing", "sending", "unsure"].includes(last.kind) ? last : { kind: "editing" }));
-  }, [connected]);
+  }, [connected, reviews]);
 
   const fields = depositable(view);
   const notFunder =
@@ -75,11 +79,14 @@ export function DepositForm({
     }
     setStep({ kind: "building" });
     const { chain } = connected;
+    const current = reviews.begin();
     try {
-      const prepared = await throughProxy(chain.provider, () => prepareDeposit(chain.ctx, d, connected.api, assets));
-      setStep({ kind: "ready", prepared, adds: assets.map(amountView), chain });
+      const prepared = await throughProxy(chain.provider, () =>
+        prepareDeposit(chain.ctx, d, connected.api, assets, { validForMs: DEPOSIT_WINDOW_MS }),
+      );
+      if (current()) setStep({ kind: "ready", prepared, adds: assets.map(amountView), chain });
     } catch (error) {
-      setStep({ kind: "editing", problem: actionText(error) });
+      if (current()) setStep({ kind: "editing", problem: actionText(error) });
     }
   };
 
@@ -98,10 +105,16 @@ export function DepositForm({
       onLanded();
     } catch (error) {
       const failure = sendFailure(error);
-      if (failure.kind === "account-changed") disconnect(failure.message);
-      else if (failure.kind === "unknown" || failure.kind === "maybe-landed") {
-        setStep({ kind: "unsure", txHash: resolveTxHash(prepared.unsignedTx), message: failure.message, chain });
-      } else setStep({ kind: "ready", prepared, adds, chain, problem: failure.message });
+      const next = afterSend(failure);
+      if (next === "disconnect") {
+        setStep({ kind: "editing" });
+        disconnect(failure.message);
+      } else if (next === "unsure") {
+        const txHash = resolveTxHash(prepared.unsignedTx);
+        const { validUntil } = prepared;
+        setStep({ kind: "unsure", txHash, message: failure.message, chain, ...(validUntil === undefined ? {} : { validUntil }) });
+      } else if (next === "review") setStep({ kind: "editing", problem: failure.message });
+      else setStep({ kind: "ready", prepared, adds, chain, problem: failure.message });
     }
   };
 
@@ -146,10 +159,12 @@ export function DepositForm({
           txHash={step.txHash}
           message={step.message}
           provider={step.chain.provider}
+          {...(step.validUntil === undefined ? {} : { validUntil: step.validUntil })}
           onFound={(txHash) => {
             setStep({ kind: "landed", txHash });
             onLanded();
           }}
+          onClosed={() => setStep({ kind: "editing" })}
           onRefresh={onLanded}
         />
       ) : step.kind === "ready" || step.kind === "signing" ? (
@@ -170,8 +185,25 @@ export function DepositForm({
             </dd>
             <dt>Collateral</dt>
             <dd>
-              <p>Some of your wallet&apos;s ADA, put up in case a script fails, and not spent when they pass</p>
+              <p>
+                {step.prepared.collateral === undefined ? (
+                  "Some of your wallet's ADA"
+                ) : (
+                  <>
+                    <span className="figure">{quantityText(ADA, step.prepared.collateral)}</span> ADA from your wallet
+                  </>
+                )}
+                , put up in case a script fails, and not spent when they pass
+              </p>
             </dd>
+            {step.prepared.validUntil === undefined ? null : (
+              <>
+                <dt>Window</dt>
+                <dd>
+                  <p>Sign it before {clockText(step.prepared.validUntil)}, or it cannot land.</p>
+                </dd>
+              </>
+            )}
           </dl>
           {step.kind === "ready" && step.problem !== undefined ? (
             <p className="problem" role="alert">

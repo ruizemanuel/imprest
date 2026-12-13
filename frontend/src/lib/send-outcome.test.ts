@@ -3,7 +3,18 @@ import { StaleAccountError, TxExpiredError } from "imprest-off-chain";
 import { describe, expect, it, vi } from "vitest";
 
 import { browserProvider, sending, UnknownOutcomeError, walletChain } from "./chain";
-import { ACCOUNT_CHANGED, isAccountChange, MAYBE_LANDED, sendFailure, txLanded } from "./send-outcome";
+import {
+  ACCOUNT_CHANGED,
+  afterSend,
+  GONE_MARGIN_MS,
+  isAccountChange,
+  latestOnly,
+  MAYBE_LANDED,
+  sendFailure,
+  STALE,
+  txLanded,
+  txOutcome,
+} from "./send-outcome";
 
 const TX = "ab".repeat(32);
 
@@ -21,18 +32,56 @@ describe("what a failed send means for the form that sent it", () => {
     expect(sendFailure(failed).kind).toBe("retry");
   });
 
-  it("never offers to send again a transaction whose outcome is unknown, or whose inputs are spent", () => {
+  it("never offers to send again or rebuild a transaction whose outcome is unknown, or a passed one whose inputs are spent", () => {
     const unknown = sendFailure(new UnknownOutcomeError("The transaction was sent, but it has not shown up"));
     expect(unknown.kind).toBe("unknown");
     expect(unknown.message).toContain("has not shown up");
+    expect(afterSend(unknown)).toBe("unsure");
 
-    const resent = sendFailure(new StaleAccountError([{ txHash: TX, outputIndex: 0 }]));
+    const spent = new StaleAccountError([{ txHash: TX, outputIndex: 0 }]);
+    const resent = sendFailure(spent, { passed: true });
     expect(resent).toEqual({ kind: "maybe-landed", message: MAYBE_LANDED });
     expect(resent.message).toContain("may have landed");
     expect(resent.message).toContain("Status tab before you build it again");
+    expect(afterSend(resent)).toBe("unsure");
 
     expect(sendFailure(new TxExpiredError(Date.UTC(2026, 11, 12, 16))).kind).toBe("expired");
     expect(sendFailure(new Error("The proxy refused it")).kind).toBe("retry");
+    expect(afterSend(sendFailure(new Error("The proxy refused it")))).toBe("retry");
+  });
+
+  it("sends a form back to review when the transaction it built went stale before it was sent", () => {
+    const stale = sendFailure(new StaleAccountError([{ txHash: TX, outputIndex: 0 }]));
+    expect(stale).toEqual({ kind: "stale", message: STALE });
+    expect(stale.message).toMatch(/^Nothing was sent: .* Review it again\.$/);
+    expect(afterSend(stale)).toBe("review");
+    expect(afterSend(sendFailure({ code: -4 }))).toBe("disconnect");
+  });
+
+  it("drops a review that a newer one, or a wallet change, has overtaken", () => {
+    const reviews = latestOnly();
+    const first = reviews.begin();
+    expect(first()).toBe(true);
+    const second = reviews.begin();
+    expect([first(), second()]).toEqual([false, true]);
+    reviews.cancel();
+    expect(second()).toBe(false);
+  });
+
+  it("calls a transaction gone only once the chain has passed its window by the margin and it never showed up", async () => {
+    const UNTIL = Date.UTC(2026, 11, 13, 12);
+    const chainAt = (now: number, landed: boolean) => ({
+      get: async (url: string) => {
+        expect(url).toBe("blocks/latest");
+        return { time: now / 1000 };
+      },
+      fetchUTxOs: async () => (landed ? [{}] : Promise.reject(JSON.stringify({ status: 404 }))),
+    });
+    expect(GONE_MARGIN_MS).toBe(120_000);
+    await expect(txOutcome(chainAt(UNTIL + GONE_MARGIN_MS, false), TX, UNTIL)).resolves.toBe("gone");
+    await expect(txOutcome(chainAt(UNTIL + GONE_MARGIN_MS - 1_000, false), TX, UNTIL)).resolves.toBe("pending");
+    await expect(txOutcome(chainAt(UNTIL + GONE_MARGIN_MS, true), TX, UNTIL)).resolves.toBe("landed");
+    await expect(txOutcome(chainAt(UNTIL + 10 * GONE_MARGIN_MS, false), TX)).resolves.toBe("pending");
   });
 
   it("looks a transaction up by its hash, and calls one the chain does not know not landed", async () => {

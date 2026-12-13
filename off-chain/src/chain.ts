@@ -30,7 +30,7 @@ export function proposeTtlMs(ctx: Pick<TxContext, "provider">, ttlMs?: number): 
 // A validity range built from the latest block never starts ahead of the slot the
 // node checks it against, as one built from the local clock can while the next
 // block is pending.
-export async function chainTime(fetcher: IFetcher): Promise<number> {
+export async function chainTime(fetcher: Pick<IFetcher, "get">): Promise<number> {
   const block = await fetcher.get("blocks/latest");
   return Number(block.time) * 1000;
 }

@@ -39,6 +39,8 @@ type HttpClient = {
   request(config: HttpConfig): Promise<unknown>;
 };
 
+const isSubmission = (url: string | undefined) => /(?:^|\/)tx\/submit$/.test(url ?? "");
+
 // Yaci answers 500, or never answers, when two account reads overlap; Mesh's client has no timeout.
 // A timed-out POST has an unknown outcome, so it is never repeated.
 // Mesh's error parser cannot read a request object under Node, so the final error drops it.
@@ -79,8 +81,10 @@ export function boundHttp(provider: object, limits: Partial<HttpLimits> = {}): v
         const made = attempt - 1;
         error.message = isRead
           ? `${call}: no answer in ${readTimeoutMs} ms after ${made} ${made === 1 ? "try" : "tries"}`
-          : `${call}: no answer in ${writeTimeoutMs} ms; ${UNKNOWN_OUTCOME} and a transaction ` +
-            "may have been accepted, so check the chain before sending it again";
+          : isSubmission(config.url)
+            ? `${call}: no answer in ${writeTimeoutMs} ms; ${UNKNOWN_OUTCOME} and a transaction ` +
+              "may have been accepted, so check the chain before sending it again"
+            : `${call}: no answer in ${writeTimeoutMs} ms`;
         error.request = undefined;
       }
       return Promise.reject(error);

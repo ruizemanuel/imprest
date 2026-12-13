@@ -24,7 +24,7 @@ import {
   passState,
   readEnvelope,
 } from "@/lib/quorum-view";
-import { ACCOUNT_CHANGED, isAccountChange, sendFailure } from "@/lib/send-outcome";
+import { ACCOUNT_CHANGED, afterSend, isAccountChange, sendFailure } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Hash } from "./bits";
@@ -141,8 +141,8 @@ export function SignAndPass({
       setQueue(queue.slice(1));
       onLanded();
     } catch (error) {
-      const failure = sendFailure(error);
-      if (failure.kind === "unknown" || failure.kind === "maybe-landed") {
+      const failure = sendFailure(error, { passed: true });
+      if (afterSend(failure) === "unsure") {
         setStep({ kind: "unsure", txHash: view.txHash, message: failure.message });
       } else setStep({ kind: "idle", problem: failure.message });
     }
@@ -177,11 +177,13 @@ export function SignAndPass({
           txHash={step.txHash}
           message={step.message}
           provider={chain.provider}
+          {...(view?.validUntil === undefined ? {} : { validUntil: view.validUntil })}
           onFound={(txHash) => {
             setStep({ kind: "landed", txHash });
             setQueue(queue.slice(1));
             onLanded();
           }}
+          onClosed={() => setStep({ kind: "idle" })}
           onRefresh={onLanded}
         />
       ) : null}
@@ -276,6 +278,7 @@ export function SignAndPass({
           </dl>
           <WalletConnect asks="To sign, connect the browser wallet of a quorum member who has not signed yet." />
           {state?.signNote === undefined || state.expired ? null : <p className="quiet">{state.signNote}</p>}
+          {state?.submitNote === undefined ? null : <p className="quiet">{state.submitNote}</p>}
           {step.kind === "idle" && step.problem !== undefined ? (
             <p className="problem" role="alert">
               {step.problem}

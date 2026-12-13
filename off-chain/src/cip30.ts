@@ -30,10 +30,16 @@ import {
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
-import { assertMarkedValid, ownSpend, type ResolvedInput, resolvedOf } from "./describe.js";
+import {
+  assertMarkedValid,
+  ownSpend,
+  type ResolvedInput,
+  resolvedOf,
+  txValidUntil,
+} from "./describe.js";
 import type { Quorum } from "./quorum.js";
 import { SpendsOwnFundsError, spendsOwnFunds, submitAndAwait } from "./submit.js";
-import type { WalletOnlyTx } from "./txbuild.js";
+import { assertFresh, spentInputs, type WalletOnlyTx } from "./txbuild.js";
 
 export type Cip30Api = Cip30WalletApi & {
   getRewardAddresses?(): Promise<string[]>;
@@ -339,7 +345,16 @@ export type PreparedPay = WalletOnlyTx & {
   collateral: UTxO;
 };
 
-export type PreparedDeposit = { unsignedTx: string; fee: bigint; key: string; utxos: UTxO[] };
+export type PreparedDeposit = {
+  unsignedTx: string;
+  fee: bigint;
+  key: string;
+  utxos: UTxO[];
+  collateral?: bigint;
+  validUntil?: number;
+};
+
+export const DEPOSIT_WINDOW_MS = 600_000;
 
 // The current WalletConfig, not the account file, names the hot key: the quorum may have
 // rotated it since the file was written.
@@ -378,19 +393,33 @@ export async function preparePay(
   return { ...built, payments, key, collateral };
 }
 
+// The window is opt-in because ten minutes reach past the slots a devnet's node can translate.
 export async function prepareDeposit(
   ctx: TxContext,
   d: AccountDeployment,
   api: Cip30Api,
   assets: AssetAmount[],
+  o: { validForMs?: number } = {},
 ): Promise<PreparedDeposit> {
-  const { key, utxos } = await connectWallet(api, ctx.provider);
+  const { key, utxos, now } = await connectWallet(api, ctx.provider);
   const policySettings = await currentSettings(ctx, d, d.policySettings.scriptHash);
   const config = policyConfigFromJson(policySettings.current, d.networkId);
   const problems = depositProblems(config, key, assets);
   if (problems.length > 0) throw new DepositRefusedError(problems);
-  const built = await buildDeposit(ctx, d, api, assets, { policySettings: policySettings.utxo });
-  return { unsignedTx: built.tx, fee: built.fee, key, utxos };
+  const built = await buildDeposit(ctx, d, api, assets, {
+    policySettings: policySettings.utxo,
+    ...(o.validForMs === undefined ? {} : { validUntil: now + o.validForMs }),
+  });
+  const validUntil = txValidUntil(built.tx, ctx.network);
+  const collateral = core.deserializeTx(built.tx).body().totalCollateral();
+  return {
+    unsignedTx: built.tx,
+    fee: built.fee,
+    key,
+    utxos,
+    ...(collateral === undefined ? {} : { collateral: BigInt(collateral) }),
+    ...(validUntil === undefined ? {} : { validUntil }),
+  };
 }
 
 export async function sendFromWallet(
@@ -399,6 +428,7 @@ export async function sendFromWallet(
   unsignedTx: string,
   o: { signer: string; spent?: readonly UTxO[]; onSigned?: () => void },
 ): Promise<string> {
+  await assertFresh(ctx, spentInputs(unsignedTx));
   const signed = await signPartial(api, unsignedTx);
   if (!(await signedKeyHashes(signed)).includes(o.signer)) {
     throw new Error(

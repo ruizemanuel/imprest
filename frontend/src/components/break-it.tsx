@@ -12,6 +12,7 @@ import {
   prepareHonestPay,
   runAttack,
   sendHonestPay,
+  txValidUntil,
   walletUtxos,
 } from "imprest-off-chain";
 import Link from "next/link";
@@ -21,7 +22,7 @@ import { ABOUT } from "@/lib/account-names";
 import { HOT_KEY_DOWNLOAD, keyFileWallet, specLink } from "@/lib/attack-view";
 import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { DEPLOYED } from "@/lib/deployments";
-import { isAccountChange, sendFailure } from "@/lib/send-outcome";
+import { afterSend, isAccountChange, sendFailure } from "@/lib/send-outcome";
 import { type ConnectedWallet, useWallet } from "@/lib/wallet";
 
 import { type Attempt, AttackCard } from "./attack-card";
@@ -199,7 +200,7 @@ function PublishedKeySection({ hotKey }: { hotKey: PublishedKey }) {
 type PayStep =
   | { kind: "idle"; problem?: string }
   | { kind: "sending" }
-  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain }
+  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain; validUntil?: number }
   | { kind: "landed"; txHash: string };
 
 function HonestPay({ hotKey, onLanded }: { hotKey: PublishedKey; onLanded: () => void }) {
@@ -230,10 +231,11 @@ function HonestPay({ hotKey, onLanded }: { hotKey: PublishedKey; onLanded: () =>
       onLanded();
     } catch (error) {
       const failure = sendFailure(error);
-      if (failure.kind === "account-changed") disconnect(failure.message);
-      if (failure.kind === "unknown" || failure.kind === "maybe-landed") {
+      if (afterSend(failure) === "disconnect") disconnect(failure.message);
+      if (afterSend(failure) === "unsure") {
         const txHash = resolveTxHash(prepared.unsignedTx);
-        setStep({ kind: "unsure", txHash, message: failure.message, chain });
+        const validUntil = txValidUntil(prepared.unsignedTx, "preprod");
+        setStep({ kind: "unsure", txHash, message: failure.message, chain, ...(validUntil === undefined ? {} : { validUntil }) });
       } else setStep({ kind: "idle", problem: failure.message });
     }
   };
@@ -254,10 +256,12 @@ function HonestPay({ hotKey, onLanded }: { hotKey: PublishedKey; onLanded: () =>
           txHash={step.txHash}
           message={step.message}
           provider={step.chain.provider}
+          {...(step.validUntil === undefined ? {} : { validUntil: step.validUntil })}
           onFound={(txHash) => {
             setStep({ kind: "landed", txHash });
             onLanded();
           }}
+          onClosed={() => setStep({ kind: "idle" })}
           onRefresh={onLanded}
         />
       ) : (

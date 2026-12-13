@@ -12,6 +12,7 @@ import {
   policyConfigFromText,
   type ResolvedInput,
   signatureProgress,
+  signaturesShort,
   type SpendsOwnFundsError,
   type TxEnvelope,
   type TxSummary,
@@ -232,6 +233,7 @@ export type EnvelopeView = {
   threshold: number;
   enough: boolean;
   validUntil?: number;
+  short?: string;
 };
 
 export async function readEnvelope(
@@ -247,6 +249,7 @@ export async function readEnvelope(
   const [headline = "", ...details] = formatTxSummary(summary).split("\n");
   const progress = await signatureProgress(envelope.tx, d.quorum);
   const validUntil = txValidUntil(envelope.tx, "preprod");
+  const short = await signaturesShort(envelope.tx, resolved);
   return {
     envelope,
     summary,
@@ -255,6 +258,7 @@ export async function readEnvelope(
     txHash: resolveTxHash(envelope.tx),
     ...progress,
     ...(validUntil === undefined ? {} : { validUntil }),
+    ...(short === undefined ? {} : { short }),
   };
 }
 
@@ -315,6 +319,7 @@ export type PassState = {
   canSign: boolean;
   signNote?: string;
   canSubmit: boolean;
+  submitNote?: string;
 };
 
 export function passState(view: EnvelopeView, key: string | undefined, now: number): PassState {
@@ -326,12 +331,14 @@ export function passState(view: EnvelopeView, key: string | undefined, now: numb
   else if (!view.signed.includes(key) && !view.missing.includes(key)) {
     signNote = `This wallet's key ${key} is not one of the quorum's members, so its signature would not count.`;
   } else if (view.signed.includes(key)) signNote = "This wallet's key has signed it already.";
+  const submitNote = view.enough && !expired ? view.short : undefined;
   return {
     expired,
     ...(left === undefined ? {} : { left }),
     canSign: signNote === undefined,
     ...(signNote === undefined ? {} : { signNote }),
-    canSubmit: view.enough && !expired,
+    canSubmit: view.enough && view.short === undefined && !expired,
+    ...(submitNote === undefined ? {} : { submitNote }),
   };
 }
 

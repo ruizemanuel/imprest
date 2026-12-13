@@ -17,6 +17,7 @@ import {
   NoUtxosError,
   OtherTestnetError,
   pickCollateral,
+  sendFromWallet,
   signAsMember,
   WrongNetworkError,
 } from "./cip30.js";
@@ -26,6 +27,7 @@ import { SpendsOwnFundsError } from "./submit.js";
 import { cip30Of } from "./testing/cip30.js";
 import { ADA, ADDRESSES, keyAddress, markedInvalid, USDM } from "./testing/fixture.js";
 import { type Ledger, offlineLedger } from "./testing/offline.js";
+import { StaleAccountError } from "./txbuild.js";
 
 const ONE_ADA = 1_000_000n;
 const FUNDED_TX = "4f".repeat(32);
@@ -329,5 +331,38 @@ describe("a quorum member signing in a CIP-30 wallet", () => {
     const refusing = { ...cip30Of(signer.wallet), getCollateral: () => Promise.reject(new Error("no collateral")) };
     const unread = await asked(refusing, pledges);
     expect([unread.collateral, unread.unread]).toEqual([[], [kept]]);
+  });
+});
+
+describe("a transaction sent from a CIP-30 wallet", () => {
+  it("is checked against the chain before the wallet signs it, so the wallet never signs one already stale", async () => {
+    const ledger = offlineLedger();
+    const payer = new MeshWallet({
+      networkId: 0,
+      fetcher: ledger.provider,
+      key: { type: "mnemonic", words: MeshWallet.brew() as string[] },
+    });
+    await payer.init();
+    const address = await payer.getChangeAddress();
+    ledger.utxos.push(utxo(0, [ada(100n)], address));
+    const built = await new TxBuilder({ network: "preprod", provider: ledger.provider }).build(
+      [output({ address: ADDRESSES.vendor, value: { lovelace: 2n * ONE_ADA } })],
+      { payer },
+    );
+    ledger.spent.add(`${"ab".repeat(32)}#0`);
+    let asked = 0;
+    const api = {
+      ...cip30Of(payer),
+      signTx: async () => {
+        asked += 1;
+        throw new Error("signed");
+      },
+    };
+
+    const stale = sendFromWallet({ provider: ledger.provider }, api, built.tx, {
+      signer: deserializeAddress(address).pubKeyHash,
+    });
+    await expect(stale).rejects.toBeInstanceOf(StaleAccountError);
+    expect([asked, ledger.submitted]).toEqual([0, []]);
   });
 });

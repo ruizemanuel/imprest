@@ -81,6 +81,13 @@ describe("the bounded writes of a provider", () => {
     expect(seen()).toBe(1);
   });
 
+  it("says of a POST other than a submission only that it got no answer, not that a transaction may have landed", async () => {
+    const { provider, seen } = await indexer(() => {});
+    const timedOut = await provider.evaluateTx(TX).catch((e: unknown) => e);
+    expect(describeError(timedOut)).toBe("POST utils/txs/evaluate: no answer in 400 ms");
+    expect(seen()).toBe(1);
+  });
+
   it("never sends a POST again that the indexer answered with a server error", async () => {
     const { provider, seen } = await indexer((_n, res) => answer(res, 500, {}));
     await expect(provider.submitTx(TX)).rejects.toMatch('"status":500');

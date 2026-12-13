@@ -300,7 +300,7 @@ npm start -- claim --vesting <tx hash>#<index> --employee ~/keys/employee.seed \
   the quorum as its threshold; `create` refuses to start without them. Every
   transaction is signed before the first is sent, each is sent once the
   provider shows the one before it, and `account.json` is written once the
-  last one landed. If one fails after others landed, `account.incomplete.json`
+  last one landed. If one fails after others were sent, `account.incomplete.json`
   keeps what was published, which the quorum takes back by closing that
   account with its wallet gone ([§6.9](spec/imprest.md#69-close-the-quorum));
   `create` will not start again with that file in place.

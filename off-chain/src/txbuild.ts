@@ -2,6 +2,7 @@ import {
   type BuiltTxData,
   collateral,
   collateralReturn,
+  core,
   guard,
   minFee as meshMinFee,
   type OutputScript,
@@ -193,6 +194,14 @@ export function replacingOne<K extends TxPart["kind"]>(
   }
   return result;
 }
+
+export const spentInputs = (txHex: string): TxInput[] =>
+  core
+    .deserializeTx(txHex)
+    .body()
+    .inputs()
+    .values()
+    .map((input) => ({ txHash: String(input.transactionId()), outputIndex: Number(input.index()) }));
 
 export async function assertFresh(
   ctx: Pick<TxContext, "provider">,

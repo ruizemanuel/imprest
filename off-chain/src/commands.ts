@@ -308,8 +308,8 @@ const SPECS: Record<string, Spec> = {
       "Creates an account from an input file. The payer pays every transaction; each --sign\n" +
       "is a quorum member, as many as the threshold. A wallet file holds a seed phrase or a\n" +
       "cardano-cli payment signing key. Every transaction is signed before the first is sent,\n" +
-      "and the account file is written once the last landed. If one fails after another\n" +
-      "landed, <out>.incomplete.json keeps what was published; create refuses to start while\n" +
+      "and the account file is written once the last landed. If one fails after another was\n" +
+      "sent, <out>.incomplete.json keeps what was published; create refuses to start while\n" +
       "that file exists. --vesting-ref names the linear_vesting reference script, which is\n" +
       "otherwise looked for at script_store and published there if it is missing.",
     options: {
@@ -350,20 +350,25 @@ const SPECS: Record<string, Spec> = {
         warn(`Warning: ${warning}`);
       }
       const txs = await createAccountTxs(ctx, d, input, { vestingRef });
+      let sent = 0;
       let landed = 0;
       try {
         await submitChain(ctx, txs, wallets, {
+          onSent: (_txHash, k) => {
+            sent = k + 1;
+          },
           onLanded: (txHash, k) => {
             landed = k + 1;
             console.log(`Transaction ${k + 1} of ${txs.length} landed: ${txHash}`);
           },
         });
       } catch (error) {
-        if (landed === 0) throw error;
+        if (sent === 0) throw error;
         throw new Error(
-          `${describeError(error)}\n${landed} of ${txs.length} transactions landed, so the ` +
-            "account is half made: the quorum takes it back with close --wallet-gone (spec " +
-            `§6.9). ${unsaved(d, incomplete) ?? `${incomplete} keeps what was published.`}`,
+          `${describeError(error)}\n${sent} of ${txs.length} transactions were sent and ` +
+            `${landed} of them landed, so the account may be half made: the quorum takes it back ` +
+            "with close --wallet-gone (spec §6.9). " +
+            (unsaved(d, incomplete) ?? `${incomplete} keeps what was published.`),
         );
       }
       const failed = unsaved(d, out);

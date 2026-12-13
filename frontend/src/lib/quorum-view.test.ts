@@ -1,4 +1,4 @@
-import { mConStr0, mConStr1, serializeData, timeAt, type UTxO } from "@meshsdk/core";
+import { core, mConStr0, mConStr1, serializeData, timeAt, type UTxO } from "@meshsdk/core";
 import { EnvelopeMismatchError, envelopeToJson, type PolicyConfig, type TxEnvelope } from "imprest-off-chain";
 import { describe, expect, it } from "vitest";
 
@@ -225,6 +225,30 @@ describe("an envelope passed between members", () => {
       readEnvelope(envelopeToJson(envelope({ account: DEPLOYED.open.wallet.address })), d),
     ).rejects.toBeInstanceOf(EnvelopeMismatchError);
     await expect(readEnvelope("{}", d)).rejects.toThrow();
+  });
+
+  it("holds back a submit that the payer still has to sign, though the quorum has, and cannot tell before it reads the inputs", async () => {
+    const PAYER = "a1".repeat(28);
+    const payerAddress = core.buildBaseAddress(0, PAYER as never, PAYER as never).toAddress().toBech32();
+    const funding = "f1".repeat(32);
+    const plain = core.Transaction.fromCbor(core.TxCBOR(NO_INPUTS_UNTIL_SLOT_100M)).toCore();
+    const tx = core.Transaction.fromCore({
+      ...plain,
+      body: { ...plain.body, inputs: [{ txId: funding as never, index: 0 }] },
+    }).toCbor();
+    const read = [{ ref: `${funding}#0`, address: payerAddress, value: [] }];
+
+    const view = await readEnvelope(envelopeToJson(envelope({ tx })), d, read);
+    expect(view.short).toBe(`It still needs a signature from ${PAYER}.`);
+    const unread = await readEnvelope(envelopeToJson(envelope({ tx })), d);
+    expect(unread.short).toBeUndefined();
+    const quorum = { signed: [FIRST, SECOND], missing: [THIRD], enough: true };
+    const now = view.validUntil! - 60_000;
+    expect(passState({ ...view, ...quorum }, THIRD, now)).toMatchObject({
+      canSubmit: false,
+      submitNote: `It still needs a signature from ${PAYER}.`,
+    });
+    expect(passState({ ...unread, ...quorum }, THIRD, now)).toMatchObject({ canSubmit: true });
   });
 
   it("lets a member sign once, submits at the threshold, and calls an expired proposal one to build again", () => {

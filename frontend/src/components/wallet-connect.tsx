@@ -4,8 +4,8 @@ import { describeError } from "imprest-off-chain";
 import { useState } from "react";
 
 import { NO_WALLET } from "@/lib/browser-wallets";
-import { explorer } from "@/lib/format";
-import { ACCOUNT_CHANGED, isAccountChange, txLanded } from "@/lib/send-outcome";
+import { clockText, explorer } from "@/lib/format";
+import { ACCOUNT_CHANGED, isAccountChange, type LookProvider, txOutcome } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Hash } from "./bits";
@@ -77,51 +77,68 @@ export function Landed({ txHash, what }: { txHash: string; what: string }) {
   );
 }
 
-// The same transaction is never offered for sending again: it may land yet, and a rebuilt one
-// could then pay twice.
+// The same transaction is never offered for sending again, nor a new one built, until the chain
+// shows that it landed or that its window closed without it: a rebuilt one could pay twice.
 export function Unsure({
   txHash,
   message,
   provider,
+  validUntil,
   onFound,
+  onClosed,
   onRefresh,
 }: {
   txHash: string;
   message: string;
-  provider: { fetchUTxOs(txHash: string): Promise<unknown[]> };
+  provider: LookProvider;
+  validUntil?: number;
   onFound: (txHash: string) => void;
+  onClosed?: () => void;
   onRefresh: () => void;
 }) {
-  const [looking, setLooking] = useState<"idle" | "busy" | "absent">("idle");
+  const [looking, setLooking] = useState<"idle" | "busy" | "pending" | "gone">("idle");
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const look = async () => {
     setLooking("busy");
     setProblem(undefined);
     try {
-      if (await txLanded(provider, txHash)) {
+      const outcome = await txOutcome(provider, txHash, validUntil);
+      if (outcome === "landed") {
         onFound(txHash);
         return;
       }
-      setLooking("absent");
+      setLooking(outcome);
     } catch (error) {
       setProblem(describeError(error));
       setLooking("idle");
     }
   };
+  const until = validUntil === undefined ? "" : ` until ${clockText(validUntil)}`;
   return (
     <div className="unsure" role="alert">
       <p className="problem">{message}</p>
       <p>
         Its transaction is <Hash value={txHash} href={explorer.transaction(txHash)} keep={10} />.
       </p>
-      {looking === "absent" ? (
-        <p className="quiet">Preprod does not show it yet. It may still land; look again in a minute.</p>
+      {looking === "pending" ? (
+        <p className="quiet">Preprod does not show it yet. It may still land{until}; look again in a minute.</p>
+      ) : looking === "gone" && validUntil !== undefined ? (
+        <p>
+          Its window closed at {clockText(validUntil)} and preprod does not show it, so it never landed and none
+          of it took effect.
+        </p>
       ) : null}
       {problem === undefined ? null : <p className="problem">{problem}</p>}
       <p className="actions">
-        <button type="button" className="button" disabled={looking === "busy"} onClick={() => void look()}>
-          {looking === "busy" ? "Looking for it…" : "Look for it on preprod"}
-        </button>
+        {looking === "gone" && onClosed !== undefined ? (
+          <button type="button" className="button" onClick={onClosed}>
+            Start again
+          </button>
+        ) : (
+          <button type="button" className="button" disabled={looking === "busy"} onClick={() => void look()}>
+            {looking === "busy" ? "Looking for it…" : "Look for it on preprod"}
+          </button>
+        )}
         <button type="button" className="button-quiet" onClick={onRefresh}>
           Read the account again
         </button>

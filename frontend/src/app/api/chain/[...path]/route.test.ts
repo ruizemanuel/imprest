@@ -87,7 +87,7 @@ describe("chain proxy route", () => {
     log.mockRestore();
   });
 
-  it("tells the browser only that the provider did not answer, and a submission that its outcome is unknown", async () => {
+  it("tells the browser only that the provider did not answer, and a submission alone that its outcome is unknown", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.stubGlobal(
       "fetch",
@@ -112,7 +112,16 @@ describe("chain proxy route", () => {
       "The chain provider did not answer; the outcome is unknown, so check the chain before " +
         "sending it again",
     );
-    expect(log).toHaveBeenCalledTimes(2);
+    const evaluated = await POST(
+      call("utils/txs/evaluate/utxos", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cbor: "84a4", additionalUtxoSet: [] }),
+      }),
+    );
+    expect(evaluated.status).toBe(502);
+    expect((await evaluated.json()).message).toBe("The chain provider did not answer");
+    expect(log).toHaveBeenCalledTimes(3);
     for (const [line] of log.mock.calls) {
       expect(String(line)).toContain("ECONNREFUSED 203.0.113.7:443");
       expectNoUpstream(String(line));

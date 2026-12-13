@@ -81,6 +81,7 @@ import {
   walletConfigFromJson,
   walletDatumFromCbor,
 } from "./data.js";
+import { txValidUntil } from "./describe.js";
 import {
   applyAccountConfig,
   applyPolicy,
@@ -889,7 +890,7 @@ describe("a deposit built offline", () => {
   const FUNDER_VALUE = 100n * ONE_ADA;
   const GIFT = 5n * ONE_ADA;
 
-  async function depositing(rewards: bigint, signer: TxWallet = funder) {
+  async function depositing(rewards: bigint, signer: TxWallet = funder, validUntil?: number) {
     const config = { ...fixtureConfig(), funders: [funderKey] };
     const { ledger, ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n], config);
     const d = await planAccount(ctx, input);
@@ -963,9 +964,21 @@ describe("a deposit built offline", () => {
     const rewardAddress = scriptRewardAddress(scripts.fundedDeposit, 0);
     ledger.rewards.set(rewardAddress, rewards);
 
-    const built = await buildDeposit(ctx, d, signer, [{ asset: ADA, amount: GIFT }]);
+    const built = await buildDeposit(ctx, d, signer, [{ asset: ADA, amount: GIFT }], {
+      validUntil,
+    });
     return { built, d, rewardAddress };
   }
+
+  it("has no window unless one is asked for, and then ends at the start of the slot it falls in", async () => {
+    const open = (await depositing(0n)).built.tx;
+    expect(txValidUntil(open)).toBeUndefined();
+    const until = Date.UTC(2026, 11, 13, 12, 0, 30, 500);
+    const timed = core.deserializeTx((await depositing(0n, funder, until)).built.tx);
+    expect(txValidUntil(timed.toCbor())).toBe(until - 500);
+    expect(timed.body().validityStartInterval()).toBeUndefined();
+    expect(timed.body().totalCollateral()).toBeGreaterThan(0n);
+  }, 120_000);
 
   it("runs both scripts from references and signs for the funder", async () => {
     const { built } = await depositing(0n);

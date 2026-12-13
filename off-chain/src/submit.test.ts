@@ -242,6 +242,49 @@ describe("a chain of transactions sent to an indexer that lags", () => {
     expect(indexer.submitted).toHaveLength(1);
   }, 60_000);
 
+  it("waits for a transaction whose submit a gateway answered with 502 or 504, and gives up at once on a refusal", async () => {
+    const sends = async (failure: string) => {
+      const indexer = fakeIndexer();
+      const payer = await walletOn(indexer, [100n]);
+      const [first] = await chainedPayments(indexer, payer.wallet);
+      const signed = await signNeeded({ provider: indexer.provider }, first!.tx, [payer.wallet]);
+      indexer.failSubmitWith(failure);
+      let sent = 0;
+      const outcome = await submitAndAwait({ provider: indexer.provider }, signed, {
+        onSent: () => (sent += 1),
+      }).catch((error: unknown) => error);
+      expect(indexer.submitted).toHaveLength(1);
+      return { outcome, sent, txHash: first!.txHash };
+    };
+    for (const status of [502, 504]) {
+      const { outcome, sent, txHash } = await sends(answer(status));
+      expect([outcome, sent]).toEqual([txHash, 1]);
+    }
+    const refused = await sends(answer(400));
+    expect([refused.outcome, refused.sent]).toEqual([answer(400), 0]);
+  }, 60_000);
+
+  it("calls a transaction sent once its submit went through, though the wait for it then fails", async () => {
+    const indexer = fakeIndexer();
+    const payer = await walletOn(indexer, [100n]);
+    const [first, second] = await chainedPayments(indexer, payer.wallet);
+    const provider = {
+      ...indexer.provider,
+      fetchUTxOs: async (hash: string, index?: number) =>
+        hash === first!.txHash ? Promise.reject(answer(401)) : indexer.provider.fetchUTxOs(hash, index),
+    } as ChainProvider;
+    const sent: [string, number][] = [];
+    const landed: number[] = [];
+    const failed = await submitChain({ provider }, [first!.tx, second!.tx], [payer.wallet], {
+      onSent: (txHash, k) => sent.push([txHash, k]),
+      onLanded: (_txHash, k) => landed.push(k),
+    }).catch((error: unknown) => error);
+
+    expect(failed).toBe(answer(401));
+    expect([sent, landed]).toEqual([[[first!.txHash, 0]], []]);
+    expect(indexer.submitted).toHaveLength(1);
+  }, 60_000);
+
   it("watches the payer's address, and asks the transaction query only once the address shows the transaction", async () => {
     const indexer = fakeIndexer({ showOnRead: [2], txQueryLag: 2 });
     const payer = await walletOn(indexer, [100n]);

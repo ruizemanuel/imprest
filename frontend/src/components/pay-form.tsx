@@ -16,7 +16,7 @@ import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { clockText, timeText } from "@/lib/format";
 import { type DurationUnit, ordersOf, type PlanView, planView, type Row, splitDuration } from "@/lib/pay-view";
 import { assetName, quantityText, type StatusView } from "@/lib/status-view";
-import { sendFailure } from "@/lib/send-outcome";
+import { afterSend, latestOnly, sendFailure } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Amounts, BudgetMeter, Hash } from "./bits";
@@ -29,7 +29,7 @@ type Step =
   | { kind: "ready"; prepared: PreparedPay; plan: PlanView; chain: WalletChain; problem?: string }
   | { kind: "signing"; prepared: PreparedPay; plan: PlanView; chain: WalletChain }
   | { kind: "sending" }
-  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain }
+  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain; validUntil: number }
   | { kind: "landed"; txHash: string };
 
 const UNITS: DurationUnit[] = ["minutes", "hours", "days"];
@@ -319,11 +319,13 @@ export function PayForm({
   const nextId = useRef(2);
   const [rows, setRows] = useState<Row[]>(() => [firstRow(view, 1)]);
   const [step, setStep] = useState<Step>({ kind: "editing" });
+  const [reviews] = useState(latestOnly);
   const now = useNow();
 
   useEffect(() => {
+    reviews.cancel();
     setStep((last) => (["signing", "sending", "unsure"].includes(last.kind) ? last : { kind: "editing" }));
-  }, [connected]);
+  }, [connected, reviews]);
 
   const signers = view.frozen
     ? freezeConfig()
@@ -343,11 +345,12 @@ export function PayForm({
     }
     setStep({ kind: "building" });
     const { chain } = connected;
+    const current = reviews.begin();
     try {
       const prepared = await throughProxy(chain.provider, () => preparePay(chain.ctx, d, connected.api, orders));
-      setStep({ kind: "ready", prepared, plan: planView(prepared, d.budgetParams.feeBps), chain });
+      if (current()) setStep({ kind: "ready", prepared, plan: planView(prepared, d.budgetParams.feeBps), chain });
     } catch (error) {
-      setStep({ kind: "editing", problem: actionText(error) });
+      if (current()) setStep({ kind: "editing", problem: actionText(error) });
     }
   };
 
@@ -365,10 +368,15 @@ export function PayForm({
       onLanded();
     } catch (error) {
       const failure = sendFailure(error);
-      if (failure.kind === "account-changed") disconnect(failure.message);
-      else if (failure.kind === "unknown" || failure.kind === "maybe-landed") {
-        setStep({ kind: "unsure", txHash: resolveTxHash(prepared.unsignedTx), message: failure.message, chain });
-      } else setStep({ kind: "ready", prepared, plan, chain, problem: failure.message });
+      const next = afterSend(failure);
+      if (next === "disconnect") {
+        setStep({ kind: "editing" });
+        disconnect(failure.message);
+      } else if (next === "unsure") {
+        const txHash = resolveTxHash(prepared.unsignedTx);
+        setStep({ kind: "unsure", txHash, message: failure.message, chain, validUntil: plan.validUntil });
+      } else if (next === "review") setStep({ kind: "editing", problem: failure.message });
+      else setStep({ kind: "ready", prepared, plan, chain, problem: failure.message });
     }
   };
 
@@ -415,10 +423,12 @@ export function PayForm({
           txHash={step.txHash}
           message={step.message}
           provider={step.chain.provider}
+          validUntil={step.validUntil}
           onFound={(txHash) => {
             setStep({ kind: "landed", txHash });
             onLanded();
           }}
+          onClosed={() => setStep({ kind: "editing" })}
           onRefresh={onLanded}
         />
       ) : step.kind === "ready" || step.kind === "signing" ? (

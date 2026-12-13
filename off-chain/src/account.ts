@@ -114,6 +114,7 @@ import {
   buildWalletOnlyTx,
   minFee,
   replacingOne,
+  spentInputs,
   type WalletOnlyTx,
 } from "./txbuild.js";
 
@@ -950,7 +951,7 @@ export async function buildDeposit(
   d: AccountDeployment,
   funder: TxWallet,
   assets: AssetAmount[],
-  o: { policySettings?: UTxO } = {},
+  o: { policySettings?: UTxO; validUntil?: number } = {},
 ): Promise<BuiltTx> {
   const funderKey = paymentKeyOf(await funder.getChangeAddress());
   if (funderKey === "") {
@@ -994,7 +995,12 @@ export async function buildDeposit(
 
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });
   const built = await builder.build(
-    [parts, guard.pubKey({ keyHash: funderKey }), referenceInput({ utxo: policySettings })],
+    [
+      parts,
+      guard.pubKey({ keyHash: funderKey }),
+      referenceInput({ utxo: policySettings }),
+      o.validUntil === undefined ? [] : validity({ until: slotStart(builder, o.validUntil) }),
+    ],
     { payer: funder },
   );
   await assertFresh(ctx, [walletUtxo.input]);
@@ -1279,16 +1285,7 @@ export async function submitAccountTx(
   ctx: Pick<TxContext, "provider">,
   signedTx: string,
 ): Promise<string> {
-  const inputs = core
-    .deserializeTx(signedTx)
-    .body()
-    .inputs()
-    .values()
-    .map((input) => ({
-      txHash: String(input.transactionId()),
-      outputIndex: Number(input.index()),
-    }));
-  await assertFresh(ctx, inputs);
+  await assertFresh(ctx, spentInputs(signedTx));
   return ctx.provider.submitTx(signedTx);
 }
 

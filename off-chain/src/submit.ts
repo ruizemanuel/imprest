@@ -398,6 +398,30 @@ async function shortOfSignatures(txHex: string, spent: readonly Utxo[]): Promise
   return `The quorum's script still needs more signatures, from among ${others.join(", ")}.`;
 }
 
+// Only an input's address decides which key signs for it, so a read output stands in with no value.
+export async function signaturesShort(
+  txHex: string,
+  resolved: readonly ResolvedInput[],
+): Promise<string | undefined> {
+  const read = new Map(resolved.map((input) => [input.ref, input.address]));
+  const body = core.deserializeTx(txHex).body();
+  const refs = inputRefs([...body.inputs().values(), ...(body.collateral()?.values() ?? [])]);
+  const spent: Utxo[] = [];
+  for (const ref of refs) {
+    const address = core.Address.fromString(read.get(refText(ref)) ?? "");
+    if (address === null) return undefined;
+    spent.push(
+      toUtxo(
+        new core.TransactionUnspentOutput(
+          new core.TransactionInput(core.TransactionId(ref.txHash), BigInt(ref.outputIndex)),
+          new core.TransactionOutput(address, new core.Value(0n)),
+        ).toCbor(),
+      ),
+    );
+  }
+  return shortOfSignatures(txHex, spent);
+}
+
 export async function submitSigned(
   ctx: Pick<TxContext, "provider">,
   txHex: string,
@@ -507,28 +531,39 @@ async function lookedUpInputs(ctx: Pick<TxContext, "provider">, txHex: string): 
   return found;
 }
 
+// A gateway's 502 or 504 may come after the node took the transaction.
+const GATEWAY_FAILURES = new Set([502, 504]);
+
 export async function submitAndAwait(
   ctx: Pick<TxContext, "provider">,
   signedTx: string,
-  o: { spent?: readonly Utxo[] } = {},
+  o: { spent?: readonly Utxo[]; onSent?: () => void } = {},
 ): Promise<string> {
   const txHash = resolveTxHash(signedTx);
   const address = watchedAddress(signedTx, o.spent ?? (await lookedUpInputs(ctx, signedTx)));
   try {
     await submitAccountTx(ctx, signedTx);
   } catch (error) {
-    if (!describeError(error).includes(UNKNOWN_OUTCOME)) throw error;
+    const status = httpStatus(error);
+    const unknown =
+      describeError(error).includes(UNKNOWN_OUTCOME) ||
+      (status !== undefined && GATEWAY_FAILURES.has(status));
+    if (!unknown) throw error;
+    o.onSent?.();
+    const answer = status === undefined ? "got no answer" : `got HTTP ${status}`;
     await awaitIndexed(ctx.provider, txHash, { address, timeoutMs: UNKNOWN_OUTCOME_WAIT_MS }).catch(
       (notSeen: unknown) => {
         if (!(notSeen instanceof NotIndexedError)) throw notSeen;
         throw new Error(
-          `The submit of ${txHash} got no answer, and the transaction has not shown up in ` +
-            `${UNKNOWN_OUTCOME_WAIT_MS / 1000} s: check the chain for it before sending it again`,
+          `The submit of ${txHash} ${answer}, so ${UNKNOWN_OUTCOME}, and the transaction has not ` +
+            `shown up in ${UNKNOWN_OUTCOME_WAIT_MS / 1000} s: check the chain for it before ` +
+            "sending it again",
         );
       },
     );
     return txHash;
   }
+  o.onSent?.();
   await awaitIndexed(ctx.provider, txHash, { address });
   return txHash;
 }
@@ -539,7 +574,10 @@ export async function submitChain(
   ctx: Pick<TxContext, "provider">,
   txs: readonly string[],
   wallets: readonly SigningWallet[],
-  o: { onLanded?: (txHash: string, k: number) => void } = {},
+  o: {
+    onSent?: (txHash: string, k: number) => void;
+    onLanded?: (txHash: string, k: number) => void;
+  } = {},
 ): Promise<string[]> {
   const holders = await holdersOf(wallets);
   const signed: { tx: string; spent: Utxo[] }[] = [];
@@ -558,7 +596,8 @@ export async function submitChain(
   }
   const hashes: string[] = [];
   for (const [k, { tx, spent }] of signed.entries()) {
-    const txHash = await submitAndAwait(ctx, tx, { spent });
+    const onSent = () => o.onSent?.(resolveTxHash(tx), k);
+    const txHash = await submitAndAwait(ctx, tx, { spent, onSent });
     hashes.push(txHash);
     o.onLanded?.(txHash, k);
   }
