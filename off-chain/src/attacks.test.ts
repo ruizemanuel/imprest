@@ -17,9 +17,9 @@ import {
   tryFailure,
   TwinRefusedError,
 } from "./attacks.js";
+import { freezeConfig } from "./checks.js";
 import { EMPTY_STATE, type PolicyConfig, type PolicyState, policyStateToData } from "./data.js";
 import { accountFromJson } from "./deployment.js";
-import { freezeConfig } from "./governance.js";
 import type { ChainProvider } from "./node.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
 import type { AccountStatus } from "./status.js";

@@ -9,6 +9,7 @@ import {
 } from "./account.js";
 import { amountOf, budgetLeft, periodEnd, spentInPeriod, wholeOwed } from "./accounting.js";
 import type { TxContext } from "./chain.js";
+import { isFrozen } from "./checks.js";
 import {
   type AssetAmount,
   type AssetClass,
@@ -19,7 +20,6 @@ import {
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
-import { isFrozen } from "./governance.js";
 
 export type AccountStatus = {
   walletUtxo: UTxO;

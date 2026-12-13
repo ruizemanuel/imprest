@@ -101,8 +101,6 @@ import {
 import { publishReferenceScripts } from "./store.js";
 import { assertFresh, replacingOne } from "./txbuild.js";
 
-export { FROZEN_KEY, freezeConfig, isFrozen } from "./checks.js";
-
 export type SettingsProposal = { unsignedTx: string; applyAfter: number };
 
 type SettingsName = "accountSettings" | "policySettings";

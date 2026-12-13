@@ -57,6 +57,7 @@ import {
   spentInPeriod,
 } from "./accounting.js";
 import { chainTime } from "./chain.js";
+import { isFrozen } from "./checks.js";
 import { HotKeyError, SignDeclinedError } from "./cip30.js";
 import {
   type AssetAmount,
@@ -69,7 +70,6 @@ import {
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
-import { isFrozen } from "./governance.js";
 import { describeError, httpStatus } from "./http.js";
 import type { ChainProvider } from "./node.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";

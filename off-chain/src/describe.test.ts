@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import { createAccountTxs, planAccount } from "./account.js";
 import { PROPOSE_TTL_MS } from "./chain.js";
+import { freezeConfig } from "./checks.js";
 import { policyConfigToData } from "./data.js";
 import {
   assertMarkedValid,
@@ -28,7 +29,7 @@ import {
   type TxEnvelope,
   txExpired,
 } from "./describe.js";
-import { freezeConfig, proposeAccountConfig } from "./governance.js";
+import { proposeAccountConfig } from "./governance.js";
 import {
   allQuorumScript,
   type Quorum,

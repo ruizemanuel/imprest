@@ -61,7 +61,7 @@ import {
   submitAccountTx,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
-import { ConfigInvalidError } from "./checks.js";
+import { ConfigInvalidError, freezeConfig, FROZEN_KEY, isFrozen } from "./checks.js";
 import { type Cip30Api, type PayOrder, preparePay } from "./cip30.js";
 import {
   DEVNET_PROPOSE_TTL_MS,
@@ -88,11 +88,8 @@ import {
   buildClose,
   buildMigrate,
   buildSwapPolicy,
-  freezeConfig,
-  FROZEN_KEY,
   type InstanceChanges,
   InstanceNotPublishedError,
-  isFrozen,
   proposeAccountConfig,
   proposePolicy,
   publishInstanceTx,

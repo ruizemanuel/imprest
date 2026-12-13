@@ -44,7 +44,7 @@ import {
   totalValue,
 } from "./account.js";
 import { feeForCap, type Payment, periodEnd } from "./accounting.js";
-import { ConfigInvalidError, configProblems } from "./checks.js";
+import { ConfigInvalidError, configProblems, freezeConfig } from "./checks.js";
 import {
   chainTime,
   DEVNET_PROPOSE_TTL_MS,
@@ -69,7 +69,6 @@ import {
   buildClose,
   buildMigrate,
   buildSwapPolicy,
-  freezeConfig,
   type InstanceChanges,
   InstanceNotPublishedError,
   proposeAccountConfig,

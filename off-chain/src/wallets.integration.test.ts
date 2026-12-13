@@ -28,6 +28,7 @@ import {
   totalValue,
 } from "./account.js";
 import type { TxContext } from "./chain.js";
+import { freezeConfig } from "./checks.js";
 import {
   DepositRefusedError,
   HotKeyError,
@@ -57,7 +58,7 @@ import {
   txExpired,
   txValidUntil,
 } from "./describe.js";
-import { applyAccountConfig, freezeConfig, proposeAccountConfig } from "./governance.js";
+import { applyAccountConfig, proposeAccountConfig } from "./governance.js";
 import { waitUntil } from "./node.js";
 import { signInTurn } from "./quorum.js";
 import { resolveInputs, SpendsOwnFundsError, submitSigned } from "./submit.js";
