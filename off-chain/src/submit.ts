@@ -29,6 +29,7 @@ import {
 } from "./describe.js";
 import { describeError, httpStatus, UNKNOWN_OUTCOME } from "./http.js";
 import { scriptStoreAddress } from "./scripts.js";
+import { adaText } from "./text.js";
 
 export const INDEX_TIMEOUT_MS = 300_000;
 export const INDEX_POLL_MS = 3_000;
@@ -219,14 +220,23 @@ function ownFundsText(key: string, s: OwnSpend): string {
         `${key} that an earlier transaction has not landed yet`,
     );
   }
+  if (s.withdrawals.length > 0) {
+    const taken = s.withdrawals.map((w) => `${adaText(w.amount)} ADA from ${w.rewardAddress}`);
+    said.push(`withdraws ${taken.join(", ")}, a reward account of a key of the signing wallet`);
+  }
+  if (s.certificates.length > 0) {
+    said.push(
+      `makes the certificate "${s.certificates.join('", "')}", for a key of the signing wallet`,
+    );
+  }
   const read =
     s.unread.length > 0
       ? "Give the earlier transaction's file (tx sign --after <file> in the CLI) so its outputs " +
         "can be read, or sign it only"
       : "Sign it only";
   return (
-    `The transaction ${said.join("; it ")}, so signing it may pay from that wallet, beyond its ` +
-    `signature for the quorum. ${read} if you built it or agree to that payment ` +
+    `The transaction ${said.join("; it ")}, so signing it may pay from that wallet or act for ` +
+    `its keys, beyond its signature for the quorum. ${read} if you built it or agree to it ` +
     "(tx sign --spend-my-utxos in the CLI)."
   );
 }
@@ -238,6 +248,8 @@ export class SpendsOwnFundsError extends Error {
   readonly unread: string[];
   readonly leaves: AssetAmount[];
   readonly atRisk: AssetAmount[];
+  readonly withdrawals: OwnSpend["withdrawals"];
+  readonly certificates: string[];
 
   constructor(
     readonly key: string,
@@ -249,11 +261,18 @@ export class SpendsOwnFundsError extends Error {
     this.unread = spend.unread;
     this.leaves = spend.leaves;
     this.atRisk = spend.atRisk;
+    this.withdrawals = spend.withdrawals;
+    this.certificates = spend.certificates;
   }
 }
 
 export const spendsOwnFunds = (s: OwnSpend) =>
-  s.refs.length + s.collateral.length + s.unread.length > 0;
+  s.refs.length +
+    s.collateral.length +
+    s.unread.length +
+    s.withdrawals.length +
+    s.certificates.length >
+  0;
 
 async function spentUtxos(
   ctx: Pick<TxContext, "provider">,

@@ -203,6 +203,8 @@ export type OwnSpend = {
   unread: string[];
   leaves: AssetAmount[];
   atRisk: AssetAmount[];
+  withdrawals: { rewardAddress: string; amount: bigint }[];
+  certificates: string[];
 };
 
 function beyond(out: Map<string, bigint>, back: Map<string, bigint>): AssetAmount[] {
@@ -214,17 +216,27 @@ function beyond(out: Map<string, bigint>, back: Map<string, bigint>): AssetAmoun
 }
 
 // An input whose output was not read may be the signer's, such as the change of a transaction
-// of theirs still gathering signatures, so it is reported until the caller reads it.
+// of theirs still gathering signatures, so it is reported until the caller reads it. A wallet
+// asked for a partial signature may sign with every key it holds, its stake key among them.
 export function ownSpend(
   txHex: string,
   key: string,
-  o: { read: readonly ResolvedInput[]; own?: readonly ResolvedInput[] },
+  o: {
+    read: readonly ResolvedInput[];
+    own?: readonly ResolvedInput[];
+    keys?: readonly string[];
+    stakeKeysUnknown?: boolean;
+  },
 ): OwnSpend {
   const body = core.deserializeTx(txHex).body();
   const own = o.own ?? [];
+  const keys = new Set([key, ...(o.keys ?? [])]);
+  const heldBy = (address: string) => keys.has(paymentKey(address) ?? "");
+  const signedFor = (hash: string | undefined) =>
+    hash !== undefined && (o.stakeKeysUnknown === true || keys.has(hash));
   const origins = new Map([...o.read, ...own].map((input) => [input.ref, input]));
   const mine = new Set(
-    [...own, ...o.read.filter(({ address }) => paymentKey(address) === key)].map(({ ref }) => ref),
+    [...own, ...o.read.filter(({ address }) => heldBy(address))].map(({ ref }) => ref),
   );
   const spent = body.inputs().values().map(inputText);
   const pledged = (body.collateral()?.values() ?? []).map(inputText);
@@ -234,34 +246,68 @@ export function ownSpend(
   const toKey = (outputs: readonly core.TransactionOutput[]) =>
     totals(
       outputs
-        .filter((output) => paymentKey(output.address().toBech32()) === key)
+        .filter((output) => heldBy(output.address().toBech32()))
         .map((output) => valueOf(output.amount())),
     );
   const returned = body.collateralReturn();
   const held = (refs: string[]) => totals(refs.map((ref) => origins.get(ref)!.value));
+  const withdrawals = [...(body.withdrawals() ?? new Map()).entries()]
+    .filter(([account]) => signedFor(stakeKey(String(account))))
+    .map(([account, amount]) => ({ rewardAddress: String(account), amount: BigInt(amount) }));
+  const certificates = (body.certs()?.values() ?? [])
+    .filter((cert) => certificateKeys(cert).some(signedFor))
+    .map((cert) => certificateText(cert, new Map()));
   return {
     refs,
     collateral,
     unread,
     leaves: beyond(held(refs), toKey(body.outputs())),
     atRisk: beyond(held(collateral), toKey(returned === undefined ? [] : [returned])),
+    withdrawals,
+    certificates,
   };
 }
 
+const keyHashOf = (credential: { type: number; hash: string } | undefined) =>
+  credential?.type === core.CredentialType.KeyHash ? String(credential.hash) : undefined;
+
 function paymentKey(address: string): string | undefined {
   try {
-    const payment = core.Address.fromBech32(address).getProps().paymentPart;
-    return payment?.type === core.CredentialType.KeyHash ? String(payment.hash) : undefined;
+    return keyHashOf(core.Address.fromBech32(address).getProps().paymentPart);
   } catch {
     return undefined;
   }
 }
 
+// A reward address keeps its stake credential where other addresses keep the payment part.
+function stakeKey(rewardAddress: string): string | undefined {
+  try {
+    const props = core.Address.fromBech32(rewardAddress).getProps();
+    return props.type === core.AddressType.RewardKey ? keyHashOf(props.paymentPart) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+type CertificateCore = {
+  __typename: string;
+  stakeCredential?: { type: number; hash: string };
+  dRepCredential?: { type: number; hash: string };
+  coldCredential?: { type: number; hash: string };
+  poolParameters?: { owners?: string[] };
+};
+
+function certificateKeys(cert: core.Certificate): string[] {
+  const { stakeCredential, dRepCredential, coldCredential, poolParameters } =
+    cert.toCore() as CertificateCore;
+  return [
+    ...[stakeCredential, dRepCredential, coldCredential].map(keyHashOf),
+    ...(poolParameters?.owners ?? []).map(stakeKey),
+  ].filter((hash): hash is string => hash !== undefined);
+}
+
 function certificateText(cert: core.Certificate, names: Map<string, string>): string {
-  const { __typename, stakeCredential } = cert.toCore() as {
-    __typename: string;
-    stakeCredential?: { hash: string };
-  };
+  const { __typename, stakeCredential } = cert.toCore() as CertificateCore;
   const hash = stakeCredential?.hash;
   if (hash === undefined) return __typename;
   const verb = /UnRegistration|Deregistration/.test(__typename)

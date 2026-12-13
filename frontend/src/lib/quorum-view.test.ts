@@ -9,6 +9,7 @@ import {
   draftOf,
   type EnvelopeView,
   envelopeFileName,
+  ownSpendConfirm,
   ownSpendNote,
   passState,
   readEnvelope,
@@ -160,11 +161,20 @@ describe("an envelope passed between members", () => {
     expect(envelopeFileName(view)).toBe(`other-${view.txHash.slice(0, 8)}.json`);
   });
 
+  const none = {
+    refs: [],
+    leaves: [],
+    collateral: [],
+    atRisk: [],
+    unread: [],
+    withdrawals: [],
+    certificates: [],
+  };
+
   it("says what leaves the connected wallet, what its collateral risks and what the page could not read", () => {
     const ref = `${"ab".repeat(32)}#0`;
     const ada = (amount: bigint) => ({ asset: { policyId: "", assetName: "" }, amount });
     const tUsd = { policyId: TEST_USD.slice(0, 56), assetName: TEST_USD.slice(56) };
-    const none = { refs: [], leaves: [], collateral: [], atRisk: [], unread: [] };
     const note = ownSpendNote({
       ...none,
       refs: [ref, `${"ab".repeat(32)}#1`],
@@ -189,6 +199,22 @@ describe("an envelope passed between members", () => {
       "it spends 2 outputs the page could not read, which may be this wallet's change from a transaction " +
         "that has not landed yet.",
     );
+    expect(ownSpendConfirm(none)).toBe("Sign and pay from this wallet");
+  });
+
+  it("warns before a member's wallet signs for its own reward account or stake key", () => {
+    const reward = "stake_test1uqehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gssrtvn";
+    const stake = { ...none, withdrawals: [{ rewardAddress: reward, amount: 7_000_000n }] };
+    expect(ownSpendNote(stake)).toBe(
+      "Signing this transaction may pay from the connected wallet or act for its stake key: it withdraws " +
+        "7 ADA from this wallet's reward account. That is on top of its signature for the quorum. Sign it " +
+        "only if you built it or agree to it.",
+    );
+    const certificate = `unregister the staking credential ${"e8".repeat(28)}`;
+    expect(ownSpendNote({ ...none, certificates: [certificate] })).toContain(
+      `it acts for this wallet's stake key: ${certificate}.`,
+    );
+    expect(ownSpendConfirm(stake)).toBe("Sign, and let it act for this wallet's stake key");
   });
 
   it("refuses an envelope for another network or another account", async () => {

@@ -24,7 +24,7 @@ import { MarkedInvalidError, resolvedOf } from "./describe.js";
 import { quorumScript } from "./quorum.js";
 import { SpendsOwnFundsError } from "./submit.js";
 import { cip30Of } from "./testing/cip30.js";
-import { ADDRESSES, markedInvalid, USDM } from "./testing/fixture.js";
+import { ADA, ADDRESSES, keyAddress, markedInvalid, USDM } from "./testing/fixture.js";
 import { type Ledger, offlineLedger } from "./testing/offline.js";
 
 const ONE_ADA = 1_000_000n;
@@ -207,5 +207,127 @@ describe("a quorum member signing in a CIP-30 wallet", () => {
     await expect(
       signAsMember(cip30Of(other.wallet), markedInvalid(built.tx), quorum, { resolved, spendOwn: true }),
     ).rejects.toBeInstanceOf(MarkedInvalidError);
+  });
+
+  type Body = ReturnType<core.Transaction["toCore"]>["body"];
+
+  async function proposal() {
+    const ledger = offlineLedger();
+    const [builder, signer, third] = [await member(ledger), await member(ledger), await member(ledger)];
+    ledger.utxos.push(utxo(0, [ada(100n)], builder.address));
+    const quorum = { members: [builder.key, signer.key, third.key], threshold: 2 };
+    const script = quorumScript(quorum);
+    const locked = {
+      input: { txHash: "71".repeat(32), outputIndex: 0 },
+      output: { address: core.scriptHashToBech32(script.hash, undefined, 0), amount: [ada(10n)] },
+    };
+    ledger.utxos.push(locked);
+    const built = await new TxBuilder({ network: "preprod", provider: ledger.provider }).build(
+      [
+        spend.native({ utxo: locked, script: script.cbor }),
+        output({ address: ADDRESSES.vendor, value: { lovelace: 12n * ONE_ADA } }),
+      ],
+      { payer: builder.wallet },
+    );
+    const edited = (change: (body: Body) => Body) => {
+      const tx = core.deserializeTx(built.tx).toCore();
+      return core.Transaction.fromCore({ ...tx, body: change(tx.body) }).toCbor();
+    };
+    const asked = async (api: Cip30Api, tx: string) => {
+      const refused = await signAsMember(api, tx, quorum, { resolved: ledger.utxos.map(resolvedOf) }).catch(
+        (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(SpendsOwnFundsError);
+      return refused as SpendsOwnFundsError;
+    };
+    return { ledger, signer, third, quorum, edited, asked };
+  }
+
+  it("asks before it signs for the member's own reward account or stake key, which a wallet signing with every key would authorize", async () => {
+    const { ledger, signer, third, quorum, edited, asked } = await proposal();
+    const rewardAddress = (await signer.wallet.getRewardAddresses())[0]!;
+    const stake = deserializeAddress(signer.address).stakeCredentialHash;
+    const withdraws = edited((body) => ({
+      ...body,
+      withdrawals: [{ stakeAddress: rewardAddress as never, quantity: 7n * ONE_ADA }],
+    }));
+    const unregisters = edited((body) => ({
+      ...body,
+      certificates: [
+        {
+          __typename: "UnRegistrationCertificate",
+          stakeCredential: { type: core.CredentialType.KeyHash, hash: stake as never },
+          deposit: 2n * ONE_ADA,
+        } as never,
+      ],
+    }));
+    const resolved = ledger.utxos.map(resolvedOf);
+
+    const withdrawal = await asked(cip30Of(signer.wallet), withdraws);
+    expect([withdrawal.refs, withdrawal.collateral, withdrawal.unread]).toEqual([[], [], []]);
+    expect([withdrawal.withdrawals, withdrawal.certificates]).toEqual([
+      [{ rewardAddress, amount: 7n * ONE_ADA }],
+      [],
+    ]);
+    expect(withdrawal.message).toContain(
+      `withdraws 7 ADA from ${rewardAddress}, a reward account of a key of the signing wallet`,
+    );
+    expect((await asked(cip30Of(signer.wallet), unregisters)).certificates).toEqual([
+      `unregister the staking credential ${stake}`,
+    ]);
+
+    for (const tx of [withdraws, unregisters]) {
+      await expect(signAsMember(cip30Of(third.wallet), tx, quorum, { resolved })).resolves.toMatchObject({
+        key: third.key,
+      });
+      await asked({ ...cip30Of(third.wallet), getRewardAddresses: undefined }, tx);
+    }
+    await expect(
+      signAsMember(cip30Of(signer.wallet), withdraws, quorum, { resolved, spendOwn: true }),
+    ).resolves.toMatchObject({ key: signer.key });
+  });
+
+  it("counts an output at any of the wallet's addresses as the member's, and the collateral it keeps out of getUtxos", async () => {
+    const { ledger, signer, quorum, edited, asked } = await proposal();
+    const elsewhere = keyAddress(1);
+    const away = "e1".repeat(32);
+    ledger.utxos.push({ input: { txHash: away, outputIndex: 0 }, output: { address: elsewhere, amount: [ada(20n)] } });
+    const spendsElsewhere = edited((body) => ({
+      ...body,
+      inputs: [...body.inputs, { txId: away as never, index: 0 }],
+      outputs: [...body.outputs, { address: elsewhere as never, value: { coins: 15n * ONE_ADA } }],
+    }));
+    const hex = (address: string) => core.Address.fromBech32(address).toBytes();
+    const listsBoth = {
+      ...cip30Of(signer.wallet),
+      getUsedAddresses: async () => [hex(signer.address), hex(elsewhere)],
+    };
+    const resolved = ledger.utxos.map(resolvedOf);
+
+    const spent = await asked(listsBoth, spendsElsewhere);
+    expect([spent.refs, spent.leaves]).toEqual([[`${away}#0`], [{ asset: ADA, amount: 5n * ONE_ADA }]]);
+    await expect(
+      signAsMember(cip30Of(signer.wallet), spendsElsewhere, quorum, { resolved }),
+    ).resolves.toMatchObject({ key: signer.key });
+
+    const kept = `${"c0".repeat(32)}#3`;
+    const pledges = edited((body) => ({ ...body, collaterals: [{ txId: "c0".repeat(32) as never, index: 3 }] }));
+    const amounts: string[] = [];
+    const getCollateral = async ({ amount }: { amount: string }) => {
+      amounts.push(amount);
+      return [cborOf("c0".repeat(32), 3, 6n * ONE_ADA)];
+    };
+    for (const api of [
+      { ...cip30Of(signer.wallet), getCollateral },
+      { ...cip30Of(signer.wallet), experimental: { getCollateral } },
+    ]) {
+      const pledged = await asked(api, pledges);
+      expect([pledged.collateral, pledged.unread]).toEqual([[kept], []]);
+      expect(pledged.atRisk).toEqual([{ asset: ADA, amount: 6n * ONE_ADA }]);
+    }
+    expect(amounts).toEqual(["1a004c4b40", "1a004c4b40"]);
+    const refusing = { ...cip30Of(signer.wallet), getCollateral: () => Promise.reject(new Error("no collateral")) };
+    const unread = await asked(refusing, pledges);
+    expect([unread.collateral, unread.unread]).toEqual([[], [kept]]);
   });
 });

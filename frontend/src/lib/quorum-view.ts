@@ -259,7 +259,10 @@ export async function readEnvelope(
 }
 
 export function ownSpendNote(
-  e: Pick<SpendsOwnFundsError, "refs" | "leaves" | "collateral" | "atRisk" | "unread">,
+  e: Pick<
+    SpendsOwnFundsError,
+    "refs" | "leaves" | "collateral" | "atRisk" | "unread" | "withdrawals" | "certificates"
+  >,
 ): string {
   const outputs = (refs: readonly string[]) =>
     refs.length === 1 ? "one of this wallet's outputs" : `${refs.length} of this wallet's outputs`;
@@ -285,11 +288,26 @@ export function ownSpendNote(
         "transaction that has not landed yet",
     );
   }
+  if (e.withdrawals.length > 0) {
+    const total = e.withdrawals.reduce((sum, { amount }) => sum + amount, 0n);
+    const accounts = e.withdrawals.length === 1 ? "account" : "accounts";
+    said.push(`it withdraws ${amounts([{ asset: ADA, amount: total }])} from this wallet's reward ${accounts}`);
+  }
+  if (e.certificates.length > 0) {
+    said.push(`it acts for this wallet's stake key: ${e.certificates.join("; ")}`);
+  }
+  const stake = e.withdrawals.length + e.certificates.length > 0;
   return (
-    `Signing this transaction may pay from the connected wallet: ${said.join("; ")}. That is on top ` +
-    "of its signature for the quorum. Sign it only if you built it or agree to that payment."
+    `Signing this transaction may pay from the connected wallet${stake ? " or act for its stake key" : ""}: ` +
+    `${said.join("; ")}. That is on top of its signature for the quorum. Sign it only if you built it or ` +
+    `agree to ${stake ? "it" : "that payment"}.`
   );
 }
+
+export const ownSpendConfirm = (e: Pick<SpendsOwnFundsError, "withdrawals" | "certificates">) =>
+  e.withdrawals.length + e.certificates.length > 0
+    ? "Sign, and let it act for this wallet's stake key"
+    : "Sign and pay from this wallet";
 
 export type PassState = {
   expired: boolean;

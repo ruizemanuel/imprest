@@ -35,7 +35,11 @@ import type { Quorum } from "./quorum.js";
 import { SpendsOwnFundsError, spendsOwnFunds, submitAndAwait } from "./submit.js";
 import type { WalletOnlyTx } from "./txbuild.js";
 
-export type Cip30Api = Cip30WalletApi;
+export type Cip30Api = Cip30WalletApi & {
+  getRewardAddresses?(): Promise<string[]>;
+  getUsedAddresses?(): Promise<string[]>;
+  getUnusedAddresses?(): Promise<string[]>;
+};
 
 export const MIN_COLLATERAL_LOVELACE = 5_000_000n;
 
@@ -115,6 +119,72 @@ function paymentKeyOf(address: string): string | undefined {
   return payment?.type === core.CredentialType.KeyHash ? String(payment.hash) : undefined;
 }
 
+function keysOf(address: string): string[] {
+  let props: ReturnType<core.Address["getProps"]> | undefined;
+  try {
+    props = core.Address.fromString(address)?.getProps();
+  } catch {
+    return [];
+  }
+  return [props?.paymentPart, props?.delegationPart].flatMap((credential) =>
+    credential?.type === core.CredentialType.KeyHash ? [String(credential.hash)] : [],
+  );
+}
+
+async function listed(ask: () => Promise<unknown>): Promise<string[] | undefined> {
+  try {
+    const given = await ask();
+    return Array.isArray(given) ? given.filter((item) => typeof item === "string") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// CIP-30 lets a wallet keep the outputs it sets aside as collateral out of getUtxos.
+export async function walletCollateral(
+  api: Cip30Api,
+  minLovelace: bigint = MIN_COLLATERAL_LOVELACE,
+): Promise<UTxO[]> {
+  const holder = typeof api.getCollateral === "function" ? api : api.experimental;
+  const ask = holder?.getCollateral;
+  if (typeof ask !== "function") return [];
+  const given = await listed(() => ask.call(holder, { amount: new core.Value(minLovelace).toCbor() }));
+  const utxos: UTxO[] = [];
+  for (const cbor of given ?? []) {
+    try {
+      utxos.push(toMeshUtxo(cbor));
+    } catch {
+      continue;
+    }
+  }
+  return utxos;
+}
+
+// A wallet may pay from several addresses, each with its own key, and may sign with its stake
+// key too, so every key its addresses and its outputs name counts as the member's.
+async function walletKeys(
+  api: Cip30Api,
+  own: readonly ResolvedInput[],
+): Promise<{ keys: string[]; stakeKeysUnknown: boolean }> {
+  const ask = (name: "getRewardAddresses" | "getUsedAddresses" | "getUnusedAddresses") => {
+    const method = api[name];
+    return typeof method === "function" ? listed(() => method.call(api)) : Promise.resolve(undefined);
+  };
+  const [rewards, used, unused] = await Promise.all([
+    ask("getRewardAddresses"),
+    ask("getUsedAddresses"),
+    ask("getUnusedAddresses"),
+  ]);
+  const addresses = [
+    await api.getChangeAddress(),
+    ...(rewards ?? []),
+    ...(used ?? []),
+    ...(unused ?? []),
+    ...own.map(({ address }) => address),
+  ];
+  return { keys: [...new Set(addresses.flatMap(keysOf))], stakeKeysUnknown: rewards === undefined };
+}
+
 export async function assertTestnet(api: Cip30Api): Promise<void> {
   const networkId = await api.getNetworkId();
   if (networkId !== 0) throw new WrongNetworkError(networkId);
@@ -191,8 +261,12 @@ export async function signAsMember(
     throw new Error(`The key ${key} has already signed this transaction.`);
   }
   if (o.spendOwn !== true) {
-    const own = ((await api.getUtxos()) ?? []).map((cbor) => resolvedOf(toMeshUtxo(cbor)));
-    const spend = ownSpend(txHex, key, { read: o.resolved ?? [], own });
+    const held = [
+      ...((await api.getUtxos()) ?? []).map((cbor) => toMeshUtxo(cbor)),
+      ...(await walletCollateral(api)),
+    ].map(resolvedOf);
+    const own = [...new Map(held.map((input) => [input.ref, input])).values()];
+    const spend = ownSpend(txHex, key, { read: o.resolved ?? [], own, ...(await walletKeys(api, own)) });
     if (spendsOwnFunds(spend)) throw new SpendsOwnFundsError(key, spend);
   }
   const tx = await signPartial(api, txHex);

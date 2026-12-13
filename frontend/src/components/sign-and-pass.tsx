@@ -16,7 +16,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { browserProvider, sending } from "@/lib/chain";
 import { clockText, timeText } from "@/lib/format";
-import { type EnvelopeView, envelopeFileName, ownSpendNote, passState, readEnvelope } from "@/lib/quorum-view";
+import {
+  type EnvelopeView,
+  envelopeFileName,
+  ownSpendConfirm,
+  ownSpendNote,
+  passState,
+  readEnvelope,
+} from "@/lib/quorum-view";
 import { ACCOUNT_CHANGED, isAccountChange, sendFailure } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
@@ -27,7 +34,7 @@ import { Landed, Unsure, WalletConnect } from "./wallet-connect";
 type Step =
   | { kind: "idle"; problem?: string }
   | { kind: "signing" }
-  | { kind: "own-funds"; note: string }
+  | { kind: "own-funds"; note: string; confirm: string }
   | { kind: "sending" }
   | { kind: "unsure"; txHash: string; message: string }
   | { kind: "landed"; txHash: string; applyAfter?: number };
@@ -117,7 +124,7 @@ export function SignAndPass({
       setStep({ kind: "idle" });
     } catch (error) {
       if (error instanceof SpendsOwnFundsError) {
-        setStep({ kind: "own-funds", note: ownSpendNote(error) });
+        setStep({ kind: "own-funds", note: ownSpendNote(error), confirm: ownSpendConfirm(error) });
       } else if (isAccountChange(error)) {
         disconnect(ACCOUNT_CHANGED);
         setStep({ kind: "idle" });
@@ -279,7 +286,7 @@ export function SignAndPass({
               <p className="warning">{step.note}</p>
               <p className="actions">
                 <button type="button" className="button" onClick={() => void sign(true)}>
-                  Sign and pay from this wallet
+                  {step.confirm}
                 </button>
                 <button type="button" className="button-quiet" onClick={() => setStep({ kind: "idle" })}>
                   Do not sign
