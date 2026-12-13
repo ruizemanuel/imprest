@@ -36,28 +36,30 @@ import {
 } from "@meshsdk/core";
 
 import {
-  type AccountDeployment,
   assertSettleable,
   delegatedHashes,
   type DelegatedRefs,
-  fetchAccountState,
   findSettingsUtxo,
   findWalletUtxo,
   mintingWallet,
   type OwnRefName,
-  PreregisteredError,
   publishByReference,
   quorumWithdrawal,
   referenceUtxos,
-  RewardsPendingError,
   sameRef,
   settingsParams,
-  settingsUtxo,
   slotStart,
-  totalValue,
   WALLET_OUTPUT,
   walletDatumOf,
   walletScript,
+} from "./account-parts.js";
+import {
+  type AccountDeployment,
+  fetchAccountState,
+  PreregisteredError,
+  RewardsPendingError,
+  settingsUtxo,
+  totalValue,
 } from "./account.js";
 import {
   chainTime,
