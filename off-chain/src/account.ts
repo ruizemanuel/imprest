@@ -623,7 +623,7 @@ export async function buildPay(
     accountSettings?: UTxO;
     policySettings?: UTxO;
   },
-): Promise<WalletOnlyTx & { plan: SpendPlan }> {
+): Promise<WalletOnlyTx & { plan: SpendPlan; walletUtxo: UTxO }> {
   const limits = { ...PAY_LIMITS, ...o.limits };
   assertPayWithinLimits(payments, limits);
   const budget = budgetPolicyScript(d.budgetParams);
@@ -766,7 +766,7 @@ export async function buildPay(
     const tx = await build(p, fee);
     if (minFee(params, tx.size, tx.exUnits, tx.refScriptBytes) <= fee) {
       await assertFresh(ctx, [walletUtxo.input]);
-      return { ...tx, plan: p };
+      return { ...tx, plan: p, walletUtxo };
     }
   }
   throw new Error(`The payment's minimum fee kept rising past ${fee - FEE_MARGIN} lovelace`);

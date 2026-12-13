@@ -222,9 +222,13 @@ const refsOf = (inputs: readonly core.TransactionInput[]): TxInput[] =>
     );
     expect(refsOf(body.inputs().values())).not.toContainEqual(prepared.collateral.input);
     expect(prepared.plan.paid).toEqual(ada(12n * ONE_ADA));
+    expect(refsOf(body.inputs().values())).toEqual([prepared.walletUtxo.input]);
 
     const payeeBefore = totalValue(await provider.fetchAddressUTxOs(payee));
-    await sendFromWallet(browser(api), api, prepared.unsignedTx, { signer: prepared.key });
+    await sendFromWallet(browser(api), api, prepared.unsignedTx, {
+      signer: prepared.key,
+      spent: [prepared.walletUtxo],
+    });
     CachedFetcher.wrap(provider).clearVolatile();
     const payeeAfter = totalValue(await provider.fetchAddressUTxOs(payee));
     expect((payeeAfter.lovelace ?? 0n) - (payeeBefore.lovelace ?? 0n)).toBe(12n * ONE_ADA);

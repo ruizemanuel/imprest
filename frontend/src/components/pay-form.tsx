@@ -367,6 +367,7 @@ export function PayForm({
       const txHash = await sending(chain, () =>
         sendFromWallet(chain.ctx, connected.api, prepared.unsignedTx, {
           signer: prepared.key,
+          spent: [prepared.walletUtxo],
           onSigned: () => setStep({ kind: "sending" }),
         }),
       );

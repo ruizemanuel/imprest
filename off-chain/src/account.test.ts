@@ -1385,7 +1385,7 @@ describe("instance changes and sweeps built offline", () => {
     expect(paid.plan).toBeDefined();
   }, 120_000);
 
-  it("preparePay reads the account Settings once per payment, and checks a wallet on chain once per connection", async () => {
+  it("preparePay reads the account Settings once per payment, checks a wallet on chain once per connection, and names the account output it spends", async () => {
     const { ledger, ctx, d } = await liveAccount({ members: [OTHER_KEY] });
     const payer = ctx.payer as MeshWallet;
     const payerKey = deserializeAddress(await payer.getChangeAddress()).pubKeyHash;
@@ -1421,6 +1421,16 @@ describe("instance changes and sweeps built offline", () => {
     expect(first.settings).toBe(1);
     expect(await counted(connected)).toEqual({ settings: 1, funding: first.funding - 1 });
     expect(await counted(cip30Of(payer))).toEqual(first);
+
+    const prepared = await preparePay(ctx, d, connected, orders, { now: START });
+    const inputs = core
+      .deserializeTx(prepared.unsignedTx)
+      .body()
+      .inputs()
+      .values()
+      .map((input) => ({ txHash: String(input.transactionId()), outputIndex: Number(input.index()) }));
+    expect(inputs).toEqual([prepared.walletUtxo.input]);
+    expect(prepared.walletUtxo.output.address).toBe(d.wallet.address);
   }, 120_000);
 
   it("refuses a Pay with less than a minute left to land", async () => {

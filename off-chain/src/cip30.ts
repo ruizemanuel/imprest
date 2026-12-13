@@ -351,6 +351,7 @@ export type PayOrder =
 
 export type PreparedPay = WalletOnlyTx & {
   plan: SpendPlan;
+  walletUtxo: UTxO;
   payments: Payment[];
   key: string;
   collateral: UTxO;
