@@ -28,6 +28,8 @@
     "build": "tsc",
     "pretypecheck": "npm run bundle-blueprint",
     "typecheck": "tsc --noEmit",
+    "pretypecheck-tests": "npm run bundle-blueprint",
+    "typecheck-tests": "tsc -p tsconfig.test.json",
     "prestart": "npm run bundle-blueprint",
     "start": "tsx src/cli.ts",
     "pretest": "npm run bundle-blueprint",

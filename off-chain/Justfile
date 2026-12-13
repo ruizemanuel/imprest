@@ -12,6 +12,7 @@ build: _install
     @npm run --silent build
 
 test: _install
+    @npm run --silent typecheck-tests
     @npm run --silent test
 
 dev: _install
