@@ -60,15 +60,6 @@ fn staked(credential: Credential) -> Address {
   }
 }
 
-test pay_one_vendor() {
-  let next = PolicyState {
-    period,
-    spent: [Pair(ada, 10_220_000)],
-    owed: [Pair(ada, 200_000_000)],
-  }
-  pays(pay_tx([vendor_output(10_000_000)], next, 200_000))
-}
-
 test pay_two_vendors_same_tx() {
   let next = PolicyState {
     period,
@@ -106,15 +97,6 @@ test pay_payroll_vesting() {
   pays(pay_tx([vesting], next, 200_000))
 }
 
-test pay_token_counts_min_ada() {
-  let next = PolicyState {
-    period,
-    spent: [Pair(ada, 2_204_000), Pair(usdm, 50_100_000)],
-    owed: [Pair(ada, 40_000_000), Pair(usdm, 1_000_000_000)],
-  }
-  pays(pay_tx([token_payment(2_000_000, 50_000_000)], next, 200_000))
-}
-
 test pay_accumulates_in_same_period() {
   let previous = PolicyState {
     period,
@@ -143,33 +125,6 @@ test pay_resets_in_new_period() {
   pays(from_state(pay_tx([vendor_output(10_000_000)], next, 200_000), previous))
 }
 
-test pay_exact_cap() {
-  let next = PolicyState {
-    period,
-    spent: [Pair(ada, 100_000_000)],
-    owed: [Pair(ada, 1_990_019_960)],
-  }
-  pays(pay_tx([vendor_output(99_500_998)], next, 300_000))
-}
-
-test pay_settles_when_due() {
-  let previous = PolicyState {
-    period,
-    spent: [],
-    owed: [Pair(usdm, 9_000_000_000)],
-  }
-  let outputs = [
-    token_payment(2_000_000, 50_000_000),
-    settlement_output(usdm_value(1_200_000, 1_000_000)),
-  ]
-  let next = PolicyState {
-    period,
-    spent: [Pair(ada, 3_400_000), Pair(usdm, 50_100_000)],
-    owed: [],
-  }
-  pays(from_state(pay_tx(outputs, next, 200_000), previous))
-}
-
 test pay_keeps_remainder_after_settlement() {
   let previous = PolicyState {
     period,
@@ -184,24 +139,6 @@ test pay_keeps_remainder_after_settlement() {
     period,
     spent: [Pair(ada, 3_404_000), Pair(usdm, 50_100_000)],
     owed: [Pair(ada, 6_789), Pair(usdm, 2_345)],
-  }
-  pays(from_state(pay_tx(outputs, next, 200_000), previous))
-}
-
-test pay_settlement_extra_counts_against_cap() {
-  let previous = PolicyState {
-    period,
-    spent: [Pair(ada, 96_296_000)],
-    owed: [Pair(usdm, 9_000_000_000)],
-  }
-  let outputs = [
-    token_payment(2_000_000, 50_000_000),
-    settlement_output(usdm_value(1_504_000, 1_000_000)),
-  ]
-  let next = PolicyState {
-    period,
-    spent: [Pair(ada, 100_000_000), Pair(usdm, 50_100_000)],
-    owed: [],
   }
   pays(from_state(pay_tx(outputs, next, 200_000), previous))
 }

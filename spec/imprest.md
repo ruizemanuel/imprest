@@ -834,13 +834,16 @@ tests in [`on-chain/lib/imprest/`](../on-chain/lib/imprest/)
 test builds; the rest call the functions it uses directly. A test named
 `attack_*`, `*_rejects_*` or `*_fails_*` passes only if the code refuses its
 input. A `test … fail` passes on any error, a broken fixture included, so each
-such test in `budget_attacks` has a twin in that file that passes: the same
-transaction without the mutation, with the state worked out again where the
-mutation changes it. The twin shows that its attack fails on what the mutation
-changes and not on the rest of the transaction. It is a `pay_*`, `sweep_*` or
-`publish_accepts_*` test (`pay_one_vendor` for every attack on `one_vendor`'s
-transaction), or, where the code returns False rather than failing, the first
-half of the test's own `and`. `attacks`, `account` and `assumptions` are the
+refusal test in `budget_attacks` has a twin in that file that passes: the same
+transaction without the mutation. The twin keeps what the mutation adds to or
+takes from the continuation, and works the state out again where the mutation
+changes it; where no transaction with the mutation's certificate can pass, it
+is the nearest accepted transaction. The twin shows that its attack fails on
+the mutation and not on the rest of the transaction. It is a `pay_*`, `sweep_*`
+or `publish_accepts_*` test (`pay_one_vendor` for an attack on `one_vendor`'s
+transaction that leaves the continuation as it is), or, where the code returns
+False rather than failing, the first half of the test's own `and`.
+`attacks`, `account` and `assumptions` are the
 end-to-end tests in [`off-chain/src/`](../off-chain/src/)
 (`<name>.integration.test.ts`), which submit transactions to a Yaci devnet. In
 `attacks` the hot key is treated as public: each test forges a transaction with
@@ -905,8 +908,9 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
   `assumptions`: "cancels a vesting whose locker is the quorum after recovery".
 - **L9** — `assumptions`: "rejects a quorum action signed by one member", and
   every quorum transaction in `account`.
-- **I1** — `budget_attacks`: `attack_extra_input`,
-  `attack_two_wallets_one_payment`, `attack_pay_without_wallet_input`.
+- **I1** — `budget_attacks`: `pay_one_vendor_continuation_5_ada_more`,
+  `attack_extra_input`, `attack_two_wallets_one_payment`,
+  `attack_pay_without_wallet_input`.
   `attacks`: "budget_policy rejects a second input next to the wallet's, even
   when every output is an allowed payment".
 - **I2** — `budget_attacks`: `attack_mint`, `attack_burn`.
@@ -926,18 +930,18 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
     `attacks`: "budget_policy rejects a payroll vesting that starts in the year
     2100", "budget_policy rejects a payroll vesting whose locker is the hot
     key, not the quorum".
-  - (c) `outputs`: the `settlement_*` tests; `budget`: `pay_settles_when_due`,
+  - (c) `outputs`: the `settlement_*` tests; `budget`:
     `pay_keeps_remainder_after_settlement`; `budget_attacks`:
     `pay_settlement_ada_at_whole`, `attack_settlement_ada_short`,
     `pay_settles_when_due`, `attack_settlement_short`,
     `attack_settlement_foreign_token`, `pay_settlement_extra_at_min`,
     `attack_settlement_extra_above_min`, `attack_settlement_when_not_due`,
-    `attack_two_settlements`, `attack_due_without_settlement`. `attacks`:
+    `pay_settles_when_due_continuation_2_ada_less`, `attack_two_settlements`,
+    `attack_due_without_settlement`. `attacks`:
     "budget_policy rejects a payment that leaves out the settlement it makes
     due".
-- **I5** — `budget`: `pay_exact_cap`, `pay_token_counts_min_ada`,
-  `pay_accumulates_in_same_period`, `pay_resets_in_new_period`,
-  `pay_settlement_extra_counts_against_cap`; `budget_attacks`:
+- **I5** — `budget`: `pay_accumulates_in_same_period`,
+  `pay_resets_in_new_period`; `budget_attacks`:
   `pay_exact_cap`, `attack_cap_plus_one`, `pay_token_with_cap_and_threshold`,
   `attack_asset_without_cap`, `attack_asset_without_threshold`,
   `pay_token_with_threshold_at_zero_fee`,

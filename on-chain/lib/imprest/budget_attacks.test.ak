@@ -302,6 +302,10 @@ test attack_two_wallets_one_payment() fail {
   )
 }
 
+test pay_one_vendor_continuation_5_ada_more() {
+  pays(into_continuation(one_vendor(), assets.from_lovelace(5_000_000)))
+}
+
 test attack_extra_input() fail {
   let tx = one_vendor()
   let funding = assets.from_lovelace(5_000_000)
@@ -314,72 +318,94 @@ test attack_extra_input() fail {
   )
 }
 
-test attack_mint() fail {
+test attack_mint() {
   let minted = assets.from_asset(
     #"b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9",
     "FREE",
     1_000,
   )
-  pays(into_continuation(Transaction { ..one_vendor(), mint: minted }, minted))
+  let tx = into_continuation(
+    Transaction { ..one_vendor(), mint: minted },
+    minted,
+  )
+  and {
+    pays(Transaction { ..tx, mint: assets.zero }),
+    !pays(tx),
+  }
 }
 
-test attack_burn() fail {
+test attack_burn() {
   let burned = assets.from_asset(usdm.policy, usdm.name, -1_000)
-  pays(into_continuation(Transaction { ..one_vendor(), mint: burned }, burned))
+  let tx = into_continuation(
+    Transaction { ..one_vendor(), mint: burned },
+    burned,
+  )
+  and {
+    pays(Transaction { ..tx, mint: assets.zero }),
+    !pays(tx),
+  }
 }
 
-test attack_proposal_procedure() fail {
+test attack_proposal_procedure() {
   let proposal = ProposalProcedure {
     deposit: 50_000_000,
     return_address: VerificationKey(attacker_key),
     governance_action: NicePoll,
   }
   let deposit = assets.from_lovelace(50_000_000)
-  pays(
-    into_continuation(
-      Transaction { ..one_vendor(), proposal_procedures: [proposal] },
-      assets.negate(deposit),
-    ),
+  let tx = into_continuation(
+    Transaction { ..one_vendor(), proposal_procedures: [proposal] },
+    assets.negate(deposit),
   )
+  and {
+    pays(Transaction { ..tx, proposal_procedures: [] }),
+    !pays(tx),
+  }
 }
 
-test attack_treasury_donation() fail {
+test attack_treasury_donation() {
   let donation = assets.from_lovelace(50_000_000)
-  pays(
-    into_continuation(
-      Transaction { ..one_vendor(), treasury_donation: Some(50_000_000) },
-      assets.negate(donation),
-    ),
+  let tx = into_continuation(
+    Transaction { ..one_vendor(), treasury_donation: Some(50_000_000) },
+    assets.negate(donation),
   )
+  and {
+    pays(Transaction { ..tx, treasury_donation: None }),
+    !pays(tx),
+  }
 }
 
-test attack_register_certificate() fail {
+test attack_register_certificate() {
   let registration = RegisterCredential {
     credential: VerificationKey(attacker_key),
     deposit: Never,
   }
   let deposit = assets.from_lovelace(2_000_000)
-  pays(
-    into_continuation(
-      Transaction { ..one_vendor(), certificates: [registration] },
-      assets.negate(deposit),
-    ),
+  let tx = into_continuation(
+    Transaction { ..one_vendor(), certificates: [registration] },
+    assets.negate(deposit),
   )
+  and {
+    pays(Transaction { ..tx, certificates: [] }),
+    !pays(tx),
+  }
 }
 
-test attack_register_and_delegate_certificate() fail {
+test attack_register_and_delegate_certificate() {
   let registration = RegisterAndDelegateCredential {
     credential: VerificationKey(attacker_key),
     delegate: DelegateBlockProduction { stake_pool: attacker_pool },
     deposit: 2_000_000,
   }
   let deposit = assets.from_lovelace(2_000_000)
-  pays(
-    into_continuation(
-      Transaction { ..one_vendor(), certificates: [registration] },
-      assets.negate(deposit),
-    ),
+  let tx = into_continuation(
+    Transaction { ..one_vendor(), certificates: [registration] },
+    assets.negate(deposit),
   )
+  and {
+    pays(Transaction { ..tx, certificates: [] }),
+    !pays(tx),
+  }
 }
 
 fn with_deposit_certificate(certificate: Certificate) -> Transaction {
@@ -893,6 +919,29 @@ test attack_settlement_when_not_due() fail {
     settlement_output(assets.from_lovelace(1_500_000)),
   ]
   pays(pay_tx(outputs, one_vendor_next(), 200_000))
+}
+
+test pay_settles_when_due_continuation_2_ada_less() {
+  let previous = PolicyState {
+    period,
+    spent: [],
+    owed: [Pair(usdm, 9_000_000_000)],
+  }
+  let outputs = [
+    token_payment(2_000_000, 50_000_000),
+    settlement_output(usdm_value(1_200_000, 1_000_000)),
+  ]
+  let next = PolicyState {
+    period,
+    spent: [Pair(ada, 3_400_000), Pair(usdm, 50_100_000)],
+    owed: [],
+  }
+  pays(
+    into_continuation(
+      from_state(pay_tx(outputs, next, 200_000), previous),
+      assets.negate(assets.from_lovelace(2_000_000)),
+    ),
+  )
 }
 
 test attack_two_settlements() fail {
