@@ -1321,10 +1321,12 @@ are the Yaci devnet's, where the measurements were taken. Preprod allows
 too. On preprod, with the full policy and an account whose state was empty,
 the payments of one token or less and the payroll vestings stay within 80% at
 the pinned counts, the heaviest, W1, at 79.0% of the memory limit, as evaluated
-by a preprod node. Payments of three tokens fit 26 to a transaction and are
-refused at 35, as on the devnet. A state that holds every asset costs more: 26
-payments of three tokens took 78.6% of the memory limit on the devnet, with
-such a state, and 73.6% on preprod's empty one. On the full policy such a state
-can take the pinned counts past 80%, and the check of the built transaction
-then refuses the `Pay`. Evaluated with the devnet's cost models, the same
-transactions take the same memory and less than 0.002% more steps.
+by a preprod node. On the devnet, payments of three tokens fit 26 to a
+transaction; on preprod, 26 of them stay within 80% and 35 are refused, as on
+the devnet. A state that holds every asset costs more: 26 payments of three
+tokens took 78.6% of the memory limit on the devnet, with such a state, and
+73.6% on preprod's empty one. The other scenarios were not measured at their
+pinned counts with such a state on the full policy; where it takes a `Pay` past
+80%, the check of the built transaction refuses it. Evaluated with the devnet's
+cost models, the same transactions take the same memory and less than 0.002%
+more steps.

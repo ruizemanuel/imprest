@@ -370,6 +370,21 @@ policy of TestUSD) and 8 settle thresholds. The payees and employees are
 generated keys, as on the devnet; the quorum and the hot key are those of
 `demo`. No `Pay` landed on it, so its state was empty when it was measured.
 
+To measure again on an account of your own, mint seven tokens with 32-byte
+names under a policy you hold, 10^12 of each, since the input file funds the
+account with that much. This account's, `TestUSD0000000000000000000000001` to
+`TestUSD0000000000000000000000007`, were minted in the first transaction of the
+[table below](#the-accounts-creation-and-close), under TestUSD's policy, whose
+key is the team's. Put your quorum, hot key and token units in a copy of
+`measure.input.json`, create the account with the CLI, and run the script on
+the account file it writes; `close` takes the account back afterwards.
+
+```
+cd off-chain
+npm start -- create --input <copy of measure.input.json> --out <account file> \
+  --payer <wallet> --sign <wallet> --sign <wallet>
+```
+
 Preprod's limits per transaction are 16_384 bytes, 17_500_000 memory units and
 10_000_000_000 CPU steps, a million memory units more than the devnet. The
 builders hold a `Pay` to 80% of the devnet's limits (`NETWORK_LIMITS`) on every
@@ -430,7 +445,8 @@ equal the devnet's for the same policy, to the unit.
 
 ## Not measured
 
-`Deposit`, the instance change, `Close`, `Sweep`, the migration and the payroll
-`Claim` and `Cancel` are not measured here. None of them has a count to bound,
+`Deposit`, the instance change, `Sweep`, the migration and the payroll `Claim`
+and `Cancel` are not measured here, and `Close` only once, on preprod
+([above](#the-accounts-creation-and-close)). None of them has a count to bound,
 and `Deposit` reads the policy the same way a `Pay` does, with no payments to
 scan.

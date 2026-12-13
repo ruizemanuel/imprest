@@ -143,9 +143,10 @@ the hackathon.
   `off-chain/scripts/bundle-blueprint.mjs`; `.env`, `.gitignore`,
   `blueprint/.gitkeep`, `AGENTS.md`, `CLAUDE.md` and `spec/README.md`; and
   this README, since rewritten. Its `off-chain/src/node.ts`, `cli.ts` and
-  `index.ts` were since extended or rewritten, and its gift card example (a
-  validator, two on-chain modules, two off-chain modules, their tests and a
-  spec) was removed.
+  `index.ts` were since extended or rewritten, `bundle-blueprint.mjs` was
+  changed to rewrite its output only when the blueprint changes, and its gift
+  card example (a validator, two on-chain modules, two off-chain modules,
+  their tests and a spec) was removed.
 - **contracts-library v0.2.0**, used unmodified through its packages
   `input-output-hk/contracts-library-aiken` and `@contracts-library/meshjs`:
   - the smart wallet, the Settings and the linear vesting contracts, whose
@@ -546,7 +547,8 @@ the validators allow, and which counts against the day's budget.
 
 The hot key is in
 [`deployments/preprod/open-hot-key.json`](deployments/preprod/open-hot-key.json),
-and the page offers it for download in the format of cardano-cli. The
+and the page offers it for download in the format of cardano-cli. The page
+reads that file when it is built, so a new key takes a new build. The
 end-to-end tests also send every attack to a devnet
 ([Threat model](#threat-model)).
 
@@ -679,7 +681,7 @@ them.
 | `script_store` | hash `22c9a103ed3f2fa97c982d76d6e2af50c5d54ac306983b196c8fcdab`, address [`addr_test1wq3vnggra5ljl2tunqkhd4hz4agvt422cvrfswcedj8um2cwsu3l3`](https://preprod.cardanoscan.io/address/addr_test1wq3vnggra5ljl2tunqkhd4hz4agvt422cvrfswcedj8um2cwsu3l3) |
 | `linear_vesting` | hash `22de5b9b3db7c2e9f7cef943d5c8a6e667193114328c9676276a8bb1`, address [`addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq`](https://preprod.cardanoscan.io/address/addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq) |
 | `linear_vesting` reference script | output [`9a948a9f810a7a48888c664a33ef18aca648102a63f0d5c3e4aa678de4402bb8#0`](https://preprod.cardanoscan.io/transaction/9a948a9f810a7a48888c664a33ef18aca648102a63f0d5c3e4aa678de4402bb8), at the `script_store` address; both accounts use it |
-| TestUSD | policy ID [`4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f`](https://preprod.cardanoscan.io/tokenPolicy/4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f), asset name `TestUSD` (`54657374555344`), no decimals, 1,000,000 minted in [`330022db…06f1`](https://preprod.cardanoscan.io/transaction/330022db5c7981f2b90901fc6d43f28a862e87cb5acf98e644b73b20bbf006f1) |
+| TestUSD | policy ID [`4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f`](https://preprod.cardanoscan.io/tokenPolicy/4cc66b8013dcbe41d30feb1326b9e2a39b746488a8b4cb10a97edf7f), asset name `TestUSD` (`54657374555344`), no decimals, 1,000,000 minted in [`330022db…06f1`](https://preprod.cardanoscan.io/transaction/330022db5c7981f2b90901fc6d43f28a862e87cb5acf98e644b73b20bbf006f1); the same policy also has the seven assets `TestUSD0000000000000000000000001` to `…7`, 10^12 of each minted in [`9dc43f98…3dd1`](https://preprod.cardanoscan.io/transaction/9dc43f981ef56c583b6a997865b84fc089e19272cd82a8aa20a23fbf2a883dd1) for the [measurement on preprod](spec/measurements.md#on-preprod), now at the quorum's address |
 | Quorum | native script `bd6f26cecf160471515d35723d6c48eef17a7472a88c11b834fa159e`, 2 of the 3 keys `49ffeda5d63ed0cfbd81ff984bc551d4decaeed8e8543db1d5c39273`, `7fc7604815fefcb468b8f8a2a660b25e09761bbde4eda0dd65c061d0` and `67093e8ccef007c12d9e8f547bdf18b3949e66a7de6cd616e3e8fb6f` |
 | Reference address | [`addr_test1wp5cn678d9ahp8zm9tza2jmfx6v6pnvaqqlftgg7c9hw2fgcjuz8c`](https://preprod.cardanoscan.io/address/addr_test1wp5cn678d9ahp8zm9tza2jmfx6v6pnvaqqlftgg7c9hw2fgcjuz8c), the native script `all [quorum]`, where each account keeps its own scripts as reference inputs |
 | Fee address | [`addr_test1qr53zekzfp5kslr76d0ec8z69u9swr6m0rld7v7ktnucfm36h45p2mxjwqh2qu9cgqgemy79u5q5k2hj2qkql3c846gqsjslae`](https://preprod.cardanoscan.io/address/addr_test1qr53zekzfp5kslr76d0ec8z69u9swr6m0rld7v7ktnucfm36h45p2mxjwqh2qu9cgqgemy79u5q5k2hj2qkql3c846gqsjslae); `fee_bps` 20 (0.2%); a settlement is due once the fee owed reaches 1 ADA or 5 TestUSD, and it may carry up to 2 ADA beyond the ADA fee, for its min-UTxO |
