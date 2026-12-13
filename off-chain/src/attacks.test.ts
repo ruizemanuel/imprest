@@ -6,21 +6,12 @@ import { describe, expect, it } from "vitest";
 
 import { accountScripts, amountsOf } from "./account.js";
 import { budgetLeft, periodEnd } from "./accounting.js";
-import {
-  type AttackContext,
-  ATTACKS,
-  type AttackId,
-  attackAvailable,
-  ForgeryRefusedError,
-  rejectionOf,
-  runAttack,
-  tryFailure,
-  TwinRefusedError,
-} from "./attacks.js";
+import { type AttackContext, ATTACKS, type AttackId, attackAvailable, runAttack } from "./attacks.js";
 import { freezeConfig } from "./checks.js";
 import { EMPTY_STATE, type PolicyConfig, type PolicyState, policyStateToData } from "./data.js";
 import { accountFromJson } from "./deployment.js";
 import type { ChainProvider } from "./node.js";
+import { ForgeryRefusedError, rejectionOf, tryFailure, TwinRefusedError } from "./rejection.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
 import type { AccountStatus } from "./status.js";
 import { ADA } from "./testing/fixture.js";
