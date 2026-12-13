@@ -201,16 +201,17 @@ export function DepositForm({
               <>
                 <dt>Window</dt>
                 <dd>
-                  <p>Sign it before {clockText(step.prepared.validUntil)}, or it cannot land.</p>
+                  {windowClosed(step.prepared.validUntil, now) ? (
+                    <p className="problem" role="alert">
+                      This deposit could only land until {clockText(step.prepared.validUntil)}: review it again.
+                    </p>
+                  ) : (
+                    <p>Sign it before {clockText(step.prepared.validUntil)}, or it cannot land.</p>
+                  )}
                 </dd>
               </>
             )}
           </dl>
-          {step.prepared.validUntil !== undefined && windowClosed(step.prepared.validUntil, now) ? (
-            <p className="problem" role="alert">
-              This deposit could only land until {clockText(step.prepared.validUntil)}: review it again.
-            </p>
-          ) : null}
           {step.kind === "ready" && step.problem !== undefined ? (
             <p className="problem" role="alert">
               {step.problem}

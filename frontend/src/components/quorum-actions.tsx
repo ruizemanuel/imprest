@@ -49,10 +49,12 @@ function envelopesOf(built: Built, d: AccountDeployment): TxEnvelope[] {
 export function QuorumActions({
   d,
   view,
+  chainNow,
   onBuilt,
 }: {
   d: AccountDeployment;
   view: StatusView;
+  chainNow: number | undefined;
   onBuilt: (envelopes: TxEnvelope[]) => void;
 }) {
   const { connected, disconnect } = useWallet();
@@ -87,12 +89,12 @@ export function QuorumActions({
   };
 
   const findVestings = async () => {
-    if (connected === undefined) return;
+    if (connected === undefined || chainNow === undefined) return;
     setBusy("vestings");
     setProblem(undefined);
     try {
       const utxos = await throughProxy(connected.chain.provider, () => vestingUtxos(connected.chain.ctx, 0));
-      setVestings(cancellableVestings(utxos, d, view.config.payroll.employees, Date.now()));
+      setVestings(cancellableVestings(utxos, d, view.config.payroll.employees, chainNow));
     } catch (error) {
       setProblem({ at: "vestings", text: actionText(error) });
     } finally {

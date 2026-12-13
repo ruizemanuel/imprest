@@ -315,7 +315,7 @@ export function AccountPanel({
   name: string;
   about?: string;
 }) {
-  const { view, readAt, error, refresh } = useAccount(deployment);
+  const { view, chainNow, readAt, error, refresh } = useAccount(deployment);
   const now = useNow();
   const [tab, choose] = useTab();
   const [passing, setPassing] = useState<TxEnvelope[]>([]);
@@ -346,6 +346,7 @@ export function AccountPanel({
                 <QuorumActions
                   d={deployment}
                   view={view}
+                  chainNow={chainNow}
                   onBuilt={(envelopes) => {
                     setPassing(envelopes);
                     choose("sign");
