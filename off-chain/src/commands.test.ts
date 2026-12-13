@@ -2,13 +2,30 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterAll, describe, expect, it } from "vitest";
+import { deserializeAddress, MeshWallet } from "@meshsdk/core";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { planAccount } from "./account.js";
+import { createAccountTxs, planAccount } from "./account.js";
 import { parseAmount, parseDuration, parseOutRef, parsePayee, runCommand } from "./commands.js";
-import { saveDeployment } from "./node.js";
+import { accountToJson } from "./deployment.js";
+import { createInputToJson } from "./inputs.js";
+import { createProvider, loadEnv, saveDeployment } from "./node.js";
+import { submitChain } from "./submit.js";
 import { ADA, ADDRESSES, USDM } from "./testing/fixture.js";
 import { offlineAccount } from "./testing/offline.js";
+
+vi.mock("./node.js", async (importOriginal) => {
+  const node = await importOriginal<typeof import("./node.js")>();
+  return { ...node, loadEnv: vi.fn(node.loadEnv), createProvider: vi.fn(node.createProvider) };
+});
+vi.mock("./account.js", async (importOriginal) => {
+  const account = await importOriginal<typeof import("./account.js")>();
+  return { ...account, createAccountTxs: vi.fn(account.createAccountTxs) };
+});
+vi.mock("./submit.js", async (importOriginal) => {
+  const submit = await importOriginal<typeof import("./submit.js")>();
+  return { ...submit, submitChain: vi.fn(submit.submitChain) };
+});
 
 const USDM_UNIT = USDM.policyId + USDM.assetName;
 const TX_HASH = "ab".repeat(32);
@@ -109,4 +126,72 @@ describe("the commands that refuse before reaching the chain", () => {
     expect(readFileSync(incomplete, "utf-8")).toBe("{}\n");
     expect(existsSync(out)).toBe(false);
   });
+});
+
+describe("a create that stops after it sent a transaction", () => {
+  const dir = mkdtempSync(join(tmpdir(), "imprest-create-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  async function stoppedCreate(name: string, stop: (incomplete: string) => void) {
+    const { ledger, input: offline } = await offlineAccount([]);
+    const words = MeshWallet.brew() as string[];
+    const payer = new MeshWallet({ networkId: 0, fetcher: ledger.provider, key: { type: "mnemonic", words } });
+    await payer.init();
+    const address = await payer.getChangeAddress();
+    [5n, 6n, 7n, 10_000n].forEach((ada, outputIndex) =>
+      ledger.utxos.push({
+        input: { txHash: "5f".repeat(32), outputIndex },
+        output: { address, amount: [{ unit: "lovelace", quantity: String(ada * 1_000_000n) }] },
+      }),
+    );
+    const input = { ...offline, quorum: { members: [deserializeAddress(address).pubKeyHash], threshold: 1 } };
+    writeFileSync(join(dir, `${name}.seed`), `${words.join(" ")}\n`, { mode: 0o600 });
+    writeFileSync(join(dir, `${name}-create.json`), createInputToJson(input));
+    const out = join(dir, `${name}.json`);
+    const incomplete = join(dir, `${name}.incomplete.json`);
+
+    vi.mocked(loadEnv).mockReturnValueOnce({
+      ok: true,
+      env: {
+        network: "preprod",
+        networkId: 0,
+        provider: { kind: "blockfrost", url: "https://offline.invalid" },
+        mnemonic: [],
+      },
+    });
+    vi.mocked(createProvider).mockReturnValueOnce(ledger.provider);
+    vi.mocked(createAccountTxs).mockResolvedValueOnce(["tx 1", "tx 2", "tx 3"]);
+    vi.mocked(submitChain).mockImplementationOnce(async (_ctx, _txs, _wallets, o) => {
+      o?.onSent?.(TX_HASH, 0);
+      stop(incomplete);
+      throw new Error("The node refused transaction 2");
+    });
+    const args = ["--input", join(dir, `${name}-create.json`), "--out", out, "--payer", join(dir, `${name}.seed`)];
+    const error = await runCommand("create", args).then(
+      () => new Error("The create went through"),
+      (thrown: unknown) => thrown as Error,
+    );
+    const planned = await planAccount({ provider: ledger.provider, network: "preprod", payer }, input);
+    return { error, out, incomplete, account: accountToJson(planned) };
+  }
+
+  it("keeps the account it planned in <out>.incomplete.json, and names what was sent and what landed", async () => {
+    const { error, out, incomplete, account } = await stoppedCreate("kept", () => {});
+    expect(error.message).toBe(
+      "The node refused transaction 2\n1 of 3 transactions were sent and 0 of them landed, so the " +
+        "account may be half made: the quorum takes it back with close --wallet-gone (spec §6.9). " +
+        `${incomplete} keeps what was published.`,
+    );
+    expect(readFileSync(incomplete, "utf-8")).toBe(`${account}\n`);
+    expect(existsSync(out)).toBe(false);
+  }, 60_000);
+
+  it("prints the account when <out>.incomplete.json cannot be written, rather than lose it", async () => {
+    const { error, incomplete, account } = await stoppedCreate("printed", (path) => writeFileSync(path, "{}\n"));
+    expect(error.message).toContain(
+      `${incomplete} could not be written (${incomplete} already exists, and it is not overwritten), ` +
+        `so here is the account:\n${account}`,
+    );
+    expect(readFileSync(incomplete, "utf-8")).toBe("{}\n");
+  }, 60_000);
 });

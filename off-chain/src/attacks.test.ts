@@ -1,8 +1,16 @@
 import { readFileSync } from "node:fs";
 
 import { walletDatumToData } from "@contracts-library/meshjs";
-import { MeshWallet, serializeData, toMeshUtxo } from "@meshsdk/core";
-import { describe, expect, it } from "vitest";
+import {
+  BuiltTx,
+  core,
+  MeshWallet,
+  serializeData,
+  toMeshUtxo,
+  TxBuilder,
+  type TxWallet,
+} from "@meshsdk/core";
+import { describe, expect, it, vi } from "vitest";
 
 import { accountScripts, amountsOf } from "./account.js";
 import { budgetLeft, periodEnd } from "./accounting.js";
@@ -15,7 +23,7 @@ import { ForgeryRefusedError, rejectionOf, tryFailure, TwinRefusedError } from "
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
 import type { AccountStatus } from "./status.js";
 import { ADA } from "./testing/fixture.js";
-import { governedAccount, type Ledger } from "./testing/offline.js";
+import { governedAccount, type Ledger, OFFLINE_HOT_KEY } from "./testing/offline.js";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const OPEN = accountFromJson(read("../../deployments/preprod/open.json"));
@@ -225,7 +233,7 @@ describe("a try the node judges or does not, built offline", () => {
     return { wallet, address };
   }
 
-  async function depositAttack() {
+  async function offlineAttack(id: AttackId, hotKey?: TxWallet) {
     const { ledger, d } = await governedAccount();
     const scripts = accountScripts(d);
     for (const [name, byte] of [["wallet", "e1"], ["budgetPolicy", "e2"], ["fundedDeposit", "e3"]] as const) {
@@ -256,7 +264,7 @@ describe("a try the node judges or does not, built offline", () => {
         ),
       },
     });
-    const hot = await walletOn(ledger, "e5", []);
+    const hot = hotKey ?? (await walletOn(ledger, "e5", [])).wallet;
     const visitor = await walletOn(ledger, "e6", [20n, 20n]);
     const [collateral] = await ledger.provider.fetchAddressUTxOs(visitor.address);
     const tried = (provider: object) => {
@@ -264,14 +272,16 @@ describe("a try the node judges or does not, built offline", () => {
         provider: Object.assign(Object.create(ledger.provider) as ChainProvider, provider),
         network: "preprod",
         d,
-        hotKey: hot.wallet,
+        hotKey: hot,
         visitor: visitor.wallet,
         collateral: collateral!,
       };
-      return runAttack(context, "deposit-not-funder", { now: NOW }).catch((error: unknown) => error);
+      return runAttack(context, id, { now: NOW }).catch((error: unknown) => error);
     };
-    return { tried };
+    return { tried, visitor };
   }
+
+  const depositAttack = () => offlineAttack("deposit-not-funder");
 
   const ranBoth = { evaluateTx: async () => [{}, {}] };
   const failing = (error: unknown) => async () => Promise.reject(error);
@@ -307,6 +317,36 @@ describe("a try the node judges or does not, built offline", () => {
     const partly = await tried({ evaluateTx: async () => [{}] });
     expect(partly).not.toBeInstanceOf(TwinRefusedError);
     expect((partly as Error).message).toBe("The node ran 1 scripts of the honest twin, which has 2");
+  }, 120_000);
+
+  it("sends no forged sweep that would leave value without an output", async () => {
+    const hotAddress = core.buildEnterpriseAddress(0, OFFLINE_HOT_KEY as never).toAddress().toBech32();
+    const { tried, visitor } = await offlineAttack("forged-sweep", {
+      getChangeAddress: async () => hotAddress,
+    } as TxWallet);
+    const sweeps = (built: BuiltTx) =>
+      built.outputs.some(({ address, value }) => address === visitor.address && value.lovelace === 5n * ONE_ADA);
+    const build = TxBuilder.prototype.build;
+    vi.spyOn(TxBuilder.prototype, "build").mockImplementation(async function (
+      this: TxBuilder,
+      ...args: Parameters<TxBuilder["build"]>
+    ) {
+      const built = await build.apply(this, args);
+      if (!sweeps(built)) return built;
+      return Object.assign(Object.create(BuiltTx.prototype) as BuiltTx, built, { change: built.outputs.slice(0, 1) });
+    });
+    const submitTx = vi.fn(async () => "ab".repeat(32));
+    const evaluateTx = async (tx: string) =>
+      (core.deserializeTx(tx).witnessSet().redeemers()?.values() ?? []).map(() => ({}));
+    try {
+      const refused = await tried({ evaluateTx, submitTx });
+      expect((refused as Error).message).toBe(
+        "The forged spend leaves value without an output, so the ledger would refuse it",
+      );
+      expect(submitTx).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   }, 120_000);
 });
 

@@ -132,7 +132,7 @@ describe("a quorum transaction described from its bytes and the account file", (
     expect(text).toMatch(new RegExp(`^ {2}spend {7}${settingsRef}  settings  ${account.address}  \\d+(\\.\\d+)? ADA, `, "m"));
   }, 120_000);
 
-  it("shows each Settings change of a transaction that changes both, and says no builder makes it, though it mints Settings tokens of other policies", async () => {
+  it("shows both Settings changes of a transaction no builder makes, even one minting other policies' Settings tokens", async () => {
     const { ctx, d, account, policy, config } = await freezeProposal();
     const datum = (current: Parameters<typeof settingsDatumToData>[0]["current"], next: typeof current) => ({
       type: "inline" as const,
