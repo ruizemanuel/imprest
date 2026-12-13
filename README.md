@@ -9,8 +9,11 @@ v0.2.0.
 
 **Status:** the protocol is complete, tested on a local devnet, and deployed on
 preprod as two accounts ([Deployments](#deployments)). A web frontend, hosted
-at <https://imprest-one.vercel.app>, shows their status, and pays and deposits
-from a browser wallet ([Running the frontend](#running-the-frontend)). It is not audited (see
+at <https://imprest-one.vercel.app>, shows their status, makes payments and
+deposits from a browser wallet, builds the quorum's operations and passes them
+between its members to sign (**Sign and pass**), and has a
+[Break it](#break-it) page where anyone can attack the `open` account
+([Running the frontend](#running-the-frontend)). It is not audited (see
 [Limitations](#limitations)). The protocol is specified in
 [`spec/imprest.md`](spec/imprest.md).
 
@@ -727,9 +730,9 @@ and the employee's claim of it
 
 An account with small budgets, so that its hot key can be made public: with
 it, anyone can spend at most the budget of each day until the quorum freezes
-the key, and only to the payee and the employee the policy lists and the
-protocol fee to its address, all of them the team's own wallets. The key is
-public, in
+the key, and only to the payee and the employee the policy lists, and to the
+fee address for the protocol fee, all of them the team's own wallets. The key
+is public, in
 [`deployments/preprod/open-hot-key.json`](deployments/preprod/open-hot-key.json).
 [Break it](#break-it) lists what anyone holding it can try, and which
 validator refuses each attempt.

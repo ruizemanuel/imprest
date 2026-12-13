@@ -95,8 +95,8 @@ export function BreakIt({ hotKey }: { hotKey: PublishedKey | undefined }) {
         </h2>
         <p>
           {ABOUT.open} A leaked hot key can spend at most the account&apos;s budget for each day, and only
-          to the payees and the employee its policy lists and the protocol fee to its address, until the
-          quorum freezes it (
+          to the payee and the employee its policy lists, and to the fee address for the protocol fee,
+          until the quorum freezes it (
           <a href={leak.href} target="_blank" rel="noreferrer">
             {leak.text}
           </a>

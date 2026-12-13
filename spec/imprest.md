@@ -842,16 +842,15 @@ is the nearest accepted transaction. The twin shows that its attack fails on
 the mutation and not on the rest of the transaction. It is a `pay_*`, `sweep_*`
 or `publish_accepts_*` test (`pay_one_vendor` for an attack on `one_vendor`'s
 transaction that leaves the continuation as it is), or, where the code returns
-False rather than failing, the first half of the test's own `and`.
-`attacks`, `account` and `assumptions` are the
-end-to-end tests in [`off-chain/src/`](../off-chain/src/)
-(`<name>.integration.test.ts`), which submit transactions to a Yaci devnet. In
-`attacks` the hot key is treated as public: each test forges a transaction with
-it, checks that an honest twin of the forgery passes the node's evaluation, and
-requires the node to reject the forgery in the script that the test names.
-The forgeries come from [`off-chain/src/attacks.ts`](../off-chain/src/attacks.ts),
-which the frontend's Break it page runs too.
-`just test` runs all of them.
+False rather than failing, the first half of the test's own `and`. `attacks`,
+`account` and `assumptions` are the end-to-end tests in
+[`off-chain/src/`](../off-chain/src/) (`<name>.integration.test.ts`), which
+submit transactions to a Yaci devnet. In `attacks` the hot key is treated as
+public: each test forges a transaction with it, checks that an honest twin of
+the forgery passes the node's evaluation, and requires the node to reject the
+forgery in the script that the test names. The forgeries come from
+[`off-chain/src/attacks.ts`](../off-chain/src/attacks.ts), which the frontend's
+Break it page runs too. `just test` runs all of them.
 
 Two kinds of gap remain. No test here submits a transaction that L3, L4, L5 or
 L8 must reject, nor one against L1's rule that only `Close` burns the wallet
