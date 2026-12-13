@@ -393,6 +393,38 @@ describe("a quorum member signing in a CIP-30 wallet", () => {
     const unread = await asked(refusing, pledges);
     expect([unread.collateral, unread.unread]).toEqual([[], [kept]]);
   });
+
+  it("asks the wallet for the collateral it keeps aside only for a pledged input it neither lists nor was given read", async () => {
+    const { ledger, signer, quorum, edited, asked } = await proposal();
+    const amounts: string[] = [];
+    const api = {
+      ...cip30Of(signer.wallet),
+      getUtxos: async () => [cborOf("c2".repeat(32), 0, 6n * ONE_ADA)],
+      getCollateral: async ({ amount }: { amount: string }) => {
+        amounts.push(amount);
+        return [];
+      },
+    };
+    const pledging = (txHash: string) =>
+      edited((body) => ({ ...body, collaterals: [{ txId: txHash as never, index: 0 }] }));
+    ledger.utxos.push({
+      input: { txHash: "c1".repeat(32), outputIndex: 0 },
+      output: { address: keyAddress(1), amount: [ada(6n)] },
+    });
+    const resolved = ledger.utxos.map(resolvedOf);
+
+    await expect(signAsMember(api, edited((body) => body), quorum, { resolved })).resolves.toMatchObject({
+      key: signer.key,
+    });
+    await expect(signAsMember(api, pledging("c1".repeat(32)), quorum, { resolved })).resolves.toMatchObject({
+      key: signer.key,
+    });
+    expect((await asked(api, pledging("c2".repeat(32)))).collateral).toEqual([`${"c2".repeat(32)}#0`]);
+    expect(amounts).toEqual([]);
+
+    expect((await asked(api, pledging("c3".repeat(32)))).unread).toEqual([`${"c3".repeat(32)}#0`]);
+    expect(amounts).toEqual(["1a004c4b40"]);
+  });
 });
 
 describe("a transaction sent from a CIP-30 wallet", () => {

@@ -287,12 +287,16 @@ export async function signAsMember(
     throw new Error(`The key ${key} has already signed this transaction.`);
   }
   if (o.spendOwn !== true) {
-    const held = [
-      ...((await api.getUtxos()) ?? []).map((cbor) => toMeshUtxo(cbor)),
-      ...(await walletCollateral(api)),
-    ].map(resolvedOf);
-    const own = [...new Map(held.map((input) => [input.ref, input])).values()];
-    const spend = ownSpend(txHex, key, { read: o.resolved ?? [], own, ...(await walletKeys(api, own)) });
+    const read = o.resolved ?? [];
+    const utxos = ((await api.getUtxos()) ?? []).map((cbor) => resolvedOf(toMeshUtxo(cbor)));
+    const placed = new Set([...utxos, ...read].map(({ ref }) => ref));
+    const pledged = (core.deserializeTx(txHex).body().collateral()?.values() ?? []).map(
+      (input) => `${input.transactionId()}#${Number(input.index())}`,
+    );
+    // Some wallets ask their user to set up collateral when getCollateral is called.
+    const kept = pledged.some((ref) => !placed.has(ref)) ? (await walletCollateral(api)).map(resolvedOf) : [];
+    const own = [...new Map([...utxos, ...kept].map((input) => [input.ref, input])).values()];
+    const spend = ownSpend(txHex, key, { read, own, ...(await walletKeys(api, own)) });
     if (spendsOwnFunds(spend)) throw new SpendsOwnFundsError(key, spend);
   }
   const tx = await signPartial(api, txHex);
