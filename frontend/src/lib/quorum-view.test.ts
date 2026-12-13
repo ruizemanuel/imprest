@@ -264,7 +264,7 @@ describe("an envelope passed between members", () => {
     );
   });
 
-  it("refuses an envelope for another network or another account", async () => {
+  it("refuses an envelope for another network or another account, or with an apply time its transaction lacks", async () => {
     await expect(readEnvelope(envelopeToJson(envelope({ network: "preview" })), d)).rejects.toThrow(
       "This file is a transaction for preview, and this page works on preprod.",
     );
@@ -272,6 +272,10 @@ describe("an envelope passed between members", () => {
       readEnvelope(envelopeToJson(envelope({ account: DEPLOYED.open.wallet.address })), d),
     ).rejects.toBeInstanceOf(EnvelopeMismatchError);
     await expect(readEnvelope("{}", d)).rejects.toThrow();
+    await expect(
+      readEnvelope(envelopeToJson(envelope({ applyAfter: Date.UTC(2026, 11, 14) })), d),
+    ).rejects.toThrow("The envelope says the change applies from 2026-12-14T00:00:00.000Z, and the transaction proposes no change");
+    expect((await readEnvelope(envelopeToJson(envelope()), d)).applyAfter).toBeUndefined();
   });
 
   const PAYER = "a1".repeat(28);

@@ -1,6 +1,7 @@
 import { core, resolveTxHash, type UTxO } from "@meshsdk/core";
 import {
   type AccountDeployment,
+  applyAfterOf,
   type AssetAmount,
   type AssetClass,
   assertConfigWithinLimits,
@@ -242,6 +243,7 @@ export type EnvelopeView = {
   threshold: number;
   enough: boolean;
   validUntil?: number;
+  applyAfter?: number;
   short?: string;
 };
 
@@ -258,6 +260,7 @@ export async function readEnvelope(
   const [headline = "", ...details] = formatTxSummary(summary).split("\n");
   const progress = await signatureProgress(envelope.tx, d.quorum);
   const validUntil = txValidUntil(envelope.tx, "preprod");
+  const applyAfter = applyAfterOf(summary);
   const short = await signaturesShort(envelope.tx, resolved);
   return {
     envelope,
@@ -267,6 +270,7 @@ export async function readEnvelope(
     txHash: resolveTxHash(envelope.tx),
     ...progress,
     ...(validUntil === undefined ? {} : { validUntil }),
+    ...(applyAfter === undefined ? {} : { applyAfter }),
     ...(short === undefined ? {} : { short }),
   };
 }

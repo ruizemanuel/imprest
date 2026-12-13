@@ -17,9 +17,12 @@ import { PROPOSE_TTL_MS } from "./chain.js";
 import { freezeConfig } from "./checks.js";
 import { policyConfigToData } from "./data.js";
 import {
+  applyAfterOf,
   assertMarkedValid,
   describeTx,
+  EnvelopeMismatchError,
   envelopeFromJson,
+  envelopeSummary,
   envelopeToJson,
   formatTxSummary,
   MarkedInvalidError,
@@ -29,7 +32,7 @@ import {
   type TxEnvelope,
   txExpired,
 } from "./describe.js";
-import { proposeAccountConfig } from "./governance.js";
+import { applyAccountConfig, proposeAccountConfig } from "./governance.js";
 import {
   allQuorumScript,
   type Quorum,
@@ -71,8 +74,9 @@ describe("a quorum transaction described from its bytes and the account file", (
 
     expect(summary.action).toBe("propose-account");
     expect(summary.settingsChanges).toEqual([
-      { settings: "account", current: ACTIVE_CONFIG, next: freezeConfig() },
+      { settings: "account", current: ACTIVE_CONFIG, next: freezeConfig(), nextApply: proposal.applyAfter },
     ]);
+    expect(applyAfterOf(summary)).toBe(proposal.applyAfter);
     expect([summary.validFrom, summary.validUntil]).toEqual([START, START + PROPOSE_TTL_MS]);
     expect(summary.validUntil).toBe(proposal.applyAfter);
     const settings = summary.outputs.filter(({ role }) => role === "settings");
@@ -161,7 +165,13 @@ describe("a quorum transaction described from its bytes and the account file", (
     expect(summary.action).toBe("other");
     expect(summary.settingsLaunched).toBe(false);
     expect(summary.settingsChanges.map(({ settings }) => settings)).toEqual(["account", "policy"]);
-    expect(summary.settingsChanges[0]).toEqual({ settings: "account", current: ACTIVE_CONFIG, next: freezeConfig() });
+    expect(summary.settingsChanges[0]).toEqual({
+      settings: "account",
+      current: ACTIVE_CONFIG,
+      next: freezeConfig(),
+      nextApply: START,
+    });
+    expect(applyAfterOf(summary)).toBeUndefined();
     const noBuilder = /^A transaction that changes both Settings at once, which no builder of this account makes\.$/m;
     const text = formatTxSummary(summary);
     expect(text).toMatch(noBuilder);
@@ -447,5 +457,38 @@ describe("a quorum transaction described from its bytes and the account file", (
     for (const [given, reason] of refused) {
       expect(() => envelopeFromJson(given), given.slice(0, 40)).toThrow(reason);
     }
+  }, 120_000);
+
+  it("takes a proposal's apply time from its datum, and refuses an envelope whose label says another", async () => {
+    const { d, proposal } = await freezeProposal();
+    const envelope: TxEnvelope = {
+      version: 1,
+      network: "preprod",
+      account: d.wallet.address,
+      action: "propose-account",
+      tx: proposal.unsignedTx,
+      applyAfter: proposal.applyAfter,
+    };
+    expect(applyAfterOf(envelopeSummary(envelope, d))).toBe(proposal.applyAfter);
+    const { applyAfter: _, ...unlabeled } = envelope;
+    expect(applyAfterOf(envelopeSummary(unlabeled, d))).toBe(proposal.applyAfter);
+
+    const later = { ...envelope, applyAfter: proposal.applyAfter + 3_600_000 };
+    expect(() => envelopeSummary(later, d)).toThrow(EnvelopeMismatchError);
+    expect(() => envelopeSummary(later, d)).toThrow(
+      `The envelope says the change applies from ${new Date(later.applyAfter).toISOString()}, and the ` +
+        `transaction says from ${new Date(proposal.applyAfter).toISOString()}: do not sign it.`,
+    );
+
+    const pending = { name: "accountSettings" as const, next: walletConfigToData(freezeConfig()), nextApply: START };
+    const governed = await governedAccount({ pending });
+    const apply = await applyAccountConfig(governed.ctx, governed.d, START);
+    const applying: TxEnvelope = { ...envelope, account: governed.d.wallet.address, action: "apply-account", tx: apply };
+    expect(() => envelopeSummary(applying, governed.d)).toThrow(
+      `The envelope says the change applies from ${new Date(envelope.applyAfter!).toISOString()}, and the ` +
+        "transaction proposes no change: do not sign it.",
+    );
+    const { applyAfter: __, ...plainApply } = applying;
+    expect(applyAfterOf(envelopeSummary(plainApply, governed.d))).toBeUndefined();
   }, 120_000);
 });

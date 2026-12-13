@@ -144,7 +144,7 @@ export function SignAndPass({
     setStep({ kind: "sending" });
     try {
       const txHash = await sending(chain, () => submitSigned(chain, current.tx, { network: "preprod" }));
-      setStep({ kind: "landed", txHash, ...(current.applyAfter === undefined ? {} : { applyAfter: current.applyAfter }) });
+      setStep({ kind: "landed", txHash, ...(view.applyAfter === undefined ? {} : { applyAfter: view.applyAfter }) });
       setQueue(queue.slice(1));
       onLanded();
     } catch (error) {
@@ -278,8 +278,8 @@ export function SignAndPass({
                   {state?.left === undefined ? "" : <>, for another <span className="reset-clock">{state.left}</span></>}.
                 </p>
               )}
-              {current.applyAfter === undefined || state?.expired ? null : (
-                <p className="quiet">Once it lands, the change applies from {timeText(current.applyAfter)}.</p>
+              {view.applyAfter === undefined || state?.expired ? null : (
+                <p className="quiet">Once it lands, the change applies from {timeText(view.applyAfter)}.</p>
               )}
             </dd>
           </dl>

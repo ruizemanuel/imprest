@@ -586,8 +586,10 @@ marked invalid, which would only take its collateral; the tools refuse to sign
 or send one marked invalid. A close is said to send everything to the quorum
 only when the outputs at the quorum's address hold, asset by asset, what the
 spent outputs of the account, of the quorum's address and of vestings held, less
-what is burned. An envelope whose action or account differs from what its bytes
-say is refused.
+what is burned. The apply time shown for a `Propose` is the `next_apply` of the
+Settings datum it creates. An envelope whose action or account differs from what
+its bytes say, or whose `applyAfter` differs from that `next_apply`, is
+refused; one without `applyAfter` is read from its bytes alone.
 
 A member signs only a transaction that needs their key and that they have not
 signed. A member's signature for the quorum must not also authorize a payment

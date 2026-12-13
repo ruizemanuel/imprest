@@ -55,8 +55,8 @@ export type OutputRole =
   | "other";
 
 export type SettingsChange =
-  | { settings: "account"; current: WalletConfig; next: WalletConfig | null }
-  | { settings: "policy"; current: PolicyConfig; next: PolicyConfig | null };
+  | { settings: "account"; current: WalletConfig; next: WalletConfig | null; nextApply: number | null }
+  | { settings: "policy"; current: PolicyConfig; next: PolicyConfig | null; nextApply: number | null };
 
 export type InputKind = "spend" | "collateral" | "reference";
 
@@ -390,19 +390,27 @@ function settingsChangeOf(
   settings: "account" | "policy",
   datumCbor: string,
 ): SettingsChange {
-  const { current, next } = settingsDatumFromCbor(datumCbor);
+  const { current, next, nextApply } = settingsDatumFromCbor(datumCbor);
   if (settings === "account") {
     return {
       settings,
       current: walletConfigFromJson(current),
       next: next === null ? null : walletConfigFromJson(next),
+      nextApply,
     };
   }
   return {
     settings,
     current: policyConfigFromJson(current, d.networkId),
     next: next === null ? null : policyConfigFromJson(next, d.networkId),
+    nextApply,
   };
+}
+
+export function applyAfterOf(s: Pick<TxSummary, "action" | "settingsChanges">): number | undefined {
+  const [change] = s.settingsChanges;
+  if ((s.action !== "propose-account" && s.action !== "propose-policy") || change === undefined) return undefined;
+  return change.nextApply ?? undefined;
 }
 
 export function describeTx(
@@ -847,5 +855,18 @@ export function envelopeSummary(
         "do not sign it.",
     );
   }
+  const applyAfter = applyAfterOf(summary);
+  if (e.applyAfter !== undefined && e.applyAfter !== applyAfter) {
+    const says = applyAfter === undefined ? "proposes no change" : `says from ${dateText(applyAfter)}`;
+    throw new EnvelopeMismatchError(
+      `The envelope says the change applies from ${dateText(e.applyAfter)}, and the transaction ` +
+        `${says}: do not sign it.`,
+    );
+  }
   return summary;
+}
+
+function dateText(ms: number): string {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? `${ms} ms` : date.toISOString();
 }

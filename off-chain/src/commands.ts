@@ -44,6 +44,7 @@ import {
 } from "./data.js";
 import { accountToJson } from "./deployment.js";
 import {
+  applyAfterOf,
   assertUnexpired,
   describeTx,
   envelopeFromJson,
@@ -851,10 +852,12 @@ const SPECS: Record<string, Spec> = {
       });
       const ctx = { provider: s.provider };
       const resolved = await resolveInputs(ctx, envelope.tx, { known: after });
-      console.log(formatTxSummary(envelopeSummary(envelope, d, s.network, resolved)));
+      const summary = envelopeSummary(envelope, d, s.network, resolved);
+      console.log(formatTxSummary(summary));
+      const applyAfter = applyAfterOf(summary);
       const now = await chainTime(s.provider);
       if (sub === "show") {
-        await printProgress(envelope, d, now, s.network);
+        await printProgress(envelope, d, now, s.network, applyAfter);
       } else if (sub === "sign") {
         assertUnexpired(envelope.tx, now, s.network);
         const wallet = await walletAt(s, required(values, "wallet"));
@@ -864,11 +867,11 @@ const SPECS: Record<string, Spec> = {
         });
         writeFileSync(path, envelopeToJson({ ...envelope, tx }));
         console.log(`Signed with ${added.join(", ")}, written to ${path}.`);
-        await printProgress({ ...envelope, tx }, d, now, s.network);
+        await printProgress({ ...envelope, tx }, d, now, s.network, applyAfter);
       } else {
         const txHash = await submitSigned(ctx, envelope.tx, { network: s.network, now });
         console.log(`Landed: ${txHash}`);
-        if (envelope.applyAfter !== undefined) printApply(envelope.applyAfter, applyCommand(envelope));
+        if (applyAfter !== undefined) printApply(applyAfter, applyCommand(envelope));
       }
     },
   },
@@ -992,6 +995,7 @@ async function printProgress(
   d: AccountDeployment,
   now: number,
   network: TxContext["network"],
+  applyAfter: number | undefined,
 ): Promise<void> {
   const progress = await signatureProgress(e.tx, d.quorum);
   console.log(
@@ -1007,7 +1011,7 @@ async function printProgress(
         : `It can land until ${new Date(until).toISOString()}, ${Math.floor((until - now) / 60_000)} min from the chain's clock.`,
     );
   }
-  if (e.applyAfter !== undefined) printApply(e.applyAfter, applyCommand(e));
+  if (applyAfter !== undefined) printApply(applyAfter, applyCommand(e));
 }
 
 async function currentWalletConfig(ctx: TxContext, d: AccountDeployment): Promise<WalletConfig> {
