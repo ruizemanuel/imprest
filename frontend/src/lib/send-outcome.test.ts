@@ -12,6 +12,7 @@ import {
   MAYBE_LANDED,
   sendFailure,
   STALE,
+  stepAfterFailure,
   txLanded,
   txOutcome,
   windowClosed,
@@ -57,6 +58,30 @@ describe("what a failed send means for the form that sent it", () => {
     expect(stale.message).toMatch(/^Nothing was sent: .* Review it again\.$/);
     expect(afterSend(stale)).toBe("review");
     expect(afterSend(sendFailure({ code: -4 }))).toBe("disconnect");
+  });
+
+  it("moves a form to the step its failure calls for, and keeps the hash and window of a transaction that may land", () => {
+    const UNTIL = Date.UTC(2026, 11, 13, 12);
+    const sent = { unsignedTx: "84a0a0f5f6", chain: "the chain", validUntil: UNTIL };
+    const ready = (problem: string) => ({ kind: "ready" as const, problem });
+    const stepOf = (error: unknown, o: Partial<typeof sent> = {}) =>
+      stepAfterFailure(sendFailure(error), { ...sent, ...o }, ready);
+
+    expect(stepOf({ code: -4 })).toEqual({ kind: "editing" });
+    expect(stepOf(new StaleAccountError([{ txHash: TX, outputIndex: 0 }]))).toEqual({
+      kind: "editing",
+      problem: STALE,
+    });
+    expect(stepOf(new Error("The proxy refused it"))).toEqual(ready("The proxy refused it"));
+    const unknown = new UnknownOutcomeError("The transaction was sent, but it has not shown up");
+    expect(stepOf(unknown)).toEqual({
+      kind: "unsure",
+      txHash: "d36a2619a672494604e11bb447cbcf5231e9f2ba25c2169177edc941bd50ad6c",
+      message: sendFailure(unknown).message,
+      chain: "the chain",
+      validUntil: UNTIL,
+    });
+    expect(stepOf(unknown, { validUntil: undefined })).not.toHaveProperty("validUntil");
   });
 
   it("holds back the send of a payment or deposit from the moment its window closes", () => {

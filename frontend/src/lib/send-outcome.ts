@@ -1,3 +1,4 @@
+import { resolveTxHash } from "@meshsdk/core";
 import { chainTime, describeError, isNotFound } from "imprest-off-chain";
 
 export type SendFailure = {
@@ -47,6 +48,27 @@ export function afterSend(failure: SendFailure): "disconnect" | "unsure" | "revi
   if (failure.kind === "account-changed") return "disconnect";
   if (failure.kind === "unknown" || failure.kind === "maybe-landed") return "unsure";
   return failure.kind === "stale" ? "review" : "retry";
+}
+
+export type UnsureStep<C> = { kind: "unsure"; txHash: string; message: string; chain: C; validUntil?: number };
+
+export function stepAfterFailure<C, Ready extends { kind: "ready" }>(
+  failure: SendFailure,
+  sent: { unsignedTx: string; chain: C; validUntil?: number | undefined },
+  ready: (problem: string) => Ready,
+): { kind: "editing"; problem?: string } | UnsureStep<C> | Ready {
+  const next = afterSend(failure);
+  if (next === "disconnect") return { kind: "editing" };
+  if (next === "review") return { kind: "editing", problem: failure.message };
+  if (next === "retry") return ready(failure.message);
+  const { validUntil } = sent;
+  return {
+    kind: "unsure",
+    txHash: resolveTxHash(sent.unsignedTx),
+    message: failure.message,
+    chain: sent.chain,
+    ...(validUntil === undefined ? {} : { validUntil }),
+  };
 }
 
 // The ledger takes a transaction only while its slot is below the upper bound.

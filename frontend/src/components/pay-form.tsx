@@ -9,14 +9,20 @@ import {
   preparePay,
   sendFromWallet,
 } from "imprest-off-chain";
-import { resolveTxHash } from "@meshsdk/core";
 import { useEffect, useRef, useState } from "react";
 
 import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { clockText, timeText } from "@/lib/format";
 import { type DurationUnit, ordersOf, type PlanView, planView, type Row, splitDuration } from "@/lib/pay-view";
 import { assetName, quantityText, type StatusView } from "@/lib/status-view";
-import { afterSend, latestOnly, sendFailure, windowClosed } from "@/lib/send-outcome";
+import {
+  afterSend,
+  latestOnly,
+  sendFailure,
+  stepAfterFailure,
+  type UnsureStep,
+  windowClosed,
+} from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Amounts, BudgetMeter, Hash } from "./bits";
@@ -29,7 +35,7 @@ type Step =
   | { kind: "ready"; prepared: PreparedPay; plan: PlanView; chain: WalletChain; problem?: string }
   | { kind: "signing"; prepared: PreparedPay; plan: PlanView; chain: WalletChain }
   | { kind: "sending" }
-  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain; validUntil: number }
+  | UnsureStep<WalletChain>
   | { kind: "landed"; txHash: string };
 
 const UNITS: DurationUnit[] = ["minutes", "hours", "days"];
@@ -368,15 +374,9 @@ export function PayForm({
       onLanded();
     } catch (error) {
       const failure = sendFailure(error);
-      const next = afterSend(failure);
-      if (next === "disconnect") {
-        setStep({ kind: "editing" });
-        disconnect(failure.message);
-      } else if (next === "unsure") {
-        const txHash = resolveTxHash(prepared.unsignedTx);
-        setStep({ kind: "unsure", txHash, message: failure.message, chain, validUntil: plan.validUntil });
-      } else if (next === "review") setStep({ kind: "editing", problem: failure.message });
-      else setStep({ kind: "ready", prepared, plan, chain, problem: failure.message });
+      const sent = { unsignedTx: prepared.unsignedTx, chain, validUntil: plan.validUntil };
+      setStep(stepAfterFailure(failure, sent, (problem) => ({ kind: "ready", prepared, plan, chain, problem })));
+      if (afterSend(failure) === "disconnect") disconnect(failure.message);
     }
   };
 

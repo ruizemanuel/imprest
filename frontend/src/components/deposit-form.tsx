@@ -8,14 +8,20 @@ import {
   prepareDeposit,
   sendFromWallet,
 } from "imprest-off-chain";
-import { resolveTxHash } from "@meshsdk/core";
 import { useEffect, useState } from "react";
 
 import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { clockText } from "@/lib/format";
 import { assetOf, bundleOf } from "@/lib/pay-view";
 import { type AmountView, amountView, quantityText, type StatusView } from "@/lib/status-view";
-import { afterSend, latestOnly, sendFailure, windowClosed } from "@/lib/send-outcome";
+import {
+  afterSend,
+  latestOnly,
+  sendFailure,
+  stepAfterFailure,
+  type UnsureStep,
+  windowClosed,
+} from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Amounts } from "./bits";
@@ -28,7 +34,7 @@ type Step =
   | { kind: "ready"; prepared: PreparedDeposit; adds: AmountView[]; chain: WalletChain; problem?: string }
   | { kind: "signing"; prepared: PreparedDeposit; adds: AmountView[]; chain: WalletChain }
   | { kind: "sending" }
-  | { kind: "unsure"; txHash: string; message: string; chain: WalletChain; validUntil?: number }
+  | UnsureStep<WalletChain>
   | { kind: "landed"; txHash: string };
 
 const ADA = { policyId: "", assetName: "" };
@@ -107,16 +113,9 @@ export function DepositForm({
       onLanded();
     } catch (error) {
       const failure = sendFailure(error);
-      const next = afterSend(failure);
-      if (next === "disconnect") {
-        setStep({ kind: "editing" });
-        disconnect(failure.message);
-      } else if (next === "unsure") {
-        const txHash = resolveTxHash(prepared.unsignedTx);
-        const { validUntil } = prepared;
-        setStep({ kind: "unsure", txHash, message: failure.message, chain, ...(validUntil === undefined ? {} : { validUntil }) });
-      } else if (next === "review") setStep({ kind: "editing", problem: failure.message });
-      else setStep({ kind: "ready", prepared, adds, chain, problem: failure.message });
+      const sent = { unsignedTx: prepared.unsignedTx, chain, validUntil: prepared.validUntil };
+      setStep(stepAfterFailure(failure, sent, (problem) => ({ kind: "ready", prepared, adds, chain, problem })));
+      if (afterSend(failure) === "disconnect") disconnect(failure.message);
     }
   };
 
