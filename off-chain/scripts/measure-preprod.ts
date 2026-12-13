@@ -44,6 +44,7 @@ const DAY = 86_400_000;
 const SETTLING_PAYMENT = 600n * ONE_ADA;
 const TOKEN_AMOUNT = 1_000n;
 const W3_COUNT_FOUND_ON_DEVNET = 26;
+const W3_TOKENS = 3;
 const UNLIMITED: PayLimits = {
   vendorPayments: Infinity,
   payrollVestings: Infinity,
@@ -152,7 +153,7 @@ const SCENARIOS: Scenario[] = [
     id: "W3",
     title: "payments of three tokens with a settlement",
     count: W3_COUNT_FOUND_ON_DEVNET,
-    payments: (a, n) => vendorPayments(a, n, 3, true),
+    payments: (a, n) => vendorPayments(a, n, W3_TOKENS, true),
   },
 ];
 
@@ -250,11 +251,23 @@ async function main() {
     thresholds: d.budgetParams.settleThresholds.length,
     state,
   });
+  const tokens = config.budgets.map(({ asset }) => asset).filter(({ policyId }) => policyId !== "");
+  const lacking = [
+    tokens.length < W3_TOKENS && `${W3_TOKENS} budgeted tokens, and it budgets ${tokens.length}`,
+    config.payees.length === 0 && "a payee",
+    config.payroll.employees.length === 0 && "an employee",
+  ].filter((what): what is string => what !== false);
+  if (lacking.length > 0) {
+    throw new Error(
+      `The scenarios of spec/measurements.md need a policy with ${lacking.join(", ")}: ` +
+        "measure an account whose policy has them",
+    );
+  }
   const account: Account = {
     d,
     payee: config.payees[config.payees.length - 1]!,
     employee: config.payroll.employees[config.payroll.employees.length - 1]!,
-    tokens: config.budgets.map(({ asset }) => asset).filter(({ policyId }) => policyId !== ""),
+    tokens,
     params,
   };
   const devnetGenesis = values["devnet-genesis"];
