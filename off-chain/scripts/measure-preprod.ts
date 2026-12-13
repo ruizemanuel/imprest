@@ -305,16 +305,16 @@ async function main() {
     now,
   }).then(
     () => undefined,
-    (error: unknown) => error,
+    (error: unknown) => {
+      if (error instanceof PayLimitError) return error;
+      throw error;
+    },
   );
   report("W3 at the pinned count", {
     n: MAX_VENDOR_PAYMENTS,
-    refused:
-      refused instanceof PayLimitError
-        ? { bound: refused.bound, share: refused.share }
-        : describeError(refused ?? "it built"),
+    refused: refused === undefined ? "it built" : { bound: refused.bound, share: refused.share },
   });
-  if (!(refused instanceof PayLimitError)) {
+  if (refused === undefined) {
     over.push(`W3 at ${MAX_VENDOR_PAYMENTS} payments was not refused by the check`);
   }
 
