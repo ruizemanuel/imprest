@@ -8,18 +8,16 @@ import {
   ATTACKS,
   describeError,
   leftInPlace,
-  pickCollateral,
   prepareHonestPay,
   runAttack,
   sendHonestPay,
   txValidUntil,
-  walletUtxos,
 } from "imprest-off-chain";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { ABOUT } from "@/lib/account-names";
-import { HOT_KEY_DOWNLOAD, keyFileWallet, type PublishedKey, specLink } from "@/lib/attack-view";
+import { attackContext, HOT_KEY_DOWNLOAD, type PublishedKey, specLink } from "@/lib/attack-view";
 import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { DEPLOYED } from "@/lib/deployments";
 import { afterSend, isAccountChange, sendFailure } from "@/lib/send-outcome";
@@ -32,17 +30,8 @@ import { actionText, Landed, Unsure, WalletConnect } from "./wallet-connect";
 
 const d = DEPLOYED.open;
 
-async function contextFor(connected: ConnectedWallet, key: PublishedKey): Promise<AttackContext> {
-  const { chain, api } = connected;
-  return {
-    provider: chain.provider,
-    network: "preprod",
-    d,
-    hotKey: await keyFileWallet(key.cborHex),
-    visitor: api,
-    collateral: pickCollateral(await walletUtxos(api)),
-  };
-}
+const contextFor = ({ chain, api }: ConnectedWallet, key: PublishedKey): Promise<AttackContext> =>
+  throughProxy(chain.provider, () => attackContext(chain.provider, d, api, key.cborHex));
 
 export function BreakIt({ hotKey }: { hotKey: PublishedKey | undefined }) {
   const { view, status, chainNow, readAt, error, refresh } = useAccount(d);

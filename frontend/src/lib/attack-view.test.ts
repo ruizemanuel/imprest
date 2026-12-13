@@ -1,11 +1,19 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { addWitnesses, core, signedKeyHashes } from "@meshsdk/core";
-import { ATTACKS, type AttackOutcome } from "imprest-off-chain";
+import { addWitnesses, core, signedKeyHashes, toMeshUtxo } from "@meshsdk/core";
+import {
+  type AttackContext,
+  ATTACKS,
+  type AttackOutcome,
+  type Cip30Api,
+  OtherTestnetError,
+  WrongNetworkError,
+} from "imprest-off-chain";
 import { describe, expect, it } from "vitest";
 
 import {
+  attackContext,
   headingAnchor,
   HOT_KEY_FILE,
   hotKeyOf,
@@ -14,6 +22,7 @@ import {
   specLink,
   verdictOf,
 } from "./attack-view";
+import { DEPLOYED } from "./deployments";
 
 const SPEC = readFileSync(path.resolve(import.meta.dirname, "../../../spec/imprest.md"), "utf8");
 const KEY = `5820${"7a".repeat(32)}`;
@@ -23,6 +32,8 @@ const KEY_FILE = JSON.stringify({
   cborHex: KEY,
 });
 const BUDGET = "7deffcb73a0aec0733cd5bdb59929b8245376a1ad72fc288bb9a0d49";
+const FUNDED_TX = "4f".repeat(32);
+const d = DEPLOYED.open;
 
 const refused = (name: "budget_policy" | "funded_deposit", purpose: string): AttackOutcome => ({
   rejected: true,
@@ -70,6 +81,39 @@ describe("the Break it page's text", () => {
     expect(() => hotKeyOf(JSON.stringify({ type: "PaymentSigningKeyShelley_ed25519", cborHex: "5820ab" }))).toThrow(
       /not 32 bytes/,
     );
+  });
+
+  it("checks the visitor's wallet is on preprod before any attack is built", async () => {
+    const address = core.Address.fromBech32(d.budgetParams.feeAddress);
+    const funded = new core.TransactionUnspentOutput(
+      new core.TransactionInput(core.TransactionId(FUNDED_TX), 0n),
+      new core.TransactionOutput(address, new core.Value(20_000_000n)),
+    ).toCbor();
+    const visitor = (networkId: number): Cip30Api => ({
+      getNetworkId: async () => networkId,
+      getChangeAddress: async () => address.toBytes(),
+      getUtxos: async () => [funded],
+      signTx: async () => {
+        throw new Error("not asked to sign");
+      },
+    });
+    const chain = (known: string[]) =>
+      ({
+        get: async () => ({ time: 1_800_000_000, slot: 100 }),
+        fetchUTxOs: async (txHash: string) => {
+          if (known.includes(txHash)) return [toMeshUtxo(funded)];
+          throw JSON.stringify({ data: { status_code: 404 }, headers: {}, status: 404 });
+        },
+      }) as unknown as AttackContext["provider"];
+
+    await expect(attackContext(chain([]), d, visitor(0), KEY)).rejects.toThrow(OtherTestnetError);
+    await expect(attackContext(chain([]), d, visitor(0), KEY)).rejects.toThrow(/switch it to preprod/);
+    await expect(attackContext(chain([FUNDED_TX]), d, visitor(1), KEY)).rejects.toThrow(WrongNetworkError);
+
+    const ctx = await attackContext(chain([FUNDED_TX]), d, visitor(0), KEY);
+    expect(ctx.collateral.input).toEqual({ txHash: FUNDED_TX, outputIndex: 0 });
+    expect(ctx).toMatchObject({ network: "preprod", d });
+    expect(await ctx.hotKey.getChangeAddress()).toBe(await (await keyFileWallet(KEY)).getChangeAddress());
   });
 
   it("makes a wallet of the key that lives at its enterprise address and signs with it", async () => {

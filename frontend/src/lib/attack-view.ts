@@ -1,5 +1,14 @@
 import { MeshWallet, type RequiredKeys, type TxWallet } from "@meshsdk/core";
-import type { AttackId, AttackOutcome, ScriptName } from "imprest-off-chain";
+import {
+  type AccountDeployment,
+  type AttackContext,
+  type AttackId,
+  type AttackOutcome,
+  type Cip30Api,
+  connectWallet,
+  pickCollateral,
+  type ScriptName,
+} from "imprest-off-chain";
 
 export const HOT_KEY_FILE = "open-hot-key.json";
 export const HOT_KEY_DOWNLOAD = "open-hot.skey";
@@ -118,5 +127,22 @@ export async function keyFileWallet(cborHex: string): Promise<TxWallet> {
     getNetworkId: async () => 0,
     getChangeAddress: () => wallet.getChangeAddress("enterprise"),
     signTxWitnesses: (tx: string, keyHashes?: RequiredKeys) => wallet.signTxWitnesses(tx, keyHashes),
+  };
+}
+
+export async function attackContext(
+  provider: AttackContext["provider"],
+  d: AccountDeployment,
+  visitor: Cip30Api,
+  hotKeyCbor: string,
+): Promise<AttackContext> {
+  const { utxos } = await connectWallet(visitor, provider);
+  return {
+    provider,
+    network: "preprod",
+    d,
+    hotKey: await keyFileWallet(hotKeyCbor),
+    visitor,
+    collateral: pickCollateral(utxos),
   };
 }
