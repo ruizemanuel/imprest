@@ -15,7 +15,8 @@ between its members to sign (**Sign and pass**), and has a
 [Break it](#break-it) page where anyone can attack the `open` account
 ([Running the frontend](#running-the-frontend)). It is not audited (see
 [Limitations](#limitations)). The protocol is specified in
-[`spec/imprest.md`](spec/imprest.md).
+[`spec/imprest.md`](spec/imprest.md), and the business case is in the pitch
+deck, [`pitch/imprest-pitch.pdf`](pitch/imprest-pitch.pdf).
 
 ## What it is and who it is for
 
@@ -123,6 +124,7 @@ imprest/
 ├── deployments/    the accounts deployed on preprod: account files and their create inputs
 ├── blueprint/      plutus.json (CIP-57), written by the on-chain build
 ├── spec/           the protocol specification and the measurements
+├── pitch/          the pitch deck (PDF)
 ├── AGENTS.md       guidance for coding agents (CLAUDE.md imports it)
 └── README.md
 ```
