@@ -608,6 +608,13 @@ sign or send a transaction whose window has passed, which the ledger would
 refuse anyway, and say to build it again. A browser wallet does not list the
 keys that vote, so the page asks before signing a vote cast with any key.
 
+The tools also ask before signing a transaction that mints or burns under a
+policy other than the account's wallet NFT and Settings policies. A native
+policy may need a key of the wallet, and since the witness set is not signed, a
+redeemer shown for a policy does not prove that a script runs it. Creating and
+closing an account mint and burn only under those policies; a migration mints
+under the new account's wallet policy, so its signers are asked.
+
 ## 7. Invariants
 
 ### 7.1 What the library guarantees

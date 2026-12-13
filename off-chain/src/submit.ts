@@ -232,6 +232,17 @@ function ownFundsText(key: string, s: OwnSpend): string {
     said.push(`makes the certificate "${s.certificates.join('", "')}", for a key ${ofWallet}`);
   }
   if (s.votes.length > 0) said.push(`casts the vote "${s.votes.join('", "')}", with a key ${ofWallet}`);
+  if (s.minted.length > 0) {
+    const what = s.minted.map(({ asset, amount }) =>
+      amount < 0n
+        ? `burns ${-amount} ${asset.policyId}${asset.assetName}`
+        : `mints ${amount} ${asset.policyId}${asset.assetName}`,
+    );
+    said.push(
+      `${what.join(", ")}, under a policy that is not the account's own, which a key the signing ` +
+        "wallet may hold could authorize",
+    );
+  }
   const read =
     s.unread.length > 0
       ? "Give the earlier transaction's file (tx sign --after <file> in the CLI) so its outputs " +
@@ -254,6 +265,7 @@ export class SpendsOwnFundsError extends Error {
   readonly withdrawals: OwnSpend["withdrawals"];
   readonly certificates: string[];
   readonly votes: string[];
+  readonly minted: AssetAmount[];
   readonly keysUnconfirmed: boolean;
 
   constructor(
@@ -269,6 +281,7 @@ export class SpendsOwnFundsError extends Error {
     this.withdrawals = spend.withdrawals;
     this.certificates = spend.certificates;
     this.votes = spend.votes;
+    this.minted = spend.minted;
     this.keysUnconfirmed = spend.keysUnconfirmed;
   }
 }
@@ -279,7 +292,8 @@ export const spendsOwnFunds = (s: OwnSpend) =>
     s.unread.length +
     s.withdrawals.length +
     s.certificates.length +
-    s.votes.length >
+    s.votes.length +
+    s.minted.length >
   0;
 
 async function spentUtxos(
@@ -362,7 +376,7 @@ export async function signAsNeeded(
   ctx: Pick<TxContext, "provider">,
   txHex: string,
   wallets: readonly SigningWallet[],
-  o: { known?: readonly string[]; spendOwn?: boolean } = {},
+  o: { known?: readonly string[]; spendOwn?: boolean; policies?: readonly string[] } = {},
 ): Promise<{ tx: string; added: string[] }> {
   assertMarkedValid(txHex);
   const { holders, known } = await holdersOf(wallets);
@@ -377,7 +391,7 @@ export async function signAsNeeded(
   const added: string[] = [];
   for (const [key, wallet] of holders) {
     if (signed.has(key) || !needed.has(key)) continue;
-    const spend = ownSpend(txHex, key, { read });
+    const spend = ownSpend(txHex, key, { read, ...(o.policies ? { policies: o.policies } : {}) });
     if (o.spendOwn !== true && spendsOwnFunds(spend)) throw new SpendsOwnFundsError(key, spend);
     tx = await addWitnesses(tx, await signWitnesses(wallet, tx, [key]));
     added.push(key);

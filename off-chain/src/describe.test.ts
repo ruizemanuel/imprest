@@ -17,6 +17,7 @@ import { PROPOSE_TTL_MS } from "./chain.js";
 import { freezeConfig } from "./checks.js";
 import { policyConfigToData } from "./data.js";
 import {
+  accountPolicies,
   applyAfterOf,
   assertMarkedValid,
   describeTx,
@@ -249,9 +250,15 @@ describe("a quorum transaction described from its bytes and the account file", (
   it("calls the launch of both Settings what creating or migrating an account makes", async () => {
     const { ctx, input } = await offlineAccount([5n, 6n, 7n, 10_000n]);
     const d = await planAccount(ctx, input);
-    const summaries = (await createAccountTxs(ctx, d, input)).map((tx) => describeTx(tx, d));
+    const txs = await createAccountTxs(ctx, d, input);
+    const summaries = txs.map((tx) => describeTx(tx, d));
     const launch = summaries.find(({ settingsChanges }) => settingsChanges.length === 2)!;
     expect(launch.settingsLaunched).toBe(true);
+    const member = d.quorum.members[0]!;
+    expect(summaries.filter(({ minted }) => minted.length > 0).length).toBeGreaterThan(1);
+    for (const tx of txs) {
+      expect(ownSpend(tx, member, { read: [], policies: accountPolicies(d) }).minted).toEqual([]);
+    }
     expect(launch.minted.map(({ asset, amount }) => [asset.policyId, amount])).toEqual(
       expect.arrayContaining([
         [d.accountSettings.scriptHash, 1n],
@@ -298,6 +305,34 @@ describe("a quorum transaction described from its bytes and the account file", (
     ]);
     const text = formatTxSummary(summary);
     expect(text).toContain(`Minted and burned:\n  mints 5 ${token}\n  burns 2 ${"7f".repeat(28)}`);
+  }, 120_000);
+
+  it("asks before a member signs a mint or burn under a policy that is not the account's own", async () => {
+    const { d, proposal } = await freezeProposal();
+    const member = d.quorum.members[0]!;
+    const minting = (mint: [string, bigint][]) => {
+      const tx = core.deserializeTx(proposal.unsignedTx).toCore();
+      return core.Transaction.fromCore({ ...tx, body: { ...tx.body, mint: new Map(mint) as never } }).toCbor();
+    };
+    const foreign = `${"7e".repeat(28)}cafe`;
+    const own = d.wallet.scriptHash + d.wallet.tokenName;
+    const policies = accountPolicies(d);
+    expect(policies).toEqual([d.wallet.scriptHash, d.accountSettings.scriptHash, d.policySettings.scriptHash]);
+
+    const both = minting([
+      [foreign, 5n],
+      [`${"7f".repeat(28)}`, -2n],
+      [own, -1n],
+    ]);
+    expect(ownSpend(both, member, { read: [], policies }).minted).toEqual([
+      { asset: { policyId: "7e".repeat(28), assetName: "cafe" }, amount: 5n },
+      { asset: { policyId: "7f".repeat(28), assetName: "" }, amount: -2n },
+    ]);
+    expect(ownSpend(minting([[own, -1n]]), member, { read: [], policies }).minted).toEqual([]);
+    expect(ownSpend(minting([[own, -1n]]), member, { read: [] }).minted).toEqual([
+      { asset: { policyId: d.wallet.scriptHash, assetName: d.wallet.tokenName }, amount: -1n },
+    ]);
+    expect(ownSpend(proposal.unsignedTx, member, { read: [], policies }).minted).toEqual([]);
   }, 120_000);
 
   it("lists each vote a transaction casts, and counts one as the signer's when its key may be theirs", async () => {

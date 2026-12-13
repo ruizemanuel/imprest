@@ -367,10 +367,11 @@ npm start -- apply-account --account account.json --payer ~/keys/q1.seed \
   window has passed, or one marked invalid, which would only take its
   collateral. `tx sign` also refuses one that spends or takes as collateral
   the wallet's own outputs unless `--spend-my-utxos` says to pay from them, as
-  the member who built it does, and one that spends an output it cannot read,
+  the member who built it does, one that spends an output it cannot read,
   which may be the wallet's change from a transaction still gathering
-  signatures. The second file of a close spends what the first creates, so it
-  is signed with the first beside it:
+  signatures, and one that mints or burns under a policy that is not the
+  account's, which a migration does. The second file of a close spends what
+  the first creates, so it is signed with the first beside it:
   `tx sign close-2.json --wallet q1.seed --account account.json --after close.json`.
   The file holds the transaction and its signatures, nothing secret
   ([§6.11](spec/imprest.md#611-signing-in-turn-the-quorums-members)).

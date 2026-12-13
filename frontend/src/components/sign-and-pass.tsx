@@ -3,6 +3,7 @@
 import { resolveTxHash } from "@meshsdk/core";
 import {
   type AccountDeployment,
+  accountPolicies,
   describeError,
   envelopeToJson,
   type ResolvedInput,
@@ -126,7 +127,11 @@ export function SignAndPass({
     setStep({ kind: "signing" });
     try {
       const resolved = await inputsOf(inputsRead.current, visitor, current.tx);
-      const { tx } = await signAsMember(connected.api, current.tx, d.quorum, { spendOwn, resolved });
+      const { tx } = await signAsMember(connected.api, current.tx, d.quorum, {
+        spendOwn,
+        resolved,
+        policies: accountPolicies(d),
+      });
       setQueue([{ ...current, tx }, ...queue.slice(1)]);
       setStep({ kind: "idle" });
     } catch (error) {

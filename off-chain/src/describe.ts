@@ -209,8 +209,15 @@ export type OwnSpend = {
   withdrawals: { rewardAddress: string; amount: bigint }[];
   certificates: string[];
   votes: string[];
+  minted: AssetAmount[];
   keysUnconfirmed: boolean;
 };
+
+export const accountPolicies = (d: AccountDeployment): string[] => [
+  d.wallet.scriptHash,
+  d.accountSettings.scriptHash,
+  d.policySettings.scriptHash,
+];
 
 function beyond(out: Map<string, bigint>, back: Map<string, bigint>): AssetAmount[] {
   return [...out].flatMap(([unit, amount]) => {
@@ -232,6 +239,7 @@ export function ownSpend(
     keys?: readonly string[];
     stakeKeysUnknown?: boolean;
     voteKeysUnknown?: boolean;
+    policies?: readonly string[];
   },
 ): OwnSpend {
   const body = core.deserializeTx(txHex).body();
@@ -270,6 +278,15 @@ export function ownSpend(
     ...certified.map(certificateKeys),
     ...voted.map(({ voter }) => [keyHashOf(voter.credential)]),
   ].some((hashes) => !hashes.some(held));
+  // A native policy may need the wallet's key, and a redeemer does not rule one out: the
+  // witness set is not signed. Only the account's own policies mint without asking.
+  const policies = new Set(o.policies ?? []);
+  const minted = [...(body.mint() ?? new Map()).entries()]
+    .map(([unit, amount]) => ({
+      asset: { policyId: String(unit).slice(0, 56), assetName: String(unit).slice(56) },
+      amount: BigInt(amount),
+    }))
+    .filter(({ asset }) => !policies.has(asset.policyId));
   return {
     refs,
     collateral,
@@ -279,6 +296,7 @@ export function ownSpend(
     withdrawals: withdrawn.map(([account, amount]) => ({ rewardAddress: String(account), amount: BigInt(amount) })),
     certificates: certified.map((cert) => certificateText(cert, new Map())),
     votes: voted.flatMap(voteTexts),
+    minted,
     keysUnconfirmed,
   };
 }

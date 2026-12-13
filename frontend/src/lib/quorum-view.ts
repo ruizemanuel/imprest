@@ -287,13 +287,23 @@ export function readsEvery(txHex: string, read: readonly ResolvedInput[]): boole
 
 type OwnSpendShown = Pick<
   SpendsOwnFundsError,
-  "refs" | "leaves" | "collateral" | "atRisk" | "unread" | "withdrawals" | "certificates" | "votes" | "keysUnconfirmed"
+  | "refs"
+  | "leaves"
+  | "collateral"
+  | "atRisk"
+  | "unread"
+  | "withdrawals"
+  | "certificates"
+  | "votes"
+  | "minted"
+  | "keysUnconfirmed"
 >;
 
-const actsFor = (e: Pick<OwnSpendShown, "votes">) => (e.votes.length > 0 ? "keys" : "stake key");
+const actsFor = (e: Pick<OwnSpendShown, "votes" | "minted">) =>
+  e.votes.length + e.minted.length > 0 ? "keys" : "stake key";
 
-const acts = (e: Pick<OwnSpendShown, "withdrawals" | "certificates" | "votes">) =>
-  e.withdrawals.length + e.certificates.length + e.votes.length > 0;
+const acts = (e: Pick<OwnSpendShown, "withdrawals" | "certificates" | "votes" | "minted">) =>
+  e.withdrawals.length + e.certificates.length + e.votes.length + e.minted.length > 0;
 
 export function ownSpendNote(e: OwnSpendShown): string {
   const outputs = (refs: readonly string[]) =>
@@ -338,6 +348,16 @@ export function ownSpendNote(e: OwnSpendShown): string {
   if (e.votes.length > 0) {
     said.push(`it votes with ${unsure ? "a key this wallet may hold" : "a key of this wallet"}: ${e.votes.join("; ")}`);
   }
+  if (e.minted.length > 0) {
+    const what = e.minted.map(({ asset, amount }) => {
+      const unit = asset.policyId + asset.assetName;
+      return `${amount < 0n ? "burns" : "mints"} ${quantityText(asset, amount < 0n ? -amount : amount)} ${unit}`;
+    });
+    said.push(
+      `it ${what.join(" and ")}, under a policy that is not the account's own, which a key this wallet may ` +
+        "hold could authorize",
+    );
+  }
   return (
     `Signing this transaction may pay from the connected wallet${acts(e) ? ` or act for its ${actsFor(e)}` : ""}: ` +
     `${said.join("; ")}. That is on top of its signature for the quorum. Sign it only if you built it or ` +
@@ -346,7 +366,7 @@ export function ownSpendNote(e: OwnSpendShown): string {
 }
 
 export function ownSpendConfirm(
-  e: Pick<OwnSpendShown, "refs" | "collateral" | "unread" | "withdrawals" | "certificates" | "votes">,
+  e: Pick<OwnSpendShown, "refs" | "collateral" | "unread" | "withdrawals" | "certificates" | "votes" | "minted">,
 ): string {
   if (!acts(e)) return "Sign and pay from this wallet";
   return e.refs.length + e.collateral.length + e.unread.length > 0

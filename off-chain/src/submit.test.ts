@@ -624,6 +624,29 @@ describe("the signatures a transaction needs", () => {
     expect((await signAsNeeded(ctx, built.tx, [second!.wallet])).added).toEqual([second!.keyHash]);
   }, 60_000);
 
+  it("asks before tx sign signs a mint or burn under a policy that is not the account's own", async () => {
+    const { members, built, ctx } = await quorumSpend("76", 3);
+    const second = members[1]!;
+    const own = "0a".repeat(28);
+    const foreign = `${"7e".repeat(28)}cafe`;
+    const minting = (mint: [string, bigint][]) => {
+      const tx = core.deserializeTx(built.tx).toCore();
+      return core.Transaction.fromCore({ ...tx, body: { ...tx.body, mint: new Map(mint) as never } }).toCbor();
+    };
+
+    const burnsOwn = minting([[`${own}01`, -1n]]);
+    const refused = await signAsNeeded(ctx, minting([[foreign, 3n], [`${own}01`, -1n]]), [second.wallet], {
+      policies: [own],
+    }).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(SpendsOwnFundsError);
+    expect((refused as SpendsOwnFundsError).minted).toEqual([
+      { asset: { policyId: "7e".repeat(28), assetName: "cafe" }, amount: 3n },
+    ]);
+    expect((refused as SpendsOwnFundsError).message).toContain(`mints 3 ${foreign}, under a policy`);
+    expect((await signAsNeeded(ctx, burnsOwn, [second.wallet], { policies: [own] })).added).toEqual([second.keyHash]);
+    await expect(signAsNeeded(ctx, burnsOwn, [second.wallet])).rejects.toBeInstanceOf(SpendsOwnFundsError);
+  }, 60_000);
+
   it("refuses to sign or send a transaction marked invalid, even when told to pay", async () => {
     const { indexer, members, built, ctx } = await quorumSpend("75", 2);
     const [payer, second] = members;

@@ -44,6 +44,7 @@ import {
 } from "./data.js";
 import { accountToJson } from "./deployment.js";
 import {
+  accountPolicies,
   applyAfterOf,
   assertUnexpired,
   describeTx,
@@ -756,6 +757,8 @@ const SPECS: Record<string, Spec> = {
       "quorum: that needs --sign with its members, and writes --out. The migration itself needs\n" +
       "both quorums: with --sign holding both it is sent at once; otherwise run migrate again,\n" +
       "with --export, once --out exists, and pass the transaction to both quorums' members.\n" +
+      "It mints under the new account's policy and burns under the old one's, so tx sign asks\n" +
+      "each of them first: they sign with --spend-my-utxos once its summary checks out.\n" +
       QUORUM_HELP,
     options: { ...QUORUM_OPTIONS, input: { type: "string" }, out: { type: "string" } },
     async run(values) {
@@ -820,9 +823,11 @@ const SPECS: Record<string, Spec> = {
       "sign also refuses a transaction that spends or takes as collateral the wallet's own\n" +
       "outputs, as one the member built does, unless --spend-my-utxos says to pay from them. It\n" +
       "refuses one that spends an output it cannot read, too, since that may be the wallet's\n" +
-      "change from a transaction still waiting for signatures. When the transaction follows\n" +
-      "another in the same chain, such as the second file of a close, give that earlier file\n" +
-      "with --after so the outputs it creates can be read.",
+      "change from a transaction still waiting for signatures, and one that mints or burns\n" +
+      "under a policy that is not the account's, as a migration does under the new account's,\n" +
+      "since a key of the wallet could authorize it. When the transaction follows another in\n" +
+      "the same chain, such as the second file of a close, give that earlier file with --after\n" +
+      "so the outputs it creates can be read.",
     options: {
       account: { type: "string" },
       wallet: { type: "string" },
@@ -864,6 +869,7 @@ const SPECS: Record<string, Spec> = {
         const { tx, added } = await signAsNeeded(ctx, envelope.tx, [wallet], {
           known: after,
           spendOwn: values["spend-my-utxos"] === true,
+          policies: accountPolicies(d),
         });
         writeFileSync(path, envelopeToJson({ ...envelope, tx }));
         console.log(`Signed with ${added.join(", ")}, written to ${path}.`);

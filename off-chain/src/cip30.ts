@@ -265,7 +265,7 @@ export async function signAsMember(
   api: Cip30Api,
   txHex: string,
   quorum: Quorum,
-  o: { spendOwn?: boolean; resolved?: readonly ResolvedInput[] } = {},
+  o: { spendOwn?: boolean; resolved?: readonly ResolvedInput[]; policies?: readonly string[] } = {},
 ): Promise<{ tx: string; key: string }> {
   assertMarkedValid(txHex);
   const key = await walletKeyHash(api);
@@ -283,7 +283,8 @@ export async function signAsMember(
     // Some wallets ask their user to set up collateral when getCollateral is called.
     const kept = pledged.some((ref) => !placed.has(ref)) ? (await walletCollateral(api)).map(resolvedOf) : [];
     const own = [...new Map([...utxos, ...kept].map((input) => [input.ref, input])).values()];
-    const spend = ownSpend(txHex, key, { read, own, ...(await walletKeys(api, own)) });
+    const policies = o.policies ? { policies: o.policies } : {};
+    const spend = ownSpend(txHex, key, { read, own, ...policies, ...(await walletKeys(api, own)) });
     if (spendsOwnFunds(spend)) throw new SpendsOwnFundsError(key, spend);
   }
   const tx = await signPartial(api, txHex);

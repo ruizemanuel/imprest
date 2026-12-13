@@ -185,6 +185,7 @@ describe("an envelope passed between members", () => {
     withdrawals: [],
     certificates: [],
     votes: [],
+    minted: [],
     keysUnconfirmed: false,
   };
 
@@ -250,6 +251,26 @@ describe("an envelope passed between members", () => {
         "or agree to it.",
     );
     expect(ownSpendConfirm(votes)).toBe("Sign, and let it act for this wallet's keys");
+  });
+
+  it("warns before a member's wallet signs a mint or burn under a policy that is not the account's own", () => {
+    const minting = {
+      ...none,
+      minted: [
+        { asset: { policyId: "7e".repeat(28), assetName: "cafe" }, amount: 5n },
+        { asset: { policyId: "7f".repeat(28), assetName: "" }, amount: -2n },
+      ],
+    };
+    expect(ownSpendNote(minting)).toBe(
+      "Signing this transaction may pay from the connected wallet or act for its keys: it mints 5 " +
+        `${"7e".repeat(28)}cafe and burns 2 ${"7f".repeat(28)}, under a policy that is not the account's own, ` +
+        "which a key this wallet may hold could authorize. That is on top of its signature for the quorum. " +
+        "Sign it only if you built it or agree to it.",
+    );
+    expect(ownSpendConfirm(minting)).toBe("Sign, and let it act for this wallet's keys");
+    expect(ownSpendConfirm({ ...minting, refs: [`${"ab".repeat(32)}#0`] })).toBe(
+      "Sign, pay from this wallet, and let it act for its keys",
+    );
   });
 
   it("names both the payment and the stake key on the button when a transaction does both", () => {

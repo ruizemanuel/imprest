@@ -350,6 +350,28 @@ describe("a quorum member signing in a CIP-30 wallet", () => {
     ).resolves.toMatchObject({ key: signer.key });
   });
 
+  it("asks before it signs a mint or burn under a policy that is not the account's own, which a key of the wallet could authorize", async () => {
+    const { ledger, signer, quorum, edited } = await proposal();
+    const own = "0a".repeat(28);
+    const foreign = `${"7e".repeat(28)}cafe`;
+    const minting = (mint: [string, bigint][]) => edited((body) => ({ ...body, mint: new Map(mint) as never }));
+    const resolved = ledger.utxos.map(resolvedOf);
+    const signing = (tx: string, policies?: string[]) =>
+      signAsMember(cip30Of(signer.wallet), tx, quorum, { resolved, ...(policies ? { policies } : {}) });
+
+    const refused = await signing(minting([[foreign, 5n], [`${own}01`, -1n]]), [own]).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(SpendsOwnFundsError);
+    expect((refused as SpendsOwnFundsError).minted).toEqual([
+      { asset: { policyId: "7e".repeat(28), assetName: "cafe" }, amount: 5n },
+    ]);
+    expect((refused as SpendsOwnFundsError).message).toContain(
+      `mints 5 ${foreign}, under a policy that is not the account's own, which a key the signing wallet ` +
+        "may hold could authorize",
+    );
+    await expect(signing(minting([[`${own}01`, -1n]]), [own])).resolves.toMatchObject({ key: signer.key });
+    await expect(signing(minting([[`${own}01`, -1n]]))).rejects.toBeInstanceOf(SpendsOwnFundsError);
+  });
+
   it("counts an output at any of the wallet's addresses as the member's, and the collateral it keeps out of getUtxos", async () => {
     const { ledger, signer, quorum, edited, asked } = await proposal();
     const elsewhere = keyAddress(1);

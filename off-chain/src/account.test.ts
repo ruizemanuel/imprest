@@ -81,7 +81,7 @@ import {
   walletConfigFromJson,
   walletDatumFromCbor,
 } from "./data.js";
-import { txValidUntil } from "./describe.js";
+import { accountPolicies, ownSpend, txValidUntil } from "./describe.js";
 import {
   applyAccountConfig,
   applyPolicy,
@@ -1830,6 +1830,9 @@ describe("closing and migrating built offline", () => {
       [d.accountSettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
       [d.policySettings.scriptHash + SETTINGS_TOKEN_NAME]: -1n,
     });
+    const member = QUORUM.members[0]!;
+    expect(ownSpend(close, member, { read: [], policies: accountPolicies(d) }).minted).toEqual([]);
+    expect(ownSpend(close, member, { read: [] }).minted).toHaveLength(3);
     expect(withdrawalsFrom(close, quorumRewardAddress(QUORUM, 0))).toEqual([QUORUM_REWARDS]);
     expect(paidTo(close, home)).toEqual([
       {
