@@ -31,8 +31,9 @@ export function isAccountChange(error: unknown): boolean {
 
 const named = (error: unknown, name: string) => error instanceof Error && error.name === name;
 
-// A form sends the transaction it built at most once, so its spent inputs mean the chain moved
-// on; a transaction passed between members may have been sent by another of them.
+// A form sends a transaction again only after a failure that shows it was not taken, so spent
+// inputs mean the chain moved on; a transaction passed between members may have been sent by
+// another of them.
 export function sendFailure(error: unknown, o: { passed?: boolean } = {}): SendFailure {
   if (isAccountChange(error)) return { kind: "account-changed", message: ACCOUNT_CHANGED };
   if (named(error, "UnknownOutcomeError")) return { kind: "unknown", message: describeError(error) };

@@ -297,8 +297,6 @@ function planFor(d: AccountDeployment, view: View, payments: Payment[]): SpendPl
   }
 }
 
-// The state a Pay with these outputs has to write, by the accounting of §8: the forged
-// spends need it where planSpend refuses their payments.
 function stateAfter(
   d: AccountDeployment,
   view: View,
@@ -434,8 +432,6 @@ async function visitorOf(wallet: TxWallet): Promise<{ address: string; utxos: UT
   return { address, utxos: given.map((utxo) => toMeshUtxo(utxo)) };
 }
 
-// Reference scripts go through Mesh's cache, which keeps a transaction's outputs for good,
-// so trying one attack after another reads them once.
 async function readsFor(ctx: AttackContext, o: { now?: number }): Promise<Reads> {
   const { d } = ctx;
   const builder = new TxBuilder({ network: ctx.network, provider: ctx.provider });

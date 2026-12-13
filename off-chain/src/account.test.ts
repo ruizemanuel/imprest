@@ -1581,7 +1581,7 @@ describe("instance changes and sweeps built offline", () => {
     expect(ledger.submitted).toEqual([]);
   }, 120_000);
 
-  it("buildSwapPolicy refuses a pre-registered new credential with rewards, before it publishes the new instance", async () => {
+  it("buildSwapPolicy refuses a pre-registered new credential with rewards, even before the new instance is published", async () => {
     const { ledger, ctx, d } = await liveAccount();
     const replacement = budgetPolicyScript({ ...d.budgetParams, interval: WEEK });
     const rewardAddress = scriptRewardAddress(replacement, 0);

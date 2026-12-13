@@ -108,7 +108,6 @@ const TIME_LABELS = {
   recoveryGrace: "The recovery grace",
 } as const;
 
-// Every field is read before any is refused, so the form lists all its problems at once.
 export function reviewDraft(
   draft: PolicyDraft,
   o: { hotKeys: readonly string[]; feeAddress?: string },

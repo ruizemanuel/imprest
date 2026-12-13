@@ -137,8 +137,6 @@ export async function offlineAccount(
 type SettingsName = "accountSettings" | "policySettings";
 export type PendingSettings = { name: SettingsName; next: Data; nextApply: number };
 
-// An account whose Settings and their reference scripts are on the offline ledger, as
-// createAccountTxs leaves them.
 export async function governedAccount(
   o: { pending?: PendingSettings; quorum?: Quorum; payer?: MeshWallet } = {},
 ) {
