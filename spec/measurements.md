@@ -4,8 +4,9 @@ Size and execution units of the heaviest transactions Imprest builds, measured
 on a local Yaci devnet by
 [`off-chain/src/measure.integration.test.ts`](../off-chain/src/measure.integration.test.ts).
 The test prints every figure below on a line that starts with `MEASURE`. The
-`Pay` of every scenario was also built at its pinned count on preprod and
-evaluated by a preprod node ("On preprod" below).
+`Pay` of every scenario was also built on preprod and evaluated by a preprod
+node ("On preprod" below), at the pinned counts and, for W3, at the count the
+devnet found for it.
 
 The ledger limits per transaction are 16_384 bytes, 16_500_000 memory units and
 10_000_000_000 CPU steps (`NETWORK_LIMITS` in
@@ -347,11 +348,13 @@ value, until the quorum closes the account.
 ## On preprod
 
 [`off-chain/scripts/measure-preprod.ts`](../off-chain/scripts/measure-preprod.ts)
-builds the `Pay` of each scenario above at its pinned count, on an account on
-preprod, without sending it, and asks the provider's node to evaluate it. Given
-the genesis directory of a Yaci devnet, it also evaluates each `Pay` offline
-with the devnet's cost models. It exits with an error when a `Pay` takes more
-than 80% of a limit, or when the check does not refuse W3 at the pinned count.
+builds the `Pay` of each scenario above on an account on preprod, without
+sending it, and asks the provider's node to evaluate it: the scenarios of one
+token or less and the payroll vestings at the pinned counts, and W3, which has
+no count of its own, at the 26 payments the devnet found for it. Given the
+genesis directory of a Yaci devnet, it also evaluates each `Pay` offline with
+the devnet's cost models. It exits with an error when a `Pay` takes more than
+80% of a limit, or when the check does not refuse 35 payments of three tokens.
 
 ```
 cd off-chain
@@ -386,11 +389,11 @@ transaction, as the builder computes it.
 | W3 | 26 | 6_983 (42.6%) | 12_147_845 (73.6%) | 6_484_428_819 (64.8%) | 1_853_396 | memory |
 
 On this policy M1 and M5 are the same `Pay`: ADA payments to the last of 50
-payees. W3 has no pinned count, so it is built at the 26 payments the devnet
-found for it. Every scenario fits in 80%, and the node's memory and steps equal
-Mesh's, to the unit, for all seven. As on the devnet, the check refuses W3 at
-the pinned count: 35 payments of three tokens take 91.3% of the memory limit,
-93.3% on the devnet's fuller state.
+payees. On this empty state every scenario fits in 80% at the count in the
+table, and the node's memory and steps equal Mesh's, to the unit, for all
+seven. As on the devnet, the check refuses W3 at `MAX_VENDOR_PAYMENTS`: 35
+payments of three tokens take 91.3% of the memory limit, 93.3% on the devnet's
+fuller state.
 
 Preprod's cost models are not the devnet's. PlutusV3 has 350 parameters on
 preprod and 251 in the devnet's genesis, and 7 of the 251 they share differ;

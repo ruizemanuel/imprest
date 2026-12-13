@@ -1297,7 +1297,13 @@ its changes within the same 80%. The two publication transactions are over it
 in size, up to 90% of the limit: it is the size of their scripts. These limits
 are the Yaci devnet's, where the measurements were taken. Preprod allows
 17_500_000 memory units, and the builders hold to the devnet's limits there
-too. The `Pay` of every scenario, built at the pinned counts on preprod with
-the full policy and evaluated by a preprod node, stays within 80%, the heaviest
-at 79.0% of the memory limit. Evaluated with the devnet's cost models, the same
+too. On preprod, with the full policy and an account whose state was empty,
+the payments of one token or less and the payroll vestings stay within 80% at
+the pinned counts, the heaviest, W1, at 79.0% of the memory limit, as evaluated
+by a preprod node. Payments of three tokens fit 26 to a transaction and are
+refused at 35, as on the devnet. A state that holds every asset costs more: 26
+payments of three tokens took 78.6% of the memory limit on the devnet, with
+such a state, and 73.6% on preprod's empty one. On the full policy such a state
+can take the pinned counts past 80%, and the check of the built transaction
+then refuses the `Pay`. Evaluated with the devnet's cost models, the same
 transactions take the same memory and less than 0.002% more steps.
