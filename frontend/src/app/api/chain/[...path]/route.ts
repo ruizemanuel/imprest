@@ -5,9 +5,12 @@ import { parseEnv } from "node:util";
 import { redactSecrets, UNKNOWN_OUTCOME } from "imprest-off-chain";
 
 import {
+  EVALUATE_PATH,
+  evaluateBodyAllowed,
   isAllowed,
   limitText,
   MAX_POST_BYTES,
+  MAX_TX_BYTES,
   PROXY_LIMITS,
   RateLimiter,
   type Upstream,
@@ -101,8 +104,17 @@ async function forward(request: Request): Promise<Response> {
       return answer(413, "Payload Too Large", `A request to the chain proxy holds at most ${MAX_POST_BYTES} bytes`);
     }
   }
+  const evaluates = target === EVALUATE_PATH;
+  if (evaluates && (body === undefined || !evaluateBodyAllowed(body))) {
+    return answer(
+      400,
+      "Bad Request",
+      `The chain proxy evaluates a transaction of at most ${MAX_TX_BYTES} bytes alone: a JSON object of ` +
+        "its cbor in hex and an empty additionalUtxoSet",
+    );
+  }
   const headers = new Headers(to.headers);
-  const type = request.headers.get("content-type");
+  const type = evaluates ? "application/json" : request.headers.get("content-type");
   if (type !== null) headers.set("content-type", type);
 
   try {

@@ -204,6 +204,57 @@ describe("chain proxy route", () => {
     expect((await evaluate()).status).toBe(429);
   });
 
+  it("evaluates only a transaction in hex with an empty additionalUtxoSet, and refuses any other body before it reaches the provider", async () => {
+    const upstreamFetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      json({ result: { EvaluationResult: {} } }),
+    );
+    vi.stubGlobal("fetch", upstreamFetch);
+    let caller = 0;
+    const evaluate = (body: string, type = "application/json") =>
+      POST(
+        call("utils/txs/evaluate/utxos", {
+          method: "POST",
+          headers: { "content-type": type, "x-forwarded-for": `10.2.${visitor}.${caller++}` },
+          body,
+        }),
+      );
+    const utxo = {
+      transaction: { id: "ab".repeat(32) },
+      index: 0,
+      address: "addr_test1",
+      value: { ada: { lovelace: 1 } },
+    };
+    const refused = [
+      "not json",
+      "[]",
+      "null",
+      JSON.stringify({ cbor: "84a4" }),
+      JSON.stringify({ cbor: "84a4", additionalUtxoSet: [utxo] }),
+      JSON.stringify({ cbor: "84a4", additionalUtxoSet: {} }),
+      JSON.stringify({ cbor: "84a4", additionalUtxoSet: [], extra: 1 }),
+      JSON.stringify({ cbor: 84, additionalUtxoSet: [] }),
+      JSON.stringify({ cbor: "84a", additionalUtxoSet: [] }),
+      JSON.stringify({ cbor: "zz", additionalUtxoSet: [] }),
+      JSON.stringify({ cbor: "", additionalUtxoSet: [] }),
+      JSON.stringify({ cbor: "ab".repeat(16_385), additionalUtxoSet: [] }),
+    ];
+    for (const body of refused) {
+      const answer = await evaluate(body);
+      expect(answer.status, body.slice(0, 60)).toBe(400);
+      expect((await answer.json()).message).toBe(
+        "The chain proxy evaluates a transaction of at most 16384 bytes alone: a JSON object of its cbor " +
+          "in hex and an empty additionalUtxoSet",
+      );
+    }
+    expect(upstreamFetch).not.toHaveBeenCalled();
+
+    const largest = JSON.stringify({ cbor: "ab".repeat(16_384), additionalUtxoSet: [] });
+    expect((await evaluate(largest, "text/plain")).status).toBe(200);
+    const [, init] = upstreamFetch.mock.calls[0]!;
+    expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
+    expect(new TextDecoder().decode(init?.body as Uint8Array)).toBe(largest);
+  });
+
   it("says what is missing when no provider is configured", async () => {
     vi.stubEnv("DEMETER_API_KEY", "");
     vi.stubGlobal("fetch", vi.fn());

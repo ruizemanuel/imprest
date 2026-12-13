@@ -1,4 +1,6 @@
 export const MAX_POST_BYTES = 65_536;
+export const MAX_TX_BYTES = 16_384;
+export const EVALUATE_PATH = "utils/txs/evaluate/utxos";
 export const PROXY_LIMITS = Object.freeze({ get: 120, post: 10, global: 1_200 });
 export const DEMETER_PREPROD = "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0";
 
@@ -20,6 +22,7 @@ const ROUTES: readonly Route[] = [
   { method: "POST", path: /^tx\/submit$/, query: [] },
   { method: "POST", path: /^utils\/txs\/evaluate\/utxos$/, query: [] },
 ];
+const TX_HEX = /^(?:[0-9a-fA-F]{2})+$/;
 const SAFE_PATH = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\?[A-Za-z0-9=&]+)?$/;
 const QUERY_VALUE = /^[1-9][0-9]{0,4}$/;
 const MAX_PATH_LENGTH = 512;
@@ -42,6 +45,28 @@ export function isAllowed(method: string, path: string): boolean {
   const entry = ROUTES.find((r) => r.method === method && r.path.test(route));
   if (entry === undefined) return false;
   return query === undefined || queryAllowed(query, entry.query);
+}
+
+// The page evaluates only transactions whose inputs are on chain, so a body that brings its own
+// UTxOs would only spend the operator's key on someone else's evaluation.
+export function evaluateBodyAllowed(body: Uint8Array): boolean {
+  let given: unknown;
+  try {
+    given = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+  } catch {
+    return false;
+  }
+  if (typeof given !== "object" || given === null || Array.isArray(given)) return false;
+  const keys = Object.keys(given);
+  if (keys.length !== 2 || !keys.includes("cbor") || !keys.includes("additionalUtxoSet")) return false;
+  const { cbor, additionalUtxoSet } = given as { cbor: unknown; additionalUtxoSet: unknown };
+  return (
+    typeof cbor === "string" &&
+    cbor.length <= 2 * MAX_TX_BYTES &&
+    TX_HEX.test(cbor) &&
+    Array.isArray(additionalUtxoSet) &&
+    additionalUtxoSet.length === 0
+  );
 }
 
 const recent = (times: number[], now: number) => times.filter((time) => time > now - WINDOW_MS);
