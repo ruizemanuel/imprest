@@ -454,10 +454,9 @@ transaction in the browser with the same off-chain package as the CLI
   spends the connected wallet's outputs, puts them up as collateral, or spends
   an output the page could not read is signed only after a confirmation that
   shows what leaves the wallet and what its collateral risks. One marked
-  invalid is never signed. The
-  file can be downloaded to pass on; it holds the transaction and its
-  signatures, nothing secret. A file whose window has passed says to build the
-  proposal again.
+  invalid is never signed. The file can be downloaded to pass on; it holds
+  the transaction and its signatures, nothing secret. A file whose window has
+  passed says to build the proposal again.
 
 After a transaction is sent, the page reads the account again. When the
 chain proxy cannot confirm the outcome, it never offers the same transaction
@@ -480,17 +479,26 @@ The browser never sees the key. It reads the chain through the app's own
   follow redirects;
 - takes request bodies of at most 64 KiB;
 - allows each visitor 120 reads and 10 transactions to evaluate or submit a
-  minute, and all visitors together 1,200 requests a minute. The counts live in the memory of
-  each server process, so on a host that runs several instances, such as
-  Vercel, each instance counts on its own. A visitor is told apart by the
-  `x-forwarded-for` header, which Vercel sets and a client elsewhere can
-  forge; the overall cap holds either way;
+  minute, and all visitors together 1,200 requests a minute. The counts live
+  in the memory of each server process, so on a host that runs several
+  instances, such as Vercel, each instance counts on its own. A visitor is
+  told apart by the `x-forwarded-for` header, which Vercel sets and a client
+  elsewhere can forge; the overall cap holds either way;
 - says which limit a refused request ran into, the visitor's or everyone's;
 - removes the key and the provider's host from every error it returns or
   logs, passes a rejected transaction's error on whole, and keeps the details
   of a failed connection in the server's log: the browser only learns that the
   provider did not answer, and, for a transaction, that its outcome is
   unknown, so the page watches the chain for it instead of sending it again.
+
+Since those counts are per instance, the hosted copy adds a rate-limit rule
+in its Vercel project's firewall: each IP address may send 150 requests a
+minute to `/api/chain/*`, counted across all instances, and Vercel answers
+the rest with a 429 of its own before they reach the proxy. The page reads
+that answer as a request limit and asks to wait a minute; a transaction it
+stops was not sent. The rule lives in the Vercel project, not in this
+repository, so a copy deployed to another Vercel project needs the same rule
+set there.
 
 `just build` builds the frontend too, and `just test` runs its tests (Vitest,
 then a type check) after the off-chain ones. The component also runs on its

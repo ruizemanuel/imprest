@@ -11,7 +11,7 @@ import {
 } from "./chain";
 import { DEPLOYED } from "./deployments";
 
-type Reply = { status: number; data: unknown };
+type Reply = { status: number; data: unknown; headers?: Record<string, string> };
 type AdapterConfig = { url?: string; method?: string };
 
 const BLOCK = { status: 200, data: { time: 1_765_553_400, height: 4_100_000, slot: 110_000_000 } };
@@ -21,8 +21,8 @@ function fakeProxy(answer: (url: string, method: string) => Reply) {
   const http = (provider as unknown as { _axiosInstance: { defaults: { adapter: unknown } } })
     ._axiosInstance;
   http.defaults.adapter = async (config: AdapterConfig) => {
-    const { status, data } = answer(config.url ?? "", (config.method ?? "get").toUpperCase());
-    const response = { status, data, statusText: "", headers: {}, config };
+    const { status, data, headers = {} } = answer(config.url ?? "", (config.method ?? "get").toUpperCase());
+    const response = { status, data, statusText: "", headers, config };
     if (status >= 200 && status < 300) return response;
     throw Object.assign(new Error(`Request failed with status code ${status}`), {
       config,
@@ -48,6 +48,27 @@ describe("loadAccount", () => {
     expect(failure).toMatchObject({ kind: "proxy", status: 429 });
     expect((failure as Error).message).toContain("over its request limit");
     expect((failure as Error).message).not.toContain("No UTxO");
+  });
+
+  it("calls the site firewall's refusal a request limit, and a submission it stops one not taken", async () => {
+    const firewall: Reply = {
+      status: 429,
+      data: "<!DOCTYPE html><html><body>Too Many Requests</body></html>",
+      headers: { "content-type": "text/html", "x-vercel-mitigated": "deny" },
+    };
+    const limit =
+      "Too many requests from your connection reached the chain proxy: wait a minute and try again (HTTP 429)";
+    const provider = fakeProxy((url) => (url === "blocks/latest" ? BLOCK : firewall));
+    await expect(loadAccount(provider, DEPLOYED.demo)).rejects.toMatchObject({
+      kind: "proxy",
+      status: 429,
+      message: limit,
+    });
+
+    const stopped = fakeProxy(() => firewall);
+    const failure = await throughProxy(stopped, () => stopped.submitTx(SIGNED_TX)).catch((error: unknown) => error);
+    expect(failure).not.toBeInstanceOf(UnknownOutcomeError);
+    expect(failure).toMatchObject({ kind: "proxy", status: 429, message: limit });
   });
 
   it("passes on what the proxy says is missing", async () => {

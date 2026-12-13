@@ -55,9 +55,11 @@ function failureOf(error: HttpError): Failure | undefined {
   const message =
     typeof said === "string" && said !== ""
       ? said
-      : response.status === 401 || response.status === 403
-        ? "The chain provider refused the proxy's key"
-        : describeError(JSON.stringify({ status: response.status, data: response.data }));
+      : response.status === 429
+        ? "Too many requests from your connection reached the chain proxy: wait a minute and try again"
+        : response.status === 401 || response.status === 403
+          ? "The chain provider refused the proxy's key"
+          : describeError(JSON.stringify({ status: response.status, data: response.data }));
   return { status: response.status, message };
 }
 
