@@ -26,6 +26,9 @@ use imprest/types.{BudgetParams, PayrollRules, PolicyConfig, PolicyState, ada}
 const attacker_key: VerificationKeyHash =
   #"99999999999999999999999999999999999999999999999999999999"
 
+const new_hot_key: VerificationKeyHash =
+  #"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+
 const other_account_id: ByteArray =
   #"0404040404040404040404040404040404040404040404040404040404040404"
 
@@ -218,6 +221,10 @@ fn registers_with(candidate: BudgetParams, initial: PolicyState) -> Bool {
 
 fn registers(candidate: BudgetParams) -> Bool {
   registers_with(candidate, PolicyState { period: 0, spent: [], owed: [] })
+}
+
+test pay_one_vendor() {
+  pays(one_vendor())
 }
 
 test pay_upper_exclusive_at_period_end() {
@@ -415,6 +422,17 @@ test attack_pay_without_wallet_input() fail {
   )
 }
 
+test sweep_without_wallet_input() {
+  let tx = Transaction {
+    ..placeholder,
+    inputs: [key_input(attacker_input_id, assets.from_lovelace(10_000_000))],
+    outputs: [vendor_output(16_800_000)],
+    fee: 200_000,
+    withdrawals: [Pair(Script(budget_hash), 7_000_000)],
+  }
+  validate_sweep(tx, params())
+}
+
 test attack_sweep_with_wallet_input() fail {
   let wallet = wallet_input(state())
   let drained = Output {
@@ -434,6 +452,15 @@ test attack_sweep_with_wallet_input() fail {
   validate_sweep(tx, params())
 }
 
+test pay_exact_cap() {
+  let next = PolicyState {
+    period,
+    spent: [Pair(ada, 100_000_000)],
+    owed: [Pair(ada, 1_990_019_960)],
+  }
+  pays(pay_tx([vendor_output(99_500_998)], next, 300_000))
+}
+
 test attack_cap_plus_one() fail {
   let next = PolicyState {
     period,
@@ -441,6 +468,16 @@ test attack_cap_plus_one() fail {
     owed: [Pair(ada, 1_990_019_980)],
   }
   pays(pay_tx([vendor_output(99_500_999)], next, 300_000))
+}
+
+test pay_token_with_cap_and_threshold() {
+  pays(
+    pay_tx(
+      [token_payment(2_000_000, 50_000_000)],
+      token_payment_next(),
+      200_000,
+    ),
+  )
 }
 
 test attack_asset_without_cap() fail {
@@ -467,6 +504,17 @@ test attack_asset_without_threshold() fail {
     200_000,
   )
   pays_under(tx, ada_only)
+}
+
+test pay_token_with_threshold_at_zero_fee() {
+  let free = BudgetParams { ..params(), fee_bps: 0 }
+  let next = PolicyState {
+    period,
+    spent: [Pair(ada, 2_200_000), Pair(usdm, 50_000_000)],
+    owed: [],
+  }
+  let tx = pay_tx([token_payment(2_000_000, 50_000_000)], next, 200_000)
+  pays_under(tx, free)
 }
 
 test attack_asset_without_threshold_at_zero_fee() fail {
@@ -535,7 +583,7 @@ test attack_fee_above_max_tx_fee() fail {
   pays(pay_tx([vendor_output(10_000_000)], next, 1_000_001))
 }
 
-test attack_pay_hot_key() fail {
+fn hot_key_payment(members: List<VerificationKeyHash>) -> Transaction {
   let hot_address = key_address(hot_key)
   let listed = PolicyConfig {
     ..config(),
@@ -546,7 +594,15 @@ test attack_pay_hot_key() fail {
     one_vendor_next(),
     200_000,
   )
-  pays(under_config(tx, listed))
+  Transaction { ..tx, reference_inputs: settings_inputs(members, listed) }
+}
+
+test pay_former_hot_key() {
+  pays(hot_key_payment([new_hot_key]))
+}
+
+test attack_pay_hot_key() fail {
+  pays(hot_key_payment([hot_key]))
 }
 
 test attack_pay_unlisted_address() fail {
@@ -615,7 +671,7 @@ test attack_vesting_backdated() fail {
   )
 }
 
-test attack_vesting_to_hot_key() fail {
+fn hot_key_vesting(members: List<VerificationKeyHash>) -> Transaction {
   let datum = vesting_types.VestingDatum {
     ..schedule(173_000_000, 2_765_000_000, 2_851_400_000),
     beneficiary: VerificationKey(hot_key),
@@ -624,9 +680,25 @@ test attack_vesting_to_hot_key() fail {
     ..config().payroll,
     employees: [VerificationKey(hot_key), ..config().payroll.employees],
   }
-  pays(
-    under_config(payroll_tx(datum), PolicyConfig { ..config(), payroll: rules }),
-  )
+  Transaction {
+    ..payroll_tx(datum),
+    reference_inputs: settings_inputs(
+      members,
+      PolicyConfig { ..config(), payroll: rules },
+    ),
+  }
+}
+
+test pay_vesting_to_former_hot_key() {
+  pays(hot_key_vesting([new_hot_key]))
+}
+
+test attack_vesting_to_hot_key() fail {
+  pays(hot_key_vesting([hot_key]))
+}
+
+test pay_vesting_to_employee() {
+  pays(payroll_tx(schedule(173_000_000, 2_765_000_000, 2_851_400_000)))
 }
 
 test attack_vesting_other_locker() fail {
@@ -693,6 +765,24 @@ test attack_settlement_ada_short() fail {
   pays(from_state(pay_tx(outputs, next, 200_000), previous))
 }
 
+test pay_settles_when_due() {
+  let previous = PolicyState {
+    period,
+    spent: [],
+    owed: [Pair(usdm, 9_000_000_000)],
+  }
+  let outputs = [
+    token_payment(2_000_000, 50_000_000),
+    settlement_output(usdm_value(1_200_000, 1_000_000)),
+  ]
+  let next = PolicyState {
+    period,
+    spent: [Pair(ada, 3_400_000), Pair(usdm, 50_100_000)],
+    owed: [],
+  }
+  pays(from_state(pay_tx(outputs, next, 200_000), previous))
+}
+
 test attack_settlement_short() fail {
   let previous = PolicyState {
     period,
@@ -725,6 +815,24 @@ test attack_settlement_foreign_token() fail {
   pays(from_state(pay_tx(outputs, next, 200_000), previous))
 }
 
+test pay_settlement_extra_reaches_cap() {
+  let previous = PolicyState {
+    period,
+    spent: [Pair(ada, 96_296_000)],
+    owed: [Pair(usdm, 9_000_000_000)],
+  }
+  let outputs = [
+    token_payment(2_000_000, 50_000_000),
+    settlement_output(usdm_value(1_504_000, 1_000_000)),
+  ]
+  let next = PolicyState {
+    period,
+    spent: [Pair(ada, 100_000_000), Pair(usdm, 50_100_000)],
+    owed: [],
+  }
+  pays(from_state(pay_tx(outputs, next, 200_000), previous))
+}
+
 test attack_settlement_extra_over_cap() fail {
   let previous = PolicyState {
     period,
@@ -738,6 +846,24 @@ test attack_settlement_extra_over_cap() fail {
   let next = PolicyState {
     period,
     spent: [Pair(ada, 100_000_001), Pair(usdm, 50_100_000)],
+    owed: [],
+  }
+  pays(from_state(pay_tx(outputs, next, 200_000), previous))
+}
+
+test pay_settlement_extra_at_min() {
+  let previous = PolicyState {
+    period,
+    spent: [],
+    owed: [Pair(usdm, 9_000_000_000)],
+  }
+  let outputs = [
+    token_payment(2_000_000, 50_000_000),
+    settlement_output(usdm_value(1_504_000, 1_000_000)),
+  ]
+  let next = PolicyState {
+    period,
+    spent: [Pair(ada, 3_704_000), Pair(usdm, 50_100_000)],
     owed: [],
   }
   pays(from_state(pay_tx(outputs, next, 200_000), previous))

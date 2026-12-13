@@ -826,7 +826,14 @@ tests in [`on-chain/lib/imprest/`](../on-chain/lib/imprest/)
 `mint_*` test in `config`, run a validator's logic on a transaction that the
 test builds; the rest call the functions it uses directly. A test named
 `attack_*`, `*_rejects_*` or `*_fails_*` passes only if the code refuses its
-input. `attacks`, `account` and `assumptions` are the
+input. A `test … fail` passes on any error, a broken fixture included, so each
+such test in `budget_attacks` has a twin in that file that passes: the same
+transaction without the mutation, with the state worked out again where the
+mutation changes it. The twin shows that its attack fails on what the mutation
+changes and not on the rest of the transaction. It is a `pay_*`, `sweep_*` or
+`publish_accepts_*` test (`pay_one_vendor` for every attack on `one_vendor`'s
+transaction), or, where the code returns False rather than failing, the first
+half of the test's own `and`. `attacks`, `account` and `assumptions` are the
 end-to-end tests in [`off-chain/src/`](../off-chain/src/)
 (`<name>.integration.test.ts`), which submit transactions to a Yaci devnet. In
 `attacks` the hot key is treated as public: each test forges a transaction with
@@ -904,7 +911,7 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
   `period_end_vectors`, `prop_period_end_is_next_multiple`.
 - **I4** — The classification: `outputs`, the `classify_*` tests.
   - (a) `outputs`: the `payment_*` tests; `budget_attacks`:
-    `attack_pay_hot_key`, `attack_pay_unlisted_address`,
+    `pay_former_hot_key`, `attack_pay_hot_key`, `attack_pay_unlisted_address`,
     `attack_payee_with_attacker_stake`, `attack_payment_datum_hash`. `attacks`:
     "budget_policy rejects a payment to an address outside the payees".
   - (b) `outputs`: the `payroll_*` tests; `budget`: `pay_payroll_vesting`;
@@ -915,7 +922,8 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
   - (c) `outputs`: the `settlement_*` tests; `budget`: `pay_settles_when_due`,
     `pay_keeps_remainder_after_settlement`; `budget_attacks`:
     `pay_settlement_ada_at_whole`, `attack_settlement_ada_short`,
-    `attack_settlement_short`, `attack_settlement_foreign_token`,
+    `pay_settles_when_due`, `attack_settlement_short`,
+    `attack_settlement_foreign_token`, `pay_settlement_extra_at_min`,
     `attack_settlement_extra_above_min`, `attack_settlement_when_not_due`,
     `attack_two_settlements`, `attack_due_without_settlement`. `attacks`:
     "budget_policy rejects a payment that leaves out the settlement it makes
@@ -923,10 +931,12 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
 - **I5** — `budget`: `pay_exact_cap`, `pay_token_counts_min_ada`,
   `pay_accumulates_in_same_period`, `pay_resets_in_new_period`,
   `pay_settlement_extra_counts_against_cap`; `budget_attacks`:
-  `attack_cap_plus_one`, `attack_asset_without_cap`,
-  `attack_asset_without_threshold`,
+  `pay_exact_cap`, `attack_cap_plus_one`, `pay_token_with_cap_and_threshold`,
+  `attack_asset_without_cap`, `attack_asset_without_threshold`,
+  `pay_token_with_threshold_at_zero_fee`,
   `attack_asset_without_threshold_at_zero_fee`, `pay_network_fee_reaches_cap`,
-  `attack_network_fee_over_cap`, `attack_settlement_extra_over_cap`;
+  `attack_network_fee_over_cap`, `pay_settlement_extra_reaches_cap`,
+  `attack_settlement_extra_over_cap`;
   `accounting`: `fee_for_cap_vectors`, `prop_fee_for_cap_bounds`. `attacks`:
   "budget_policy rejects a payment that takes the period's ADA one lovelace
   past its cap". `account`: "creates an account and pays two vendors with the
@@ -968,15 +978,15 @@ native quorum as admin, authorizer and locker, and scripts run by reference.
   party", "rejects depositing an unbudgeted token". `attacks`: "funded_deposit
   rejects a deposit signed by someone who is not a funder".
 - **I14** — `budget`: `sweep_without_wallet_input`; `budget_attacks`:
-  `attack_sweep_with_wallet_input`. `attacks`: "budget_policy rejects a Sweep
-  forged by the hot key that also spends the wallet, through a zero-balance
-  withdrawal", whose honest twins are a `Sweep` that leaves the wallet alone
-  and a `Pay`, for the wallet's execution units. The unit tests "buildPay
-  refuses while rewards are pending and buildSweep clears them" and
-  "buildSwapPolicy proceeds once a sweep through the published new instance
-  empties its pre-registered credential", in `off-chain/src/account.test.ts`,
-  cover the builders' side, the second for an instance not swapped in yet
-  (§6.7, §6.8).
+  `sweep_without_wallet_input`, `attack_sweep_with_wallet_input`. `attacks`:
+  "budget_policy rejects a Sweep forged by the hot key that also spends the
+  wallet, through a zero-balance withdrawal", whose honest twins are a `Sweep`
+  that leaves the wallet alone and a `Pay`, for the wallet's execution units.
+  The unit tests "buildPay refuses while rewards are pending and buildSweep
+  clears them" and "buildSwapPolicy proceeds once a sweep through the published
+  new instance empties its pre-registered credential", in
+  `off-chain/src/account.test.ts`, cover the builders' side, the second for an
+  instance not swapped in yet (§6.7, §6.8).
 
 The fee arithmetic of §8 is tested in `accounting`: the `accrue_*`,
 `fee_for_cap_*`, `settlement_due_*` and `split_owed_*` tests and the properties
