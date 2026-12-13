@@ -182,9 +182,15 @@ async function session(): Promise<Session> {
   return { env, provider, network: await resolveNetwork(env, provider) };
 }
 
-function accountAt(path: string, env: ReadEnv): AccountDeployment {
+function accountFile(path: string): AccountDeployment {
   const d = loadDeployment(path);
   if (d === null) throw new Error(`No account file at ${path}`);
+  return d;
+}
+
+const accountAt = (path: string, env: ReadEnv) => onNetwork(accountFile(path), env);
+
+function onNetwork(d: AccountDeployment, env: ReadEnv): AccountDeployment {
   if (d.networkId !== env.networkId) {
     throw new Error(
       `The account is on network ${d.networkId}, but CARDANO_NETWORK ${env.network} is on ` +
@@ -505,18 +511,15 @@ const SPECS: Record<string, Spec> = {
       }
       const employeePath = required(values, "employee");
       const hinted = hint === undefined ? undefined : parseOutRef(hint);
-      if (account !== undefined) {
-        const named = loadDeployment(account);
-        if (named === null) throw new Error(`No account file at ${account}`);
-        if (named.refs.vesting === undefined) {
-          throw new Error(
-            `${account} names no linear_vesting reference script: give --vesting-ref ` +
-              "<tx hash>#<index> instead",
-          );
-        }
+      const named = account === undefined ? undefined : accountFile(account);
+      if (named !== undefined && named.refs.vesting === undefined) {
+        throw new Error(
+          `${account} names no linear_vesting reference script: give --vesting-ref ` +
+            "<tx hash>#<index> instead",
+        );
       }
       const s = await session();
-      const vestingRef = account === undefined ? hinted : accountAt(account, s.env).refs.vesting;
+      const vestingRef = named === undefined ? hinted : onNetwork(named, s.env).refs.vesting;
       const employee = await walletAt(s, employeePath);
       const [utxo] = await s.provider
         .fetchUTxOs(ref.txHash, ref.outputIndex)
