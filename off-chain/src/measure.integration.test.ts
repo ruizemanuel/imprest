@@ -3,13 +3,11 @@ import {
   proposalTiming,
   proposeParts,
   SETTINGS_TOKEN_NAME,
-  sortVestingBundle,
 } from "@contracts-library/meshjs";
 import {
   CachedFetcher,
   core,
   type MeshWallet,
-  minCoin,
   mint,
   type NativeScript,
   output,
@@ -73,6 +71,13 @@ import {
   waitTx,
 } from "./testing/devnet.js";
 import { ADA, certificatesOf, keyAddress, keyHash } from "./testing/fixture.js";
+import {
+  type PayingAccount,
+  vendorPayment,
+  vendorPayments,
+  vestings,
+  W3_TOKENS,
+} from "./testing/scenarios.js";
 
 const ONE_ADA = 1_000_000n;
 const DAY = 86_400_000;
@@ -392,53 +397,13 @@ type Scenario = {
 
   const ada = (lovelace: bigint): AssetAmount[] => [{ asset: ADA, amount: lovelace }];
 
-  function vendorPayment(fx: Fixture, carried: AssetClass[], lovelace?: bigint): Payment {
-    const address = fx.payees[fx.payees.length - 1]!;
-    const tokenAmount = 1_000n;
-    const held = Object.fromEntries(
-      carried.map(({ policyId, assetName }) => [policyId + assetName, tokenAmount]),
-    );
-    const minAda = minCoin(output({ address, value: { lovelace: 2n * ONE_ADA, ...held } }), params);
-    return {
-      kind: "vendor",
-      address,
-      assets: [
-        ...ada(lovelace ?? (carried.length > 0 ? minAda : 2n * ONE_ADA)),
-        ...carried.map((asset) => ({ asset, amount: tokenAmount })),
-      ],
-    };
-  }
-
-  function vendorPayments(fx: Fixture, n: number, tokens: number, settle: boolean): Payment[] {
-    const carried = fx.tokens.slice(0, tokens);
-    return Array.from({ length: n }, (_, k) =>
-      vendorPayment(fx, carried, k === 0 && settle ? 600n * ONE_ADA : undefined),
-    );
-  }
-
-  function vestings(fx: Fixture, n: number, now: number, settle: boolean): Payment[] {
-    const beneficiary = fx.employees[fx.employees.length - 1]!;
-    const startTime = now + 600_000;
-    const endTime = startTime + 10 * DAY;
-    return Array.from({ length: n }, (_, k): Payment => {
-      const lovelace = k === 0 && settle ? 600n * ONE_ADA : 3n * ONE_ADA;
-      const assets: AssetAmount[] = [...ada(lovelace), { asset: fx.tokens[0]!, amount: 1_000n }];
-      return {
-        kind: "payroll",
-        assets,
-        datum: {
-          beneficiary,
-          locker: fx.d.budgetParams.quorum,
-          vesting: sortVestingBundle(
-            assets.map(({ asset, amount }) => ({ ...asset, total: amount })),
-          ),
-          startTime,
-          endTime,
-          recoveryTime: endTime + 5 * DAY,
-        },
-      };
-    });
-  }
+  const paying = (fx: Fixture): PayingAccount => ({
+    payee: fx.payees[fx.payees.length - 1]!,
+    employee: fx.employees[fx.employees.length - 1]!,
+    locker: fx.d.budgetParams.quorum,
+    tokens: fx.tokens,
+    params,
+  });
 
   const SCENARIOS: Scenario[] = [
     {
@@ -446,56 +411,56 @@ type Scenario = {
       title: "ADA payments, 20 payees",
       fixture: "base",
       pinned: MAX_VENDOR_PAYMENTS,
-      payments: (fx, n) => vendorPayments(fx, n, 0, false),
+      payments: (fx, n) => vendorPayments(paying(fx), n, 0, false),
     },
     {
       id: "M2",
       title: "token payments with their minimum ADA, 20 payees",
       fixture: "base",
       pinned: MAX_VENDOR_PAYMENTS,
-      payments: (fx, n) => vendorPayments(fx, n, 1, false),
+      payments: (fx, n) => vendorPayments(paying(fx), n, 1, false),
     },
     {
       id: "M3",
       title: "payroll vestings of ADA and a token, 20 payees and 20 employees",
       fixture: "payroll",
       pinned: MAX_PAYROLL_VESTINGS,
-      payments: (fx, n, now) => vestings(fx, n, now, false),
+      payments: (fx, n, now) => vestings(paying(fx), n, now, false),
     },
     {
       id: "M4",
       title: "ADA payments with a settlement, 20 payees",
       fixture: "base",
       pinned: MAX_VENDOR_PAYMENTS,
-      payments: (fx, n) => vendorPayments(fx, n, 0, true),
+      payments: (fx, n) => vendorPayments(paying(fx), n, 0, true),
     },
     {
       id: "M5",
       title: `ADA payments, ${WIDE}`,
       fixture: "wide",
       pinned: MAX_VENDOR_PAYMENTS,
-      payments: (fx, n) => vendorPayments(fx, n, 0, false),
+      payments: (fx, n) => vendorPayments(paying(fx), n, 0, false),
     },
     {
       id: "W1",
       title: `token payments with a settlement, ${WIDE}`,
       fixture: "wide",
       pinned: MAX_VENDOR_PAYMENTS,
-      payments: (fx, n) => vendorPayments(fx, n, 1, true),
+      payments: (fx, n) => vendorPayments(paying(fx), n, 1, true),
     },
     {
       id: "W2",
       title: `payroll vestings with a settlement, ${WIDE}`,
       fixture: "wide",
       pinned: MAX_PAYROLL_VESTINGS,
-      payments: (fx, n, now) => vestings(fx, n, now, true),
+      payments: (fx, n, now) => vestings(paying(fx), n, now, true),
     },
     {
       id: "W3",
       title: `payments of three tokens with a settlement, ${CORNER}, every token paid before`,
       fixture: "corner",
       pinned: undefined,
-      payments: (fx, n) => vendorPayments(fx, n, 3, true),
+      payments: (fx, n) => vendorPayments(paying(fx), n, W3_TOKENS, true),
     },
   ];
 
@@ -518,7 +483,7 @@ type Scenario = {
   it("pays every token of the full policy once, so its state holds every asset", async () => {
     const fx = fixtures.corner;
     const now = await devnetPayTime(provider, DAY);
-    const payments = fx.tokens.map((token) => vendorPayment(fx, [token]));
+    const payments = fx.tokens.map((token) => vendorPayment(paying(fx), [token]));
     const tx = await buildPay(fx.ctx, fx.d, payments, { collateral, now });
     await submit(await signInTurn(tx.unsignedTx, [hot.wallet]));
     report("every token paid", described({ size: tx.size, ...tx.exUnits }));
@@ -610,7 +575,8 @@ type Scenario = {
     const fx = fixtures.corner;
     const now = await devnetPayTime(provider, DAY);
     const refusedAt = async (n: number): Promise<PayLimitError> => {
-      const refused = await buildPay(fx.ctx, fx.d, vendorPayments(fx, n, fx.tokens.length, false), {
+      const payments = vendorPayments(paying(fx), n, fx.tokens.length, false);
+      const refused = await buildPay(fx.ctx, fx.d, payments, {
         collateral,
         now,
         limits: { vendorPayments: Infinity, payrollVestings: Infinity },
@@ -638,7 +604,7 @@ type Scenario = {
   it("refuses a Pay whose fee is above the maxTxFee of the policy with a MaxTxFeeError", async () => {
     const fx = fixtures.tight;
     const now = await devnetPayTime(provider, DAY);
-    const payments = vendorPayments(fx, MAX_VENDOR_PAYMENTS, 1, true);
+    const payments = vendorPayments(paying(fx), MAX_VENDOR_PAYMENTS, 1, true);
     const refused = await buildPay(fx.ctx, fx.d, payments, { collateral, now }).then(
       () => undefined,
       (error: unknown) => error,
@@ -658,8 +624,8 @@ type Scenario = {
     const vendorCount = Math.floor((MAX_VENDOR_PAYMENTS * 2) / 3);
     const vestingCount = Math.floor(MAX_PAYROLL_VESTINGS / 3);
     const payments = [
-      ...vendorPayments(fx, vendorCount, 1, true),
-      ...vestings(fx, vestingCount, now, false),
+      ...vendorPayments(paying(fx), vendorCount, 1, true),
+      ...vestings(paying(fx), vestingCount, now, false),
     ];
     const tx = await buildPay(fx.ctx, fx.d, payments, { collateral, now });
     const used = { size: tx.size, ...tx.exUnits };

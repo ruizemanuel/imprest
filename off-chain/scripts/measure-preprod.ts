@@ -2,21 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { type Credential, sortVestingBundle } from "@contracts-library/meshjs";
-import {
-  MeshWallet,
-  minCoin,
-  OfflineEvaluator,
-  output,
-  type Protocol,
-  TxBuilder,
-} from "@meshsdk/core";
+import { MeshWallet, OfflineEvaluator, TxBuilder } from "@meshsdk/core";
 
-import { type AccountDeployment, buildPay } from "../src/account.js";
+import { buildPay } from "../src/account.js";
 import type { Payment } from "../src/accounting.js";
 import { chainTime, type TxContext } from "../src/chain.js";
 import { pickCollateral } from "../src/cip30.js";
-import type { AssetAmount, AssetClass } from "../src/data.js";
 import { describeError, redactSecrets } from "../src/http.js";
 import {
   HEADROOM,
@@ -28,6 +19,13 @@ import {
 } from "../src/limits.js";
 import { createProvider, loadDeployment, loadEnv, resolveNetwork } from "../src/node.js";
 import { readAccount } from "../src/status.js";
+import {
+  type PayingAccount,
+  payingAccount,
+  vendorPayments,
+  vestings,
+  W3_TOKENS,
+} from "../src/testing/scenarios.js";
 
 const USAGE =
   "npx tsx scripts/measure-preprod.ts --account <account.json> --collateral-from <address>\n" +
@@ -39,12 +37,7 @@ const USAGE =
   "each Pay is then also evaluated offline with the devnet's cost models. It exits with 2 when\n" +
   "a Pay takes more than 80% of a limit.";
 
-const ONE_ADA = 1_000_000n;
-const DAY = 86_400_000;
-const SETTLING_PAYMENT = 600n * ONE_ADA;
-const TOKEN_AMOUNT = 1_000n;
 const W3_COUNT_FOUND_ON_DEVNET = 26;
-const W3_TOKENS = 3;
 const UNLIMITED: PayLimits = {
   vendorPayments: Infinity,
   payrollVestings: Infinity,
@@ -54,63 +47,12 @@ const UNLIMITED: PayLimits = {
 type Units = { mem: bigint; steps: bigint };
 type Limits = { size: number; mem: bigint; steps: bigint };
 
-type Account = {
-  d: AccountDeployment;
-  payee: string;
-  employee: Credential;
-  tokens: AssetClass[];
-  params: Protocol;
-};
-
 type Scenario = {
   id: string;
   title: string;
   count: number;
-  payments: (a: Account, n: number, now: number) => Payment[];
+  payments: (a: PayingAccount, n: number, now: number) => Payment[];
 };
-
-const ada = (amount: bigint): AssetAmount => ({ asset: { policyId: "", assetName: "" }, amount });
-
-function vendorPayments(a: Account, n: number, tokens: number, settle: boolean): Payment[] {
-  const carried = a.tokens.slice(0, tokens);
-  const held = Object.fromEntries(
-    carried.map(({ policyId, assetName }) => [policyId + assetName, TOKEN_AMOUNT]),
-  );
-  const value = { lovelace: 2n * ONE_ADA, ...held };
-  const usual =
-    carried.length > 0 ? minCoin(output({ address: a.payee, value }), a.params) : value.lovelace;
-  return Array.from({ length: n }, (_, k): Payment => {
-    const lovelace = k === 0 && settle ? SETTLING_PAYMENT : usual;
-    return {
-      kind: "vendor",
-      address: a.payee,
-      assets: [ada(lovelace), ...carried.map((asset) => ({ asset, amount: TOKEN_AMOUNT }))],
-    };
-  });
-}
-
-function vestings(a: Account, n: number, now: number, settle: boolean): Payment[] {
-  const startTime = now + 600_000;
-  const endTime = startTime + 10 * DAY;
-  return Array.from({ length: n }, (_, k): Payment => {
-    const lovelace = k === 0 && settle ? SETTLING_PAYMENT : 3n * ONE_ADA;
-    const assets = [ada(lovelace), { asset: a.tokens[0]!, amount: TOKEN_AMOUNT }];
-    return {
-      kind: "payroll",
-      assets,
-      datum: {
-        beneficiary: a.employee,
-        locker: a.d.budgetParams.quorum,
-        vesting: sortVestingBundle(
-          assets.map(({ asset, amount }) => ({ ...asset, total: amount })),
-        ),
-        startTime,
-        endTime,
-        recoveryTime: endTime + 5 * DAY,
-      },
-    };
-  });
-}
 
 const SCENARIOS: Scenario[] = [
   {
@@ -251,25 +193,7 @@ async function main() {
     thresholds: d.budgetParams.settleThresholds.length,
     state,
   });
-  const tokens = config.budgets.map(({ asset }) => asset).filter(({ policyId }) => policyId !== "");
-  const lacking = [
-    tokens.length < W3_TOKENS && `${W3_TOKENS} budgeted tokens, and it budgets ${tokens.length}`,
-    config.payees.length === 0 && "a payee",
-    config.payroll.employees.length === 0 && "an employee",
-  ].filter((what): what is string => what !== false);
-  if (lacking.length > 0) {
-    throw new Error(
-      `The scenarios of spec/measurements.md need a policy with ${lacking.join(", ")}: ` +
-        "measure an account whose policy has them",
-    );
-  }
-  const account: Account = {
-    d,
-    payee: config.payees[config.payees.length - 1]!,
-    employee: config.payroll.employees[config.payroll.employees.length - 1]!,
-    tokens,
-    params,
-  };
+  const account = payingAccount(config, d.budgetParams.quorum, params);
   const devnetGenesis = values["devnet-genesis"];
   const devnet =
     devnetGenesis === undefined
