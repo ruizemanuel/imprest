@@ -6,7 +6,7 @@ import { redactSecrets, UNKNOWN_OUTCOME } from "imprest-off-chain";
 
 import {
   EVALUATE_PATH,
-  evaluateBodyAllowed,
+  evaluateBody,
   isAllowed,
   limitText,
   MAX_POST_BYTES,
@@ -106,13 +106,17 @@ async function forward(request: Request): Promise<Response> {
     }
   }
   const evaluates = target === EVALUATE_PATH;
-  if (evaluates && (body === undefined || !evaluateBodyAllowed(body))) {
-    return answer(
-      400,
-      "Bad Request",
-      `The chain proxy evaluates a transaction of at most ${MAX_TX_BYTES} bytes alone: a JSON object of ` +
-        "its cbor in hex and an empty additionalUtxoSet",
-    );
+  let sent: BodyInit | undefined = body;
+  if (evaluates) {
+    sent = body === undefined ? undefined : evaluateBody(body);
+    if (sent === undefined) {
+      return answer(
+        400,
+        "Bad Request",
+        `The chain proxy evaluates a transaction of at most ${MAX_TX_BYTES} bytes alone: a JSON object of ` +
+          "its cbor in hex and an empty additionalUtxoSet",
+      );
+    }
   }
   const headers = new Headers(to.headers);
   const type = evaluates ? "application/json" : request.headers.get("content-type");
@@ -122,7 +126,7 @@ async function forward(request: Request): Promise<Response> {
     const reply = await fetch(`${to.base}/${target}`, {
       method,
       headers,
-      body,
+      body: sent,
       cache: "no-store",
       // A followed redirect would carry the key's header to wherever it points.
       redirect: "error",

@@ -204,7 +204,7 @@ describe("chain proxy route", () => {
     const [url, init] = upstreamFetch.mock.calls[0]!;
     expect(url).toBe(`https://${HOST}/api/v0/utils/txs/evaluate/utxos`);
     expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
-    expect(new TextDecoder().decode(init?.body as Uint8Array)).toBe(body);
+    expect(init?.body).toBe(body);
 
     const cbor = { "content-type": "application/cbor" };
     for (let k = 0; k < 9; k++) {
@@ -261,7 +261,26 @@ describe("chain proxy route", () => {
     expect((await evaluate(largest, "text/plain")).status).toBe(200);
     const [, init] = upstreamFetch.mock.calls[0]!;
     expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
-    expect(new TextDecoder().decode(init?.body as Uint8Array)).toBe(largest);
+    expect(init?.body).toBe(largest);
+  });
+
+  it("sends on the evaluate body it checked, so a duplicated key cannot carry UTxOs past the check", async () => {
+    const upstreamFetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      json({ result: { EvaluationResult: {} } }),
+    );
+    vi.stubGlobal("fetch", upstreamFetch);
+    const utxos = JSON.stringify([{ transaction: { id: "ab".repeat(32) }, index: 0 }]);
+    const duplicated = `{"additionalUtxoSet":${utxos},"cbor":"84a4","additionalUtxoSet":[]}`;
+
+    const answer = await POST(
+      call("utils/txs/evaluate/utxos", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: duplicated,
+      }),
+    );
+    expect(answer.status).toBe(200);
+    expect(upstreamFetch.mock.calls[0]![1]?.body).toBe(JSON.stringify({ cbor: "84a4", additionalUtxoSet: [] }));
   });
 
   it("says what is missing when no provider is configured", async () => {

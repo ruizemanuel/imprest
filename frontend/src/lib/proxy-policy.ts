@@ -49,25 +49,26 @@ export function isAllowed(method: string, path: string): boolean {
 }
 
 // The page evaluates only transactions whose inputs are on chain, so a body that brings its own
-// UTxOs would only spend the operator's key on someone else's evaluation.
-export function evaluateBodyAllowed(body: Uint8Array): boolean {
+// UTxOs would only spend the operator's key on someone else's evaluation. The body sent on is
+// rebuilt from the checked values, since a parser upstream may keep another duplicated key.
+export function evaluateBody(body: Uint8Array): string | undefined {
   let given: unknown;
   try {
     given = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
   } catch {
-    return false;
+    return undefined;
   }
-  if (typeof given !== "object" || given === null || Array.isArray(given)) return false;
+  if (typeof given !== "object" || given === null || Array.isArray(given)) return undefined;
   const keys = Object.keys(given);
-  if (keys.length !== 2 || !keys.includes("cbor") || !keys.includes("additionalUtxoSet")) return false;
+  if (keys.length !== 2 || !keys.includes("cbor") || !keys.includes("additionalUtxoSet")) return undefined;
   const { cbor, additionalUtxoSet } = given as { cbor: unknown; additionalUtxoSet: unknown };
-  return (
+  const allowed =
     typeof cbor === "string" &&
     cbor.length <= 2 * MAX_TX_BYTES &&
     TX_HEX.test(cbor) &&
     Array.isArray(additionalUtxoSet) &&
-    additionalUtxoSet.length === 0
-  );
+    additionalUtxoSet.length === 0;
+  return allowed ? JSON.stringify({ cbor, additionalUtxoSet: [] }) : undefined;
 }
 
 const recent = (times: number[], now: number) => times.filter((time) => time > now - WINDOW_MS);
