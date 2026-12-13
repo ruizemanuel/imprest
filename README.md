@@ -97,8 +97,11 @@ listed under [Deployments](#deployments). Details: spec
 | Close the account | the quorum | yes | [§6.9](spec/imprest.md#69-close-the-quorum) |
 | Migrate to a new quorum | both quorums | yes | [§6.10](spec/imprest.md#610-migrate-to-a-new-quorum-both-quorums) |
 
-The off-chain package builds every one of them (`off-chain/src/account.ts`),
-and its command-line interface runs each one
+The off-chain package builds every one of them: `off-chain/src/account.ts`
+creates the account and builds deposits, payments, payroll and the sweep, and
+`off-chain/src/governance.ts` builds the quorum's hot-key and policy changes,
+the instance swap, the close and the migration. Its command-line interface
+runs each one
 ([below](#operating-an-account)). The frontend runs a payment, a deposit,
 the quorum's hot-key and policy changes, the cancel of a payroll vesting and
 the close ([Running the frontend](#running-the-frontend)). Creating an
