@@ -4,6 +4,7 @@ import {
   type Cip30WalletApi,
   core,
   type IFetcher,
+  type Signer,
   signedKeyHashes,
   signWitnesses,
   toMeshUtxo,
@@ -40,6 +41,7 @@ import {
 import type { Quorum } from "./quorum.js";
 import { SpendsOwnFundsError, spendsOwnFunds, submitAndAwait } from "./submit.js";
 import { assertFresh, spentInputs, type WalletOnlyTx } from "./txbuild.js";
+import { collateralCandidates, paymentKeyOf } from "./wallet-parts.js";
 
 export type Cip30Api = Cip30WalletApi & {
   getRewardAddresses?(): Promise<string[]>;
@@ -115,14 +117,6 @@ export class SignDeclinedError extends Error {
   constructor() {
     super("The wallet declined to sign, so nothing was sent");
   }
-}
-
-const lovelaceOf = (utxo: UTxO) =>
-  BigInt(utxo.output.amount.find(({ unit }) => unit === "lovelace")?.quantity ?? "0");
-
-function paymentKeyOf(address: string): string | undefined {
-  const payment = core.Address.fromString(address)?.getProps().paymentPart;
-  return payment?.type === core.CredentialType.KeyHash ? String(payment.hash) : undefined;
 }
 
 function keysOf(address: string): string[] {
@@ -207,28 +201,21 @@ export async function walletUtxos(api: Cip30Api): Promise<UTxO[]> {
   return given.map((cbor) => toMeshUtxo(cbor));
 }
 
-export async function walletKeyHash(api: Cip30Api): Promise<string> {
-  const key = paymentKeyOf(await api.getChangeAddress());
+export async function walletKeyHash(
+  wallet: Pick<Cip30Api, "getChangeAddress">,
+  who = "wallet",
+): Promise<string> {
+  const key = paymentKeyOf(await wallet.getChangeAddress());
   if (key === undefined) {
     throw new Error(
-      "The wallet's change address is not paid to a key of its own, so it cannot sign for it",
+      `The ${who}'s change address is not paid to a key of its own, so it cannot sign for it`,
     );
   }
   return key;
 }
 
-// The ledger takes collateral only from an address paid to a key.
-function smallestCollateral(utxos: readonly UTxO[], minLovelace: bigint): UTxO | undefined {
-  return utxos
-    .filter(
-      (utxo) =>
-        utxo.output.amount.every(({ unit }) => unit === "lovelace") &&
-        utxo.output.scriptRef === undefined &&
-        paymentKeyOf(utxo.output.address) !== undefined &&
-        lovelaceOf(utxo) >= minLovelace,
-    )
-    .sort((a, b) => (lovelaceOf(a) < lovelaceOf(b) ? -1 : lovelaceOf(a) > lovelaceOf(b) ? 1 : 0))[0];
-}
+const smallestCollateral = (utxos: readonly UTxO[], minLovelace: bigint): UTxO | undefined =>
+  collateralCandidates(utxos, minLovelace)[0];
 
 export function pickCollateral(
   utxos: readonly UTxO[],
@@ -250,10 +237,10 @@ export async function signerCollateral(api: Cip30Api, key: string, utxos: readon
   return pick(utxos) ?? pick(await walletCollateral(api)) ?? pickCollateral([]);
 }
 
-export async function signPartial(api: Cip30Api, txHex: string): Promise<string> {
+export async function signPartial(signer: Signer, txHex: string): Promise<string> {
   let witnesses: string;
   try {
-    witnesses = await signWitnesses(api, txHex);
+    witnesses = await signWitnesses(signer, txHex);
   } catch (error) {
     if (TxPlanError.is(error, "SIGN_DECLINED")) throw new SignDeclinedError();
     throw error;

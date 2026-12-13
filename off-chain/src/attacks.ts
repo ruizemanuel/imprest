@@ -8,7 +8,6 @@ import {
   walletSpendRedeemer,
 } from "@contracts-library/meshjs";
 import {
-  addWitnesses,
   type BuiltTx,
   CachedFetcher,
   collateral,
@@ -20,16 +19,13 @@ import {
   mConStr1,
   type NetworkInput,
   output,
-  type PartEntry,
   referenceInput,
   serializeData,
   type Signer,
-  signWitnesses,
   spend,
   toMeshUtxo,
   TxBuilder,
   type TxInput,
-  TxPlanError,
   type TxWallet,
   type UTxO,
   validity,
@@ -58,7 +54,7 @@ import {
 } from "./accounting.js";
 import { chainTime } from "./chain.js";
 import { isFrozen } from "./checks.js";
-import { HotKeyError, SignDeclinedError } from "./cip30.js";
+import { HotKeyError, signPartial, walletKeyHash } from "./cip30.js";
 import {
   type AssetAmount,
   type AssetClass,
@@ -75,6 +71,7 @@ import type { ChainProvider } from "./node.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
 import type { AccountStatus } from "./status.js";
 import { submitAndAwait } from "./submit.js";
+import { collateralCandidates, paymentKeyOf } from "./wallet-parts.js";
 
 export type AttackId =
   | "unlisted-payee"
@@ -255,11 +252,6 @@ const vendor = (address: string, assets: AssetAmount[]): Payment => ({
 
 const sameState = (a: PolicyState, b: PolicyState) =>
   serializeData(policyStateToData(a)) === serializeData(policyStateToData(b));
-
-function paymentKeyOf(address: string): string | undefined {
-  const payment = core.Address.fromString(address)?.getProps().paymentPart;
-  return payment?.type === core.CredentialType.KeyHash ? String(payment.hash) : undefined;
-}
 
 function bech32Of(address: string): string {
   const parsed = core.Address.fromString(address);
@@ -508,14 +500,6 @@ async function referenceUtxos(fetcher: IFetcher, d: AccountDeployment): Promise<
   return found;
 }
 
-async function keyOf(wallet: TxWallet, who: string): Promise<string> {
-  const key = paymentKeyOf(await wallet.getChangeAddress());
-  if (key === undefined) {
-    throw new Error(`The ${who}'s address is not paid to a key of its own, so it cannot sign`);
-  }
-  return key;
-}
-
 async function visitorOf(wallet: TxWallet): Promise<{ address: string; utxos: UTxO[] }> {
   const address = bech32Of(await wallet.getChangeAddress());
   const given = (await wallet.getUtxos?.()) ?? [];
@@ -534,7 +518,7 @@ async function readsFor(ctx: AttackContext, o: { now?: number }): Promise<Reads>
     settingsUtxo(ctx, d, d.accountSettings.scriptHash),
     settingsUtxo(ctx, d, d.policySettings.scriptHash),
     referenceUtxos(CachedFetcher.wrap(ctx.provider), d),
-    keyOf(ctx.hotKey, "hot key"),
+    walletKeyHash(ctx.hotKey, "hot key"),
     visitorOf(ctx.visitor),
   ]);
   const walletConfig = walletConfigFromJson(
@@ -689,14 +673,7 @@ async function outsiderOf(ctx: AttackContext, r: Reads): Promise<string> {
 }
 
 function extraInputOf(ctx: AttackContext, d: AccountDeployment, r: Reads, payee: string) {
-  const plain = r.visitor.utxos
-    .filter(
-      (utxo) =>
-        utxo.output.amount.every(({ unit }) => unit === "lovelace") &&
-        utxo.output.scriptRef === undefined &&
-        paymentKeyOf(utxo.output.address) !== undefined,
-    )
-    .sort((a, b) => (lovelaceOf(a) < lovelaceOf(b) ? -1 : lovelaceOf(a) > lovelaceOf(b) ? 1 : 0));
+  const plain = collateralCandidates(r.visitor.utxos);
   const others = plain.filter(({ input }) => !sameRef(input, ctx.collateral.input));
   const own = plain.filter(({ input }) => sameRef(input, ctx.collateral.input));
   for (const utxo of [...others, ...own]) {
@@ -1016,14 +993,7 @@ async function confirmedTwin(ctx: AttackContext, twin: Twin): Promise<BuiltTx> {
 
 async function signedBy(tx: string, wallets: readonly TxWallet[]): Promise<string> {
   let signed = tx;
-  for (const wallet of wallets) {
-    try {
-      signed = await addWitnesses(signed, await signWitnesses(wallet as Signer, signed));
-    } catch (error) {
-      if (TxPlanError.is(error, "SIGN_DECLINED")) throw new SignDeclinedError();
-      throw error;
-    }
-  }
+  for (const wallet of wallets) signed = await signPartial(wallet as Signer, signed);
   return signed;
 }
 
@@ -1070,7 +1040,7 @@ export async function runPayAs(
   assertHotKey(r);
   const twin = honestPay("unlisted-payee", ctx.d, r);
   if (twin === null) throw new Error("The account cannot make an honest payment right now");
-  const key = await keyOf(signer, "signer");
+  const key = await walletKeyHash(signer, "signer");
   const honest = honestTwin(ctx, r, twin);
   const spendBy: Spend = {
     payments: twin.payments,
@@ -1093,7 +1063,7 @@ export async function prepareHonestPay(
   const [accountSettings, policySettings, hotKey] = await Promise.all([
     settingsUtxo(ctx, d, d.accountSettings.scriptHash),
     settingsUtxo(ctx, d, d.policySettings.scriptHash),
-    keyOf(ctx.hotKey, "hot key"),
+    walletKeyHash(ctx.hotKey, "hot key"),
   ]);
   const config = policyConfigFromJson(
     settingsDatumFromCbor(policySettings.output.plutusData!).current,
