@@ -10,6 +10,7 @@ export * from "./cip30.js";
 export * from "./data.js";
 export * from "./deployment.js";
 export * from "./describe.js";
+export * from "./governance.js";
 export * from "./http.js";
 export * from "./inputs.js";
 export * from "./limits.js";

@@ -1,7 +1,8 @@
 import type { Credential } from "@contracts-library/meshjs";
 
-import type { CreateAccountInput, InstanceChanges } from "./account.js";
+import type { CreateAccountInput } from "./account.js";
 import type { AssetAmount, PayrollRules, PolicyConfig } from "./data.js";
+import type { InstanceChanges } from "./governance.js";
 import {
   addressOf,
   bigintOf,

@@ -13,15 +13,10 @@ import {
 
 import {
   type AccountDeployment,
-  applyAccountConfig,
-  applyPolicy,
   buildCancel,
   buildClaim,
-  buildClose,
   buildDeposit,
-  buildMigrate,
   buildPay,
-  buildSwapPolicy,
   buildSweep,
   configWarnings,
   createAccountTxs,
@@ -29,9 +24,6 @@ import {
   payrollPayment,
   planAccount,
   prepareMigrationTxs,
-  proposeAccountConfig,
-  proposePolicy,
-  publishInstanceTx,
   settingsUtxo,
 } from "./account.js";
 import type { Payment } from "./accounting.js";
@@ -62,6 +54,16 @@ import {
   type TxEnvelope,
   txValidUntil,
 } from "./describe.js";
+import {
+  applyAccountConfig,
+  applyPolicy,
+  buildClose,
+  buildMigrate,
+  buildSwapPolicy,
+  proposeAccountConfig,
+  proposePolicy,
+  publishInstanceTx,
+} from "./governance.js";
 import { describeError, redactSecrets } from "./http.js";
 import { createInputFromJson, instanceChangesFromText, policyConfigFromText } from "./inputs.js";
 import { addressOf } from "./json.js";

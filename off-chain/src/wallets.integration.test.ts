@@ -20,13 +20,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   type AccountDeployment,
-  applyAccountConfig,
   createAccountTxs,
   fetchAccountState,
-  freezeConfig,
   PAYROLL_START_DELAY_MS,
   planAccount,
-  proposeAccountConfig,
   settingsUtxo,
   totalValue,
 } from "./account.js";
@@ -60,6 +57,7 @@ import {
   txExpired,
   txValidUntil,
 } from "./describe.js";
+import { applyAccountConfig, freezeConfig, proposeAccountConfig } from "./governance.js";
 import { waitUntil } from "./node.js";
 import { signInTurn } from "./quorum.js";
 import { resolveInputs, SpendsOwnFundsError, submitSigned } from "./submit.js";

@@ -2,7 +2,6 @@ import { settingsDatumToData, walletConfigToData } from "@contracts-library/mesh
 import { core, deserializeAddress, MeshWallet, output, spend, TxBuilder } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { freezeConfig, proposeAccountConfig } from "./account.js";
 import { PROPOSE_TTL_MS } from "./chain.js";
 import { policyConfigToData } from "./data.js";
 import {
@@ -18,6 +17,7 @@ import {
   type TxEnvelope,
   txExpired,
 } from "./describe.js";
+import { freezeConfig, proposeAccountConfig } from "./governance.js";
 import { allQuorumScript, type Quorum, quorumAddress, quorumRewardAddress, signInTurn } from "./quorum.js";
 import { ADA, ADDRESSES, collateralReturnedTo, markedInvalid } from "./testing/fixture.js";
 import { ACTIVE_CONFIG, governedAccount } from "./testing/offline.js";

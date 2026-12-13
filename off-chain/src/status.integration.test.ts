@@ -20,13 +20,12 @@ import {
   type CreateAccountInput,
   fetchAccountState,
   planAccount,
-  proposeAccountConfig,
-  proposePolicy,
 } from "./account.js";
 import { feeForCap } from "./accounting.js";
 import type { TxContext } from "./chain.js";
 import type { AssetAmount, AssetClass, PolicyConfig } from "./data.js";
 import { accountFromJson, accountToJson } from "./deployment.js";
+import { proposeAccountConfig, proposePolicy } from "./governance.js";
 import { type Quorum, signInTurn } from "./quorum.js";
 import { readAccount } from "./status.js";
 import {

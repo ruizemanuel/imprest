@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { MeshWallet, type YaciProvider } from "@meshsdk/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { type CreateAccountInput, freezeConfig, proposeAccountConfig, totalValue } from "./account.js";
+import { type CreateAccountInput, totalValue } from "./account.js";
 import { accountFromJson } from "./deployment.js";
 import { envelopeFromJson, envelopeToJson } from "./describe.js";
+import { freezeConfig, proposeAccountConfig } from "./governance.js";
 import { createInputToJson } from "./inputs.js";
 import { waitUntil } from "./node.js";
 import { quorumAddress } from "./quorum.js";

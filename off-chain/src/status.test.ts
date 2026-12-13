@@ -8,7 +8,7 @@ import {
 import { core, type Data, serializeData, type UTxO } from "@meshsdk/core";
 import { describe, expect, it, vi } from "vitest";
 
-import { type AccountDeployment, freezeConfig, FROZEN_KEY } from "./account.js";
+import type { AccountDeployment } from "./account.js";
 import { periodEnd } from "./accounting.js";
 import type { TxContext } from "./chain.js";
 import {
@@ -19,6 +19,7 @@ import {
   type PolicyState,
   policyStateToData,
 } from "./data.js";
+import { freezeConfig, FROZEN_KEY } from "./governance.js";
 import type { ChainProvider } from "./node.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
 import { formatStatus, readAccount } from "./status.js";

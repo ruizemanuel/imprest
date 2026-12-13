@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { amountsOf, freezeConfig } from "./account.js";
+import { amountsOf } from "./account.js";
 import { budgetLeft, periodEnd } from "./accounting.js";
 import {
   ATTACKS,
@@ -15,6 +15,7 @@ import {
 } from "./attacks.js";
 import type { PolicyConfig, PolicyState } from "./data.js";
 import { accountFromJson } from "./deployment.js";
+import { freezeConfig } from "./governance.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";
 import type { AccountStatus } from "./status.js";
 import { ADA } from "./testing/fixture.js";

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { freezeConfig } from "./account.js";
 import { configProblems, depositProblems, hotKeyProblem, quorumProblems } from "./checks.js";
 import type { PolicyConfig } from "./data.js";
+import { freezeConfig } from "./governance.js";
 import { ADA, ADDRESSES, fixtureConfig, USDM } from "./testing/fixture.js";
 
 const FUNDER = "e1".repeat(28);

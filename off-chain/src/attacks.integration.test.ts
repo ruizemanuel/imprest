@@ -14,13 +14,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   type AccountDeployment,
-  applyAccountConfig,
   buildPay,
   createAccountTxs,
   type CreateAccountInput,
   fetchAccountState,
   planAccount,
-  proposeAccountConfig,
 } from "./account.js";
 import {
   type AttackContext,
@@ -35,6 +33,7 @@ import {
 import type { TxContext } from "./chain.js";
 import { pickCollateral } from "./cip30.js";
 import type { AssetAmount, AssetClass, PolicyConfig, PolicyState } from "./data.js";
+import { applyAccountConfig, proposeAccountConfig } from "./governance.js";
 import { waitUntil } from "./node.js";
 import { type Quorum, signInTurn } from "./quorum.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";

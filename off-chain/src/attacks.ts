@@ -41,7 +41,6 @@ import {
   amountsOf,
   buildPay,
   fetchAccountState,
-  isFrozen,
   PAYROLL_START_DELAY_MS,
   payrollPayment,
   settingsUtxo,
@@ -70,6 +69,7 @@ import {
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
+import { isFrozen } from "./governance.js";
 import { describeError, httpStatus } from "./http.js";
 import type { ChainProvider } from "./node.js";
 import { budgetPolicyScript, fundedDepositScript, scriptHash } from "./scripts.js";

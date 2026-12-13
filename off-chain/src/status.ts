@@ -5,7 +5,6 @@ import {
   type AccountDeployment,
   amountsOf,
   fetchAccountState,
-  isFrozen,
   settingsUtxo,
 } from "./account.js";
 import { amountOf, budgetLeft, periodEnd, spentInPeriod, wholeOwed } from "./accounting.js";
@@ -20,6 +19,7 @@ import {
   settingsDatumFromCbor,
   walletConfigFromJson,
 } from "./data.js";
+import { isFrozen } from "./governance.js";
 
 export type AccountStatus = {
   walletUtxo: UTxO;

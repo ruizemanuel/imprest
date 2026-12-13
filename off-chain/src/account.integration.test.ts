@@ -30,28 +30,16 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   type AccountDeployment,
-  applyAccountConfig,
-  applyPolicy,
   buildCancel,
   buildClaim,
-  buildClose,
   buildDeposit,
-  buildMigrate,
   buildPay,
-  buildSwapPolicy,
   createAccountTxs,
   type CreateAccountInput,
   fetchAccountState,
-  freezeConfig,
-  type InstanceChanges,
-  InstanceNotPublishedError,
   payrollPayment,
   planAccount,
   prepareMigrationTxs,
-  proposeAccountConfig,
-  proposePolicy,
-  publishInstanceTx,
-  type SettingsProposal,
   submitAccountTx,
   totalValue,
 } from "./account.js";
@@ -75,6 +63,20 @@ import {
   walletConfigFromJson,
   walletDatumFromCbor,
 } from "./data.js";
+import {
+  applyAccountConfig,
+  applyPolicy,
+  buildClose,
+  buildMigrate,
+  buildSwapPolicy,
+  freezeConfig,
+  type InstanceChanges,
+  InstanceNotPublishedError,
+  proposeAccountConfig,
+  proposePolicy,
+  publishInstanceTx,
+  type SettingsProposal,
+} from "./governance.js";
 import { waitUntil } from "./node.js";
 import { allQuorumScript, type Quorum, quorumAddress, signInTurn } from "./quorum.js";
 import {
