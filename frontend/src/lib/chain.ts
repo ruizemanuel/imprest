@@ -12,7 +12,7 @@ import {
 } from "imprest-off-chain";
 
 type Failure = { status: number | undefined; message: string };
-type FailingResponse = { status?: number; data?: unknown };
+type FailingResponse = { status?: number; data?: unknown; headers?: Record<string, unknown> };
 type RequestConfig = { url?: string; method?: string };
 type HttpError = { response?: FailingResponse; message?: string; config?: RequestConfig };
 type HttpClient = {
@@ -56,7 +56,9 @@ function failureOf(error: HttpError): Failure | undefined {
     typeof said === "string" && said !== ""
       ? said
       : response.status === 429
-        ? "Too many requests from your connection reached the chain proxy: wait a minute and try again"
+        ? response.headers?.["x-vercel-mitigated"] !== undefined
+          ? "Too many requests from your connection reached the chain proxy: wait a minute and try again"
+          : "The chain provider is over its limit: wait a minute and try again"
         : response.status === 401 || response.status === 403
           ? "The chain provider refused the proxy's key"
           : describeError(JSON.stringify({ status: response.status, data: response.data }));

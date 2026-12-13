@@ -71,6 +71,24 @@ describe("loadAccount", () => {
     expect(failure).toMatchObject({ kind: "proxy", status: 429, message: limit });
   });
 
+  it("calls a 429 the firewall's only when the firewall marked it, and keeps the proxy's own words", async () => {
+    const answering = (reply: Reply) => fakeProxy((url) => (url === "blocks/latest" ? BLOCK : reply));
+    const bare: Reply = { status: 429, data: "Too Many Requests", headers: { "content-type": "text/plain" } };
+    await expect(loadAccount(answering(bare), DEPLOYED.demo)).rejects.toMatchObject({
+      kind: "proxy",
+      status: 429,
+      message: "The chain provider is over its limit: wait a minute and try again (HTTP 429)",
+    });
+    const marked: Reply = { ...bare, headers: { ...bare.headers, "x-vercel-mitigated": "challenge" } };
+    await expect(loadAccount(answering(marked), DEPLOYED.demo)).rejects.toMatchObject({
+      message: "Too many requests from your connection reached the chain proxy: wait a minute and try again (HTTP 429)",
+    });
+    const limit = "The chain proxy is over its limit for this visitor (120 reads and 10 submissions a minute)";
+    await expect(loadAccount(answering(refusal(429, limit)), DEPLOYED.demo)).rejects.toMatchObject({
+      message: `${limit} (HTTP 429)`,
+    });
+  });
+
   it("passes on what the proxy says is missing", async () => {
     const provider = fakeProxy(() => refusal(503, "set DEMETER_API_KEY in frontend/.env.local"));
     await expect(loadAccount(provider, DEPLOYED.demo)).rejects.toMatchObject({

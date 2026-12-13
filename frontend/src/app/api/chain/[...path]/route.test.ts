@@ -314,6 +314,39 @@ describe("chain proxy route", () => {
     expect(upstreamFetch.mock.calls[0]![1]?.body).toBe(JSON.stringify({ cbor: "84a4", additionalUtxoSet: [] }));
   });
 
+  it("tells the browser not to sniff any answer, whether it forwards it or makes it", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const missing = `txs/${"ab".repeat(32)}/utxos`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => (url.endsWith(missing) ? json({ status_code: 404 }, 404) : json({ time: 1 }))),
+    );
+    const cbor = { "content-type": "application/cbor" };
+    const answers = [
+      await GET(call("blocks/latest")),
+      await GET(call(missing)),
+      await GET(call("pools")),
+      await POST(call("tx/submit", { method: "POST", headers: cbor, body: new Uint8Array(65_537) })),
+      await POST(call("utils/txs/evaluate/utxos", { method: "POST", body: "not json" })),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new TypeError("fetch failed");
+      }),
+    );
+    answers.push(await GET(call("blocks/latest")));
+    vi.stubEnv("DEMETER_API_KEY", "");
+    answers.push(await GET(call("blocks/latest")));
+    let limited = answers.at(-1)!;
+    for (let k = 0; k < 120; k++) limited = await GET(call("blocks/latest"));
+    answers.push(limited);
+
+    expect(answers.map(({ status }) => status)).toEqual([200, 404, 403, 413, 400, 502, 503, 429]);
+    for (const answer of answers) expect(answer.headers.get("x-content-type-options")).toBe("nosniff");
+    log.mockRestore();
+  });
+
   it("says what is missing when no provider is configured", async () => {
     vi.stubEnv("DEMETER_API_KEY", "");
     vi.stubGlobal("fetch", vi.fn());

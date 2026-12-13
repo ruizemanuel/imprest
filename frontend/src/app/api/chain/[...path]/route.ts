@@ -48,10 +48,12 @@ function clientOf(request: Request): string {
   return forwarded || request.headers.get("x-real-ip") || "local";
 }
 
+const SENT_HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+
 function answer(status: number, error: string, message: string, extra: HeadersInit = {}): Response {
   return Response.json(
     { status_code: status, error, message },
-    { status, headers: { "cache-control": "no-store", ...extra } },
+    { status, headers: { ...SENT_HEADERS, ...extra } },
   );
 }
 
@@ -141,7 +143,7 @@ async function forward(request: Request): Promise<Response> {
     });
     const replyHeaders = {
       "content-type": reply.headers.get("content-type") ?? "application/json",
-      "cache-control": "no-store",
+      ...SENT_HEADERS,
     };
     if (reply.ok) return new Response(reply.body, { status: reply.status, headers: replyHeaders });
     const text = redactSecrets(await reply.text(), secrets);
