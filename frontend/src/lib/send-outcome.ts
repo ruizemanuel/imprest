@@ -49,6 +49,10 @@ export function afterSend(failure: SendFailure): "disconnect" | "unsure" | "revi
   return failure.kind === "stale" ? "review" : "retry";
 }
 
+// The ledger takes a transaction only while its slot is below the upper bound.
+export const windowClosed = (validUntil: number | undefined, now: number | undefined): boolean =>
+  validUntil !== undefined && now !== undefined && now >= validUntil;
+
 export async function txLanded(
   provider: { fetchUTxOs(txHash: string): Promise<unknown[]> },
   txHash: string,

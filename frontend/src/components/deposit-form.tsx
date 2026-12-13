@@ -15,10 +15,11 @@ import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { clockText } from "@/lib/format";
 import { assetOf, bundleOf } from "@/lib/pay-view";
 import { type AmountView, amountView, quantityText, type StatusView } from "@/lib/status-view";
-import { afterSend, latestOnly, sendFailure } from "@/lib/send-outcome";
+import { afterSend, latestOnly, sendFailure, windowClosed } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Amounts } from "./bits";
+import { useNow } from "./use-account";
 import { actionText, Landed, Unsure, WalletConnect } from "./wallet-connect";
 
 type Step =
@@ -51,6 +52,7 @@ export function DepositForm({
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [step, setStep] = useState<Step>({ kind: "editing" });
   const [reviews] = useState(latestOnly);
+  const now = useNow();
 
   useEffect(() => {
     reviews.cancel();
@@ -205,6 +207,11 @@ export function DepositForm({
               </>
             )}
           </dl>
+          {step.prepared.validUntil !== undefined && windowClosed(step.prepared.validUntil, now) ? (
+            <p className="problem" role="alert">
+              This deposit could only land until {clockText(step.prepared.validUntil)}: review it again.
+            </p>
+          ) : null}
           {step.kind === "ready" && step.problem !== undefined ? (
             <p className="problem" role="alert">
               {step.problem}
@@ -214,7 +221,7 @@ export function DepositForm({
             <button
               type="button"
               className="button"
-              disabled={step.kind === "signing"}
+              disabled={step.kind === "signing" || windowClosed(step.prepared.validUntil, now)}
               onClick={() => void send(step.prepared, step.adds, step.chain)}
             >
               {step.kind === "signing" ? "Approve it in your wallet…" : "Sign and send"}

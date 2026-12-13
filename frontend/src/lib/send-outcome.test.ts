@@ -14,6 +14,7 @@ import {
   STALE,
   txLanded,
   txOutcome,
+  windowClosed,
 } from "./send-outcome";
 
 const TX = "ab".repeat(32);
@@ -56,6 +57,14 @@ describe("what a failed send means for the form that sent it", () => {
     expect(stale.message).toMatch(/^Nothing was sent: .* Review it again\.$/);
     expect(afterSend(stale)).toBe("review");
     expect(afterSend(sendFailure({ code: -4 }))).toBe("disconnect");
+  });
+
+  it("holds back the send of a payment or deposit from the moment its window closes", () => {
+    const UNTIL = Date.UTC(2026, 11, 13, 12);
+    expect(windowClosed(UNTIL, UNTIL - 1)).toBe(false);
+    expect(windowClosed(UNTIL, UNTIL)).toBe(true);
+    expect(windowClosed(UNTIL, undefined)).toBe(false);
+    expect(windowClosed(undefined, UNTIL)).toBe(false);
   });
 
   it("drops a review that a newer one, or a wallet change, has overtaken", () => {

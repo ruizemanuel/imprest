@@ -16,7 +16,7 @@ import { sending, throughProxy, type WalletChain } from "@/lib/chain";
 import { clockText, timeText } from "@/lib/format";
 import { type DurationUnit, ordersOf, type PlanView, planView, type Row, splitDuration } from "@/lib/pay-view";
 import { assetName, quantityText, type StatusView } from "@/lib/status-view";
-import { afterSend, latestOnly, sendFailure } from "@/lib/send-outcome";
+import { afterSend, latestOnly, sendFailure, windowClosed } from "@/lib/send-outcome";
 import { useWallet } from "@/lib/wallet";
 
 import { Amounts, BudgetMeter, Hash } from "./bits";
@@ -437,7 +437,7 @@ export function PayForm({
             Check the payment before you sign it
           </h3>
           <Plan prepared={step.prepared} plan={step.plan} />
-          {now !== undefined && now >= step.plan.validUntil ? (
+          {windowClosed(step.plan.validUntil, now) ? (
             <p className="problem" role="alert">
               This payment could only land until {clockText(step.plan.validUntil)}: review it again.
             </p>
@@ -453,7 +453,7 @@ export function PayForm({
             <button
               type="button"
               className="button"
-              disabled={step.kind === "signing" || (now !== undefined && now >= step.plan.validUntil)}
+              disabled={step.kind === "signing" || windowClosed(step.plan.validUntil, now)}
               onClick={() => void send(step.prepared, step.plan, step.chain)}
             >
               {step.kind === "signing" ? "Approve it in your wallet…" : "Sign and send"}
