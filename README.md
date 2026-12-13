@@ -530,11 +530,11 @@ the validators allow, and which counts against the day's budget.
   through the chain proxy, and the forged `Sweep` takes 3, since its honest
   twin is two transactions.
 
-The hot key is not published yet, so for now the page says so, lists the
-attacks and offers no tries. The end-to-end tests send every one of them to a
-devnet ([Threat model](#threat-model)). Once published, the key will be in
-`deployments/preprod/open-hot-key.json`, and the page offers it for download in
-the format of cardano-cli.
+The hot key is in
+[`deployments/preprod/open-hot-key.json`](deployments/preprod/open-hot-key.json),
+and the page offers it for download in the format of cardano-cli. The
+end-to-end tests also send every attack to a devnet
+([Threat model](#threat-model)).
 
 ## Threat model
 
@@ -711,9 +711,11 @@ and the employee's claim of it
 
 An account with small budgets, so that its hot key can be made public: with
 it, anyone can spend at most the budget of each day until the quorum freezes
-the key, and only to the payee and the employee the policy lists, both of
-them the team's own wallets. The key is not public yet.
-[Break it](#break-it) lists what anyone holding it could try, and which
+the key, and only to the payee and the employee the policy lists and the
+protocol fee to its address, all of them the team's own wallets. The key is
+public, in
+[`deployments/preprod/open-hot-key.json`](deployments/preprod/open-hot-key.json).
+[Break it](#break-it) lists what anyone holding it can try, and which
 validator refuses each attempt.
 
 | | |
@@ -735,7 +737,7 @@ validator refuses each attempt.
 
 Created by four transactions, the last of which minted the wallet NFT:
 [`3b26b68f…59b0`](https://preprod.cardanoscan.io/transaction/3b26b68f654f3d3951bbb6f2a7624873d87bb855436564c4aa201161ff9959b0).
-Used since: a deposit of TestUSD
+Its first uses, before the key was published: a deposit of TestUSD
 ([`08f2d661…c6e5`](https://preprod.cardanoscan.io/transaction/08f2d661a5f678ed91771604d35cb696a6b1052f3541d12407629eca4ac7c6e5))
 and two `Pay`s of 1 ADA to the payee, the second sent by the code behind Break
 it's **Pay honestly**
