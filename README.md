@@ -8,9 +8,9 @@ on IOG's [contracts-library](https://github.com/input-output-hk/contracts-librar
 v0.2.0.
 
 **Status:** the protocol is complete, tested on a local devnet, and deployed on
-preprod as two accounts ([Deployments](#deployments)). A web frontend shows
-their status, and pays and deposits from a browser wallet
-([Running the frontend](#running-the-frontend)). It is not audited (see
+preprod as two accounts ([Deployments](#deployments)). A web frontend, hosted
+at <https://imprest-one.vercel.app>, shows their status, and pays and deposits
+from a browser wallet ([Running the frontend](#running-the-frontend)). It is not audited (see
 [Limitations](#limitations)). The protocol is specified in
 [`spec/imprest.md`](spec/imprest.md).
 
@@ -380,7 +380,10 @@ preprod, which you create at [demeter.run](https://demeter.run) and put in
 
 ### Running the frontend
 
-The frontend needs Node.js 22 and a Demeter API key for Cardano preprod, the
+A hosted copy runs at <https://imprest-one.vercel.app>, on Vercel, against the
+same preprod deployments; its chain proxy counts the limits below in each of
+Vercel's instances. To run it yourself, the frontend needs Node.js 22 and a
+Demeter API key for Cardano preprod, the
 same kind of key the CLI uses ([Network](#network)). Put it in
 `frontend/.env.local`, then start it:
 
